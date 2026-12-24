@@ -1,7 +1,7 @@
 # Multiplayer Architecture
 
-Technical notes for developers working on **Multiplayer 0.10.1** (Starsector 0.98.5a-RC10). This document describes the
-current 0.10.1 design throughout; the compact version history is at the bottom. Players are called **Host** and **Guest**
+Technical notes for developers working on **Multiplayer 1.0.0** (Starsector 0.98.5a-RC10). This document describes the
+current 1.0.0 design throughout; the compact version history is at the bottom. Players are called **Host** and **Guest**
 throughout. For the Starsector API calls the mod makes, see [HOOKS.md](HOOKS.md).
 
 ## Contents
@@ -127,8 +127,8 @@ All mod classes live under `com.makethefuture.multiplayer` (protocol classes in 
   removed so exactly one peer and one partner fleet remain.
 - **Host kick and rejoin block:** host-only removal with confirmation, `KICK` notice to the removed player, system chat
   broadcast, and optional session block by helper node ID (`REJECT_BLOCKED`). The block list lasts for the hosted session.
-- **Host migration:** if the Host disconnects, the remaining players elect the next host deterministically
-  (`computeNextHostPeerId`); the new Host is marked `[H]` in the Player List.
+- **Room host leaves:** if the player hosting the room quits, the other players are disconnected cleanly, their local NPC fleets are
+  restored to single-player, and they wait to reconnect (retrying every few seconds). The room host role does not move to another player.
 - **Per-campaign state:** `campaignPlayerKey(campaignId, playerNodeId)` preserves per-campaign Guest state across sessions.
 
 ## Joining, Parity and Save Transfer
@@ -514,7 +514,7 @@ flowchart TB
     H --> OR
 ```
 
-### 5. Live Co-op / PvP Combat & Region Authority Handoff (0.10.1)
+### 5. Live Co-op / PvP Combat & Region Authority Handoff
 
 ```mermaid
 sequenceDiagram
@@ -555,3 +555,4 @@ sequenceDiagram
 | 0.9.0 | Direct save loading, live two-way player trading, Shared Radar, map pings and distress beacons, Ride in Host's Fleet, lobby ping, full shared world. |
 | 0.10.0 | Rebuilt live combat deployment and Battle Objectives, native campaign skirmish visual, colony-backed station protection, host migration. |
 | 0.10.1 | Fair deployment points, destruction replication, co-op rejoin, shuttle pod protection, dynamic orbit discovery, authority release debounce, NPC mirror preservation, Shared Radar hold, custom same-location follow, trade screen portrait and summary, Multiplayer version parity, native non-colony Player Trade with native Confirm/Abort, peer-id targeted trade and PvP, 1v1 PvP lifecycle and combat interpolation, Real PvP crew losses, relay handoff that keeps live entities, campaign interpolation and clock sync, universal follow lines and loop-safe follow chains with convoy burn, Supplies column, chat filter tabs and player colours, helper `windows/` and `linux/` subfolders, structured `starsector.log` diagnostics. |
+| 1.0.0 | First public release. Vanilla explosions and hull-fragment breakup for destroyed ships in co-op battles, PvP R-targeting and AI combat restored, [Host] badge pinned to the room host with a wider Player Name column, Current transaction, Abort and Confirm (G) on the Trade Fleet (F) tab. |

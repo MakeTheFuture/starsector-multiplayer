@@ -11,7 +11,7 @@ import com.fs.starfarer.api.campaign.SectorAPI;
  * game load, and keeps the partner's stand-in fleet out of save files.
  */
 public class MultiplayerModPlugin extends BaseModPlugin {
-    public static final String MOD_VERSION = "0.10.1";
+    public static final String MOD_VERSION = "1.0.0";
     private static final Logger log = Global.getLogger(MultiplayerModPlugin.class);
 
     private static MultiplayerCampaignScript script;

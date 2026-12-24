@@ -2,6 +2,24 @@
 
 All notable changes to **Multiplayer** for Starsector 0.98.5a-RC10.
 
+## 1.0.0
+
+The first public release of Multiplayer.
+
+### Battles
+
+- Ships destroyed in co-op battles explode and break apart into drifting hull fragments on every player's screen, just like in single-player.
+- In PvP battles, ships can be targeted with R as usual, and computer-controlled ships keep fighting instead of sitting idle.
+
+### Player List
+
+- The [Host] badge always marks the player who is hosting the room.
+- The Player Name column is wider, so names and the [Host] badge fit without being cut off.
+
+### Player trade
+
+- The Fleet (F) tab of a player trade shows the Current transaction summary with the Abort and Confirm (G) buttons, the same as the Cargo tab.
+
 ## 0.10.1
 
 ### Player trade

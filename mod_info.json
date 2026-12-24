@@ -2,7 +2,7 @@
   "id": "multiplayer",
   "name": "Multiplayer",
   "author": "MakeTheFuture",
-  "version": "0.10.1",
+  "version": "1.0.0",
   "description": "Online and local-network campaign multiplayer for Starsector. Host or join public and private games for up to 4 players (configurable up to 8) with PvE and PvP modes, live co-op and player-versus-player battles, shared NPC fleets, markets, colonies, and faction standing.",
   "gameVersion": "0.98.5a-RC10",
   "jars": [

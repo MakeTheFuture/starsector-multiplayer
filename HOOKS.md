@@ -1,10 +1,10 @@
 # Multiplayer: Starsector API Hooks
 
-Every Starsector mod API class and method that **Multiplayer 0.10.1** actually calls, grouped by subsystem.
+Every Starsector mod API class and method that **Multiplayer 1.0.0** actually calls, grouped by subsystem.
 Verified against the public API of **Starsector 0.98.5a-RC10** (`starfarer.api.jar`) by compiling with JDK 17 (`--release 17`).
 Use this list when porting to a future Starsector version: re-check each signature below.
 
-This document describes 0.10.1 throughout. Players are called **Host** and **Guest**; the player currently running a
+This document describes 1.0.0 throughout. Players are called **Host** and **Guest**; the player currently running a
 star system or hyperspace area is its **region authority**. For how these pieces fit together, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ---

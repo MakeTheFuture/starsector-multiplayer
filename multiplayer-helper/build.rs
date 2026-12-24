@@ -1,4 +1,4 @@
-//! Build guard: the Multiplayer Helper version must be 0.10.1 and should match the
+//! Build guard: the Multiplayer Helper version must be 1.0.0 and should match the
 //! mod version in ../mod_info.json, so the helper and the Java mod ship together.
 //!
 //! ../mod_info.json belongs to the Java mod and is updated by the mod build. If it is
@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-const EXPECTED: &str = "0.10.1";
+const EXPECTED: &str = "1.0.0";
 
 fn json_string_field(text: &str, key: &str) -> Option<String> {
     let pat = format!("\"{key}\"");

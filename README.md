@@ -1,5 +1,9 @@
 # Multiplayer
 
+![Multiplayer banner](docs/multiplayer-banner.jpg)
+
+<p align="center"><b>Multiplayer 1.0 is here. The Sector is open for company.</b></p>
+
 <p align="center"><b>The Sector is big. Bring backup. Or bring a rival.</b></p>
 
 Starsector was built as a lonely job: one captain, one fleet, one very quiet bridge. Not anymore.
@@ -11,7 +15,7 @@ No port forwarding. No rented server. No save-file juggling. Start the Multiplay
 ![The Multiplayer button sits right on the main menu.](docs/screenshots/01_main_menu.png)
 *The Multiplayer button sits right on the main menu.*
 
-**Version 0.10.1** for Starsector **0.98.5a-RC10** · MIT License · Full source bundled · Windows and Linux `x86_64`
+**Version 1.0** for Starsector **0.98.5a-RC10** · MIT License · Full source bundled · Windows and Linux `x86_64`
 
 ## Find a crew
 
@@ -76,7 +80,7 @@ The Multiplayer Helper is a small separate program that runs next to the game. S
 
 ## Download and install
 
-Download `Multiplayer-0.10.1-0.98.5a-RC10.zip` from the [Releases page](https://github.com/MakeTheFuture/starsector-multiplayer/releases).
+Download `Multiplayer-1.0.0-0.98.5a-RC10.zip` from the [Releases page](https://github.com/MakeTheFuture/starsector-multiplayer/releases).
 
 1. Extract it so you end up with `Starsector/mods/Multiplayer/mod_info.json`.
 2. Enable **Multiplayer** in the launcher's Mods tab.
@@ -152,11 +156,13 @@ Leave **Helper Port** at `19421` for normal play. Both games on one PC share `sa
 - Shared objects, stations and NPC fleets cover the star systems or hyperspace areas the players are currently in.
 - Battle experience, faction standing and post-battle debris fields are shared; cargo loot after a battle stays with the player who fought.
 - When someone raids a colony, other players don't see the raid's visual effect yet. Bombardment visuals are shown.
+- **If the player hosting the room leaves**, the other players are disconnected cleanly and return to single-player with their own local fleets. The game then shows that Multiplayer is waiting to reconnect and keeps retrying. Hosting does not move to another player, so the room ends when its host leaves. Save your game and start a new room if you want to keep playing together.
+- **Ride in Host's Fleet** (joining as a single ship inside the Host's fleet) is available, but it is still being playtested. Please report anything odd you see.
 
 <details>
 <summary>Technical Details & Architecture</summary>
 
-For the curious: here is how Multiplayer fits together behind the scenes. Full details are in [ARCHITECTURE.md](ARCHITECTURE.md) and [HOOKS.md](HOOKS.md) (the Starsector API calls the mod uses).
+For the curious: here is how Multiplayer fits together behind the scenes. Full details are in [ARCHITECTURE.md](ARCHITECTURE.md) and [HOOKS.md](HOOKS.md) (the Starsector API calls the mod uses), and what is supported, untested or out of scope is listed in [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md).
 
 **1. System & Sandbox Boundary**
 
@@ -193,6 +199,14 @@ How co-op battles are announced and joined late, and how region authority moves 
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md) for the full version history.
+
+### 1.0
+
+- **First public release** of Multiplayer.
+- **Real explosions in co-op battles:** ships destroyed in co-op battles explode and break apart into drifting hull fragments on every player's screen, just like in single-player.
+- **PvP targeting and AI:** in PvP battles, ships can be targeted with R as usual, and computer-controlled ships keep fighting.
+- **Clear Host badge:** the [Host] badge in the Player List always marks the player hosting the room, and the wider Player Name column fits names without cutting them off.
+- **Trade on every tab:** the Fleet (F) tab of a player trade shows the Current transaction summary with the Abort and Confirm (G) buttons, just like the Cargo tab.
 
 ### 0.10.1
 

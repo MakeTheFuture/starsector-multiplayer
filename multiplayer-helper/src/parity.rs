@@ -288,7 +288,7 @@ mod tests {
         }
         std::fs::create_dir_all(root.join("saves")).unwrap();
         std::fs::write(root.join("mods/enabled_mods.json"), r#"{"enabledMods":["multiplayer"]}"#).unwrap();
-        std::fs::write(mp.join("mod_info.json"), r#"{"id":"multiplayer","version":"0.10.1","gameVersion":"0.98.5a-RC10"}"#).unwrap();
+        std::fs::write(mp.join("mod_info.json"), r#"{"id":"multiplayer","version":"1.0.0","gameVersion":"0.98.5a-RC10"}"#).unwrap();
         for sub in ["helper", "helper/linux", "helper/windows"] {
             let exe = mp.join(sub).join("multiplayer-helper");
             assert_eq!(install_roots_from_exe(&exe), vec![root.clone()], "{sub}");

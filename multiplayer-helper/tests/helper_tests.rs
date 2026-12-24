@@ -423,7 +423,7 @@ async fn bridge_endpoints() {
     assert_eq!(code, 200);
     assert_eq!(v["ok"], true);
     assert_eq!(v["status"], "Online");
-    assert_eq!(v["version"], "0.10.1");
+    assert_eq!(v["version"], "1.0.0");
     assert_eq!(v["nodeId"], app.node_id());
 
     let (code, v) = http(port, "GET", "/saves", None).await;
@@ -988,11 +988,11 @@ fn guest_fleet_keys_are_isolated_per_helper_identity() {
 
 #[test]
 fn helper_version_is_0_9_0() {
-    assert_eq!(multiplayer_helper::VERSION, "0.10.1");
+    assert_eq!(multiplayer_helper::VERSION, "1.0.0");
     // ../mod_info.json belongs to the Java mod and is bumped separately; report only.
     if let Ok(text) = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../mod_info.json")) {
         let v: Value = serde_json::from_str(&text).unwrap();
-        if v["version"] != "0.10.1" {
+        if v["version"] != "1.0.0" {
             eprintln!("note: mod_info.json is still at {} (expected 0.9.0 once the mod build is updated)", v["version"]);
         }
     }
@@ -1192,7 +1192,7 @@ async fn mod_mismatch_is_reported_before_save_download() {
     let (_, v) = http(port, "GET", "/status", None).await;
     assert_eq!(v["state"], "connected");
     assert!(v["hostMods"].is_null());
-    assert_eq!(v["helperVersion"], "0.10.1");
+    assert_eq!(v["helperVersion"], "1.0.0");
 
     let _ = tx.send(true);
     guest.shutdown().await;
