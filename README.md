@@ -157,7 +157,7 @@ Leave **Helper Port** at `19421` for normal play. Both games on one PC share `sa
 - Battle experience, faction standing and post-battle debris fields are shared; cargo loot after a battle stays with the player who fought.
 - When someone raids a colony, other players don't see the raid's visual effect yet. Bombardment visuals are shown.
 - **If the player hosting the room leaves**, the other players are disconnected cleanly and return to single-player with their own local fleets. The game then shows that Multiplayer is waiting to reconnect and keeps retrying. Hosting does not move to another player, so the room ends when its host leaves. Save your game and start a new room if you want to keep playing together.
-- **Ride in Host's Fleet** (joining as a single ship inside the Host's fleet) is available, but it is still being playtested. Please report anything odd you see.
+- **Ride in Host's Fleet** (joining as a single ship inside the Host's fleet) is still in development and requires further testing. Please report anything odd you see.
 
 <details>
 <summary>Technical Details & Architecture</summary>

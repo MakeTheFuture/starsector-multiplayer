@@ -52,7 +52,7 @@ This document describes Multiplayer `1.0.0` throughout. The main body is rewritt
 
 ### Player interaction & UI
 - **Player trading:** a native trade screen with the partner's name, the trading partner's portrait in the top-left image box, and a live trade summary; both players confirm and goods and credits move together.
-- **Ride in the Host's fleet** as a single ship (available; still being playtested, see Section 3).
+- **Ride in the Host's fleet** as a single ship (Partial — still in development and requires further testing, see Section 3).
 - **Chat:** Enter opens chat, one Enter sends and closes it, and a scrollable history keeps joins, leaves, trades, quests and battle events.
 - **Room host badge:** the [Host] badge in the Player List always marks the player hosting the room, and the Player Name column is wide enough for names and the badge.
 - **Player List HUD** in the top-right with status, location, distance, credits, ships, colonies and ping, plus shared tactical map pings and distress beacons.
@@ -80,7 +80,7 @@ This document describes Multiplayer `1.0.0` throughout. The main body is rewritt
 - **Shared mission edge cases:** the decided rules for tagged quest items, ordinary resources and dialogue choice authority (see `planned-shared-missions.md`) need broader live testing across many vanilla mission chains.
 - **Four-player position drift:** a 4-player stress run (Scenario I) reported a teammate's fleet drifting about 397 units while that player had a dialog open. Needs a fresh 4-player re-run on `1.0.0` to confirm whether it still happens.
 - **Long sessions and high latency over the internet:** most automated testing is on one machine; long online sessions between distant players need more real-world testing.
-- **Ride in Host's Fleet:** available, but further live testing is still needed before it is considered fully verified.
+- **Ride in Host's Fleet:** Partial — still in development and requires further live testing.
 - **Mac support:** the Multiplayer Helper is not built for macOS.
 
 ---
@@ -268,7 +268,7 @@ How to read the columns:
 | 22 | World authority handoff while a player is busy (combat, dialog, menus) | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
 | 23 | Per-region authority with release debounce | No | No | No | No | No | No | Partial | Partial | Partial | Yes | Yes |
 | 24 | Shared tactical map pings and distress beacons | No | No | No | No | No | No | No | Yes | Yes | Yes | Yes |
-| 25 | Ride in the host's fleet as a single ship | No | No | No | No | No | No | No | Yes | Yes | Yes | Yes |
+| 25 | Ride in the host's fleet as a single ship | No | No | No | No | No | No | No | Yes | Yes | Yes | Partial |
 | 26 | Seamless reconnect after a dropped connection | No | No | No | No | No | No | No | Yes | Yes | Yes | Yes |
 | 27 | Host can remove a player and block them from rejoining | No | No | No | No | No | No | No | Yes | Yes | Yes | Yes |
 | 28 | Host migration when the host disconnects | No | No | No | No | No | No | No | No | Yes | Yes | No |
