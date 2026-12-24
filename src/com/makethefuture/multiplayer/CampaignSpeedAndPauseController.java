@@ -1,0 +1,541 @@
+package com.makethefuture.multiplayer;
+
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+
+import org.apache.log4j.Logger;
+import org.lwjgl.input.Keyboard;
+import com.fs.starfarer.api.campaign.CampaignFleetAPI;
+
+import com.makethefuture.multiplayer.net.MultiplayerMessage;
+import com.fs.starfarer.api.GameState;
+import com.fs.starfarer.api.Global;
+import com.fs.starfarer.api.campaign.CampaignUIAPI;
+import com.fs.starfarer.api.campaign.SectorAPI;
+
+/**
+ * 0.9.0: Coordinated Shared Campaign Speed-Up (2x fast-forward) & Shared Campaign Pause.
+ *
+ * - Speed-Up:
+ *   When ALL linked players request speed-up (either by holding Shift, or transitively by
+ *   following a leader who is requesting speed-up) and nobody is blocked in combat/dialog/menu,
+ *   the campaign smoothly runs at Starsector's normal 2x speed together. As soon as ANY player
+ *   releases Shift, stops following, or enters combat/dialog, all players drop back to 1x.
+ * - Shared Pause:
+ *   Pressing Space toggles a local pause vote. Once ALL linked players vote to pause, the
+ *   campaign pauses for everyone. Pressing Space by ANY single player immediately resumes for all.
+ * - New Player Join Reset:
+ *   Whenever a new player joins the session, any active or pending speed-up or shared pause is
+ *   immediately canceled/reset back to 1x unpaused so everyone stays cleanly synchronized.
+ */
+public final class CampaignSpeedAndPauseController {
+    private static final Logger log = Global.getLogger(CampaignSpeedAndPauseController.class);
+    private static final CampaignSpeedAndPauseController INSTANCE = new CampaignSpeedAndPauseController();
+    public static CampaignSpeedAndPauseController get() { return INSTANCE; }
+
+    public static final String MSG_RESUME = "COOP_PAUSE_RESUME";
+    public static final float DEFAULT_SPEEDUP_MULT = 2.0f;
+
+    /** Pure per-peer vote & follow state used for transitive consensus evaluation. */
+    public static final class PeerVote {
+        public final String peerId;
+        public final String name;
+        public final boolean explicitSpeedUp;
+        public final boolean pauseVote;
+        public final boolean blocked;
+        public final String followingPeerId; // null or "" if not following anyone
+
+        public PeerVote(String peerId, String name, boolean explicitSpeedUp, boolean pauseVote,
+                        boolean blocked, String followingPeerId) {
+            this.peerId = peerId == null ? "" : peerId;
+            this.name = (name == null || name.isEmpty()) ? "Player" : name;
+            this.explicitSpeedUp = explicitSpeedUp;
+            this.pauseVote = pauseVote;
+            this.blocked = blocked;
+            this.followingPeerId = (followingPeerId == null || followingPeerId.isEmpty()) ? null : followingPeerId;
+        }
+    }
+
+    /** Pure consensus evaluation result. */
+    public static final class Consensus {
+        public final int totalPlayers;
+        public final Set<String> effectiveSpeedUpVoters;
+        public final int speedUpCount;
+        public final boolean speedUpActive;
+        public final String firstRemoteSpeedUpName;
+        public final Set<String> pauseVoters;
+        public final int pauseCount;
+        public final boolean allVotedPause;
+        public final String firstRemotePauseName;
+        public final boolean anyBlocked;
+
+        public Consensus(int totalPlayers, Set<String> effectiveSpeedUpVoters, boolean speedUpActive,
+                         String firstRemoteSpeedUpName, Set<String> pauseVoters, boolean allVotedPause,
+                         String firstRemotePauseName, boolean anyBlocked) {
+            this.totalPlayers = totalPlayers;
+            this.effectiveSpeedUpVoters = effectiveSpeedUpVoters;
+            this.speedUpCount = effectiveSpeedUpVoters.size();
+            this.speedUpActive = speedUpActive;
+            this.firstRemoteSpeedUpName = firstRemoteSpeedUpName;
+            this.pauseVoters = pauseVoters;
+            this.pauseCount = pauseVoters.size();
+            this.allVotedPause = allVotedPause;
+            this.firstRemotePauseName = firstRemotePauseName;
+            this.anyBlocked = anyBlocked;
+        }
+    }
+
+    /**
+     * Pure transitive speed-up & pause consensus calculation.
+     * Speed-up votes propagate transitively along follow chains (e.g., P3 -> P2 -> P1)
+     * as long as the follower is not blocked in combat/dialog/menu.
+     */
+    public static Consensus evaluate(Map<String, PeerVote> peers, String localPeerId, boolean sharedPaused) {
+        if (peers == null || peers.isEmpty()) {
+            return new Consensus(0, Collections.<String>emptySet(), false, "",
+                    Collections.<String>emptySet(), false, "", false);
+        }
+        int total = peers.size();
+        boolean anyBlocked = false;
+        Set<String> speedVoters = new HashSet<String>();
+        Set<String> pauseVoters = new HashSet<String>();
+        String firstRemoteSpeed = "";
+        String firstRemotePause = "";
+
+        for (PeerVote pv : peers.values()) {
+            if (pv.blocked) anyBlocked = true;
+            if (pv.explicitSpeedUp && !pv.blocked) {
+                speedVoters.add(pv.peerId);
+                if (!pv.peerId.equals(localPeerId) && firstRemoteSpeed.isEmpty()) {
+                    firstRemoteSpeed = pv.name;
+                }
+            }
+            if (pv.pauseVote && !pv.blocked) {
+                pauseVoters.add(pv.peerId);
+                if (!pv.peerId.equals(localPeerId) && firstRemotePause.isEmpty()) {
+                    firstRemotePause = pv.name;
+                }
+            }
+        }
+
+        // Transitive leader -> follower auto-voting (bounded by total players for cycle safety).
+        boolean changed = true;
+        int guard = 0;
+        while (changed && guard++ <= total) {
+            changed = false;
+            for (PeerVote pv : peers.values()) {
+                if (pv.blocked || speedVoters.contains(pv.peerId)) continue;
+                if (pv.followingPeerId != null && speedVoters.contains(pv.followingPeerId)) {
+                    speedVoters.add(pv.peerId);
+                    changed = true;
+                }
+            }
+        }
+
+        boolean speedActive = total >= 2 && !anyBlocked && !sharedPaused && speedVoters.size() == total;
+        boolean allPause = total >= 2 && !anyBlocked && pauseVoters.size() == total;
+        return new Consensus(total, speedVoters, speedActive, firstRemoteSpeed,
+                pauseVoters, allPause, firstRemotePause, anyBlocked);
+    }
+
+    private boolean localShiftHeld = false;
+    private Boolean programmaticSpeedUp = null; // non-null when overridden by headless test harness
+    private boolean localPauseVote = false;
+    private boolean sharedPaused = false;
+    private boolean speedUpActive = false;
+    private int lastSpeedUpCount = 0;
+    private int lastPauseCount = 0;
+    private int lastTotalPlayers = 1;
+    private Set<String> effectiveSpeedVoters = Collections.emptySet();
+    private final Set<String> knownRemotePeerIds = new HashSet<String>();
+    private float savedSpeedupMult = -1f;
+    private boolean forcedSpeedMultDown = false;
+    private long lastResumeSentMs = 0L;
+    private long suppressPauseUntilMs = 0L;
+    private long bannerHoldUntilMs = 0L;
+    private String lastBannerText = "";
+
+    private CampaignSpeedAndPauseController() {}
+
+    public synchronized boolean isLocalSpeedUpRequested() {
+        if (programmaticSpeedUp != null) return programmaticSpeedUp.booleanValue();
+        return localShiftHeld;
+    }
+
+    public synchronized boolean isLocalPauseVoted() { return localPauseVote; }
+    public synchronized boolean isSharedPaused() { return sharedPaused; }
+    public synchronized boolean isSpeedUpActive() { return speedUpActive; }
+    public synchronized int getSpeedUpCount() { return lastSpeedUpCount; }
+    public synchronized int getPauseCount() { return lastPauseCount; }
+    public synchronized int getTotalPlayers() { return lastTotalPlayers; }
+    public synchronized boolean isPeerSpeedingUp(String peerId) {
+        return peerId != null && effectiveSpeedVoters.contains(peerId);
+    }
+    public synchronized String getLastBannerText() { return lastBannerText; }
+
+    /** Called by MultiplayerHotkeyListener when Shift is pressed/released in open campaign flight. */
+    public synchronized void onShiftKey(boolean down) {
+        localShiftHeld = down;
+    }
+
+    /** Headless test harness hook: programmatically hold/release Shift speed-up request. */
+    public synchronized void setProgrammaticSpeedUp(Boolean requested) {
+        programmaticSpeedUp = requested;
+    }
+
+    /** Called by MultiplayerHotkeyListener (or test harness) when the local player presses Space in open campaign flight. */
+    public synchronized void onSpacePressed(SectorAPI sector, MultiplayerSession session, long nowMs) {
+        if (session == null || !session.isLinked()) return;
+        if (sharedPaused) {
+            // Any single player pressing Space while paused immediately resumes for everyone!
+            sharedPaused = false;
+            localPauseVote = false;
+            suppressPauseUntilMs = nowMs + 1500L;
+            if (sector != null) {
+                try { sector.setPaused(false); } catch (RuntimeException ignored) {}
+            }
+            String me = MultiplayerSession.localPlayerDisplayName();
+            MultiplayerMessage m = new MultiplayerMessage(MSG_RESUME).put("name", me);
+            session.send(m);
+            lastResumeSentMs = nowMs;
+            showNotice(me + " resumed the game", 3000L, nowMs);
+            return;
+        }
+        // Toggle local pause vote
+        localPauseVote = !localPauseVote;
+        // Send immediate fleet state so peers see our vote without waiting 100ms
+        try {
+            MultiplayerMessage st = LocalFleetState.capture(LocalFleetState.FLYING);
+            if (st != null) session.sendFleetState(st);
+        } catch (RuntimeException ignored) {}
+    }
+
+    /** Called when a remote peer sends COOP_PAUSE_RESUME. */
+    public synchronized void handleRemoteResume(String who, SectorAPI sector, long nowMs) {
+        boolean wasPausedOrVoted = sharedPaused || localPauseVote;
+        sharedPaused = false;
+        localPauseVote = false;
+        suppressPauseUntilMs = nowMs + 1500L;
+        if (sector != null) {
+            try { sector.setPaused(false); } catch (RuntimeException ignored) {}
+        }
+        if (wasPausedOrVoted) {
+            String name = (who == null || who.trim().isEmpty()) ? "Your partner" : who.trim();
+            showNotice(name + " resumed the game", 3000L, nowMs);
+        }
+    }
+
+    /** Immediately cancels/resets speed-up and shared pause when a new player joins. */
+    public synchronized void onNewPlayerJoined(String joinerName, SectorAPI sector, long nowMs) {
+        boolean wasSpeed = speedUpActive || isLocalSpeedUpRequested() || lastSpeedUpCount > 0;
+        boolean wasPause = sharedPaused || localPauseVote || lastPauseCount > 0;
+        localShiftHeld = false;
+        programmaticSpeedUp = null;
+        localPauseVote = false;
+        sharedPaused = false;
+        speedUpActive = false;
+        effectiveSpeedVoters = Collections.emptySet();
+        lastSpeedUpCount = 0;
+        lastPauseCount = 0;
+        suppressPauseUntilMs = nowMs + 1500L;
+        applyCampaignSpeed(sector, false);
+        if (sector != null) {
+            try { sector.setPaused(false); } catch (RuntimeException ignored) {}
+        }
+        String who = (joinerName == null || joinerName.trim().isEmpty()) ? "a player" : joinerName.trim();
+        if (wasSpeed) {
+            showNotice("Speed-up canceled — " + who + " joined", 3500L, nowMs);
+        } else if (wasPause) {
+            showNotice("Pause canceled — " + who + " joined", 3500L, nowMs);
+        }
+    }
+
+    private static MethodHandle mhFleetAdvance;
+    private static MethodHandle mhClockAdvance;
+    private static boolean fleetAdvanceAttempted = false;
+    private boolean inExtraAdvance = false;
+
+    /** Pure helper: how many extra fleet/clock advance iterations a non-Shift follower needs to match 2x speed. */
+    public static int extraFastForwardIterations(boolean speedUpActive, boolean localUiFastForward,
+                                                 boolean paused, float speedupMult) {
+        if (!speedUpActive || localUiFastForward || paused) return 0;
+        int targetIters = Math.max(1, Math.round(speedupMult > 1.05f ? speedupMult : DEFAULT_SPEEDUP_MULT));
+        return Math.max(0, targetIters - 1);
+    }
+
+    private static void advanceFleetExtra(CampaignFleetAPI fleet, float amount) {
+        if (fleet == null || amount <= 0f) return;
+        if (!fleetAdvanceAttempted) {
+            fleetAdvanceAttempted = true;
+            try {
+                Class<?> cls = Class.forName("com.fs.starfarer.campaign.fleet.CampaignFleet");
+                mhFleetAdvance = MethodHandles.publicLookup().findVirtual(
+                        cls, "advance", MethodType.methodType(void.class, float.class));
+            } catch (Throwable t) {
+                log.debug("Multiplayer: CampaignFleet.advance(float) handle unavailable: " + t.getClass().getSimpleName());
+                mhFleetAdvance = null;
+            }
+            try {
+                Class<?> ccls = Class.forName("com.fs.starfarer.campaign.CampaignClock");
+                mhClockAdvance = MethodHandles.publicLookup().findVirtual(
+                        ccls, "advance", MethodType.methodType(void.class, float.class));
+            } catch (Throwable t) {
+                mhClockAdvance = null;
+            }
+        }
+        if (mhFleetAdvance != null) {
+            try {
+                mhFleetAdvance.invoke(fleet, amount);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    /** Main per-frame campaign tick (legacy 3-arg overload). */
+    public synchronized void advance(SectorAPI sector, MultiplayerSession session, boolean localBlocked) {
+        advance(sector, session, localBlocked, 0f);
+    }
+
+    /** Main per-frame campaign tick with frame delta for true 2x follower fast-forward. */
+    public synchronized void advance(SectorAPI sector, MultiplayerSession session, boolean localBlocked, float amount) {
+        long nowMs = System.currentTimeMillis();
+        if (sector == null || session == null || !session.isLinked()) {
+            reset(sector);
+            return;
+        }
+
+        // Check keyboard shift live in case key-up happened while unfocused
+        if (programmaticSpeedUp == null) {
+            try {
+                boolean shiftDown = Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT);
+                if (!shiftDown) localShiftHeld = false;
+                else if (!localBlocked && !MultiplayerChatUI.isOpen()) localShiftHeld = true;
+            } catch (Throwable ignored) {}
+        }
+
+        // Drain any remote resume messages
+        for (MultiplayerMessage m : session.drainSpeedPauseUpdates()) {
+            if (MSG_RESUME.equals(m.type)) {
+                handleRemoteResume(m.get("name", ""), sector, nowMs);
+            }
+        }
+
+        // Detect new player joining -> immediately cancel/reset speed-up & pause
+        List<MultiplayerSession.RemotePeer> peers = session.getRemotePeers();
+        String newlyJoinedName = null;
+        Set<String> currentIds = new HashSet<String>();
+        for (MultiplayerSession.RemotePeer rp : peers) {
+            currentIds.add(rp.id);
+            if (!knownRemotePeerIds.contains(rp.id)) {
+                if (!knownRemotePeerIds.isEmpty()) {
+                    newlyJoinedName = rp.name;
+                }
+            }
+        }
+        knownRemotePeerIds.clear();
+        knownRemotePeerIds.addAll(currentIds);
+        if (newlyJoinedName != null) {
+            onNewPlayerJoined(newlyJoinedName, sector, nowMs);
+            return;
+        }
+
+        // If local is blocked (combat, dialog, menu, core tab — NOT our own shared pause), drop local requests
+        boolean localHardBlocked = isHardBlocked(sector);
+        if (localHardBlocked) {
+            localShiftHeld = false;
+            if (programmaticSpeedUp != null && Boolean.TRUE.equals(programmaticSpeedUp)) {
+                // Keep programmaticSpeedUp only if not hard-blocked; if hard-blocked, it does not count
+            }
+            localPauseVote = false;
+        }
+
+        // Build peer vote table
+        Map<String, PeerVote> votes = new LinkedHashMap<String, PeerVote>();
+        String myId = session.getMyPeerId();
+        String myName = MultiplayerSession.localPlayerDisplayName();
+        String myFollowTarget = FollowPartnerController.get().isFollowing()
+                ? FollowPartnerController.get().getFollowingPeerId(session) : null;
+        votes.put(myId, new PeerVote(myId, myName, isLocalSpeedUpRequested() && !localHardBlocked,
+                localPauseVote && !localHardBlocked, localHardBlocked, myFollowTarget));
+
+        for (MultiplayerSession.RemotePeer rp : peers) {
+            MultiplayerMessage st = rp.lastState;
+            boolean rFf = st != null && st.getBool("ff", false);
+            boolean rPv = st != null && st.getBool("pv", false);
+            boolean rBlocked = st != null && st.getBool("busy", false);
+            if (!rBlocked && LocalFleetState.IN_COMBAT.equalsIgnoreCase(rp.status)) rBlocked = true;
+            boolean rFol = st != null && st.getBool("fol", false);
+            String rFolTo = (rFol && st != null) ? st.get("folTo", "") : "";
+            if (rFol && rFolTo.isEmpty()) rFolTo = MultiplayerSession.HOST_PEER_ID;
+            votes.put(rp.id, new PeerVote(rp.id, rp.name, rFf, rPv, rBlocked, rFol ? rFolTo : null));
+        }
+
+        Consensus c = evaluate(votes, myId, sharedPaused);
+        lastTotalPlayers = c.totalPlayers;
+        lastSpeedUpCount = c.speedUpCount;
+        lastPauseCount = c.pauseCount;
+        effectiveSpeedVoters = c.effectiveSpeedUpVoters;
+
+        // Shared Pause state machine
+        if (sharedPaused) {
+            if (c.anyBlocked) {
+                // Someone entered combat/menu -> drop shared pause cleanly
+                sharedPaused = false;
+                localPauseVote = false;
+            } else {
+                try { if (!sector.isPaused()) sector.setPaused(true); } catch (RuntimeException ignored) {}
+                showPersistentBanner("Game paused — press Space to resume", nowMs);
+            }
+        } else if (c.allVotedPause && nowMs >= suppressPauseUntilMs) {
+            sharedPaused = true;
+            speedUpActive = false;
+            applyCampaignSpeed(sector, false);
+            try { sector.setPaused(true); } catch (RuntimeException ignored) {}
+            showPersistentBanner("Game paused — press Space to resume", nowMs);
+            return;
+        }
+
+        // Shared Speed-Up state machine (Item 10: solo play is ALWAYS unrestricted!)
+        if (c.totalPlayers <= 1) {
+            speedUpActive = false;
+            restoreSpeedMult();
+        } else {
+            speedUpActive = c.speedUpActive && !sharedPaused;
+            applyCampaignSpeed(sector, speedUpActive);
+            // Item 4: When consensus speed-up is active but local Shift isn't physically held
+            // (e.g. Follower on Follow), Starsector's CampaignState only ran 1 advance iteration.
+            // Run the missing extra iteration(s) on the player fleet & campaign clock so Leader
+            // and Follower move at the exact same 2x speed without pulling apart.
+            if (speedUpActive && amount > 0f && !inExtraAdvance && !sector.isPaused()) {
+                boolean localUiFf = false;
+                try {
+                    localUiFf = sector.getCampaignUI() != null && sector.getCampaignUI().isFastForward();
+                } catch (RuntimeException ignored) {}
+                float mult = savedSpeedupMult > 1.05f ? savedSpeedupMult : DEFAULT_SPEEDUP_MULT;
+                int extra = extraFastForwardIterations(speedUpActive, localUiFf, sector.isPaused(), mult);
+                if (extra > 0) {
+                    inExtraAdvance = true;
+                    try {
+                        CampaignFleetAPI me = sector.getPlayerFleet();
+                        for (int i = 0; i < extra; i++) {
+                            if (me != null) advanceFleetExtra(me, amount);
+                            if (sector.getClock() != null && mhClockAdvance != null) {
+                                try { mhClockAdvance.invoke(sector.getClock(), amount); } catch (Throwable ignored) {}
+                            }
+                        }
+                    } catch (RuntimeException ignored) {
+                    } finally {
+                        inExtraAdvance = false;
+                    }
+                }
+            }
+        }
+
+        // Update top-of-screen in-place banner (never spam campaign log)
+        if (!sharedPaused && nowMs >= bannerHoldUntilMs) {
+            if (speedUpActive) {
+                showPersistentBanner("Shared speed-up active (2x)", nowMs);
+            } else if (c.pauseCount > 0 && c.totalPlayers >= 2) {
+                if (localPauseVote) {
+                    showPersistentBanner("Pause requested — waiting for all players (" + c.pauseCount + "/" + c.totalPlayers + ")", nowMs);
+                } else {
+                    String who = c.firstRemotePauseName.isEmpty() ? "Your partner" : c.firstRemotePauseName;
+                    showPersistentBanner(who + " wants to pause — press Space to pause together (" + c.pauseCount + "/" + c.totalPlayers + ")", nowMs);
+                }
+            } else if (c.speedUpCount > 0 && c.totalPlayers >= 2) {
+                if (isLocalSpeedUpRequested() || effectiveSpeedVoters.contains(myId)) {
+                    showPersistentBanner("Speed-up requested — waiting for all players (" + c.speedUpCount + "/" + c.totalPlayers + ")", nowMs);
+                } else {
+                    String who = c.firstRemoteSpeedUpName.isEmpty() ? "Your partner" : c.firstRemoteSpeedUpName;
+                    showPersistentBanner(who + " wants to speed up — hold Shift to fast-forward together (" + c.speedUpCount + "/" + c.totalPlayers + ")", nowMs);
+                }
+            }
+        }
+    }
+
+    private boolean isHardBlocked(SectorAPI sector) {
+        try {
+            if (Global.getSettings().getCurrentState() == GameState.COMBAT) return true;
+            CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
+            if (ui == null) return false;
+            return ui.isShowingDialog() || ui.getCurrentInteractionDialog() != null
+                    || ui.getCurrentCoreTab() != null || ui.isShowingMenu();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private void applyCampaignSpeed(SectorAPI sector, boolean fast2x) {
+        try {
+            if (savedSpeedupMult < 0f) {
+                float base = Global.getSettings().optFloat("campaignSpeedupMult", DEFAULT_SPEEDUP_MULT);
+                savedSpeedupMult = (base > 1.05f && base <= 8.0f) ? base : DEFAULT_SPEEDUP_MULT;
+            }
+            if (fast2x) {
+                Global.getSettings().setFloat("campaignSpeedupMult", savedSpeedupMult);
+                forcedSpeedMultDown = false;
+            } else {
+                Global.getSettings().setFloat("campaignSpeedupMult", 1.0f);
+                forcedSpeedMultDown = true;
+            }
+        } catch (RuntimeException e) {
+            log.debug("Multiplayer: speed-up mult adjust skipped", e);
+        }
+    }
+
+    private void showPersistentBanner(String text, long nowMs) {
+        lastBannerText = text;
+        MultiplayerToastOverlay.get().showBanner(text, 400L, nowMs);
+    }
+
+    private void showNotice(String text, long durationMs, long nowMs) {
+        lastBannerText = text;
+        bannerHoldUntilMs = nowMs + durationMs;
+        MultiplayerToastOverlay.get().showBanner(text, durationMs, nowMs);
+    }
+
+    public synchronized void beforeSave(SectorAPI sector) {
+        restoreSpeedMult();
+        if (sharedPaused && sector != null) {
+            try { sector.setPaused(false); } catch (RuntimeException ignored) {}
+        }
+        sharedPaused = false;
+        speedUpActive = false;
+        if (sector != null) {
+            try { if (sector.isInFastAdvance()) sector.setInFastAdvance(false); } catch (RuntimeException ignored) {}
+        }
+    }
+
+    public synchronized void reset(SectorAPI sector) {
+        localShiftHeld = false;
+        programmaticSpeedUp = null;
+        localPauseVote = false;
+        sharedPaused = false;
+        speedUpActive = false;
+        lastSpeedUpCount = 0;
+        lastPauseCount = 0;
+        lastTotalPlayers = 1;
+        effectiveSpeedVoters = Collections.emptySet();
+        knownRemotePeerIds.clear();
+        bannerHoldUntilMs = 0L;
+        lastBannerText = "";
+        if (sector != null) {
+            try { if (sector.isInFastAdvance()) sector.setInFastAdvance(false); } catch (RuntimeException ignored) {}
+        }
+        restoreSpeedMult();
+    }
+
+    private void restoreSpeedMult() {
+        if (forcedSpeedMultDown && savedSpeedupMult > 1.05f) {
+            try { Global.getSettings().setFloat("campaignSpeedupMult", savedSpeedupMult); } catch (RuntimeException ignored) {}
+            forcedSpeedMultDown = false;
+        }
+    }
+}

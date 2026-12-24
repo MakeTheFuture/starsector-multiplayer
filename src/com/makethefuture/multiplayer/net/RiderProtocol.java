@@ -1,0 +1,419 @@
+package com.makethefuture.multiplayer.net;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Pure-Java protocol and state rules for "Ride in Host's Fleet" (single-ship co-pilot mode).
+ *
+ * A joining player riding in the Host's fleet gives up having a separate map fleet and pilots one
+ * real FleetMemberAPI tagged inside the Host's fleet and save.
+ *
+ * Zero Starsector API dependencies so every rule is tested directly in LoopbackProtocolTest.
+ */
+public final class RiderProtocol {
+    /** Join fleet mode value saved in MultiplayerConfig.guestStartChoice. */
+    public static final String CHOICE_RIDER = "rider";
+
+    /** Peer field in HELLO, ROSTER, and FLEET_STATE naming the Host peer id this peer rides with. */
+    public static final String KEY_RIDER_OF = "riderOf";
+    /** Peer field in HELLO, ROSTER, and FLEET_STATE naming the assigned ship id (or preferred ship size). */
+    public static final String KEY_RIDER_SHIP_ID = "riderShipId";
+
+    /** Variant tag prefix persisted on the Host's real FleetMemberAPI: "$mp_riderOwner=<peerId>". */
+    public static final String TAG_RIDER_OWNER_PREFIX = "$mp_riderOwner=";
+    /** Backup memory key prefix on the Host's CampaignFleetAPI: "$mp_riderOwner_<shipId>". */
+    public static final String MEM_RIDER_OWNER_PREFIX = "$mp_riderOwner_";
+
+    /** Host -> Guest: assigns the guest's single rider ship from the Host's fleet. */
+    public static final String RIDER_ASSIGN = "RIDER_ASSIGN";
+    /** Guest -> Host (or Host -> Guest): syncs refit changes for the guest's rider ship. */
+    public static final String RIDER_REFIT = "RIDER_REFIT";
+    /** Guest -> Host: reports post-battle hull, CR, destruction/disabled state, and refit for the rider ship. */
+    public static final String RIDER_COMBAT_RESULT = "RIDER_COMBAT_RESULT";
+
+    /** Optional hull-size preferences in the Join Game menu (zero hardcoded vanilla hull IDs). */
+    public static final String PREF_AUTO = "";
+    public static final String PREF_FRIGATE = "size:FRIGATE";
+    public static final String PREF_DESTROYER = "size:DESTROYER";
+    public static final String PREF_CRUISER = "size:CRUISER";
+
+    public static final String[] SHIP_PREFERENCES = {
+        PREF_AUTO, PREF_FRIGATE, PREF_DESTROYER, PREF_CRUISER
+    };
+
+    private RiderProtocol() {}
+
+    public static boolean isRiderMessage(String type) {
+        return RIDER_ASSIGN.equals(type)
+                || RIDER_REFIT.equals(type)
+                || RIDER_COMBAT_RESULT.equals(type);
+    }
+
+    /** True when the peer is riding inside another player's fleet. */
+    public static boolean isRiderPeer(String riderOf) {
+        return riderOf != null && !riderOf.trim().isEmpty();
+    }
+
+    /** Rider peers never spawn a separate map stand-in fleet next to the Host. */
+    public static boolean shouldSkipStandInFleet(String riderOf) {
+        return isRiderPeer(riderOf);
+    }
+
+    /**
+     * Market & refit ship-ownership isolation: while riding in the Host's fleet, a guest may only
+     * customize/refit their own assigned rider ship and never modify or sell any other ship.
+     */
+    public static boolean canGuestModifyShip(boolean isRiderGuest, String localRiderShipId, String targetShipId) {
+        if (!isRiderGuest) return true;
+        if (localRiderShipId == null || localRiderShipId.trim().isEmpty()) return false;
+        if (targetShipId == null || targetShipId.trim().isEmpty()) return false;
+        return localRiderShipId.trim().equals(targetShipId.trim());
+    }
+
+    /**
+     * Combat duplicate-spawn suppression: returns true on the Host when a local FleetMemberAPI
+     * belongs to a rider peer who is participating in the live battle, so the Host suppresses its
+     * own copy and only the rider guest's piloted ship appears on the battlefield.
+     */
+    public static boolean shouldSuppressHostCombatSpawn(String memberId,
+                                                        Map<String, String> riderShipToPeer,
+                                                        Set<String> activeBattlePeers) {
+        if (memberId == null || memberId.isEmpty() || riderShipToPeer == null || riderShipToPeer.isEmpty()) {
+            return false;
+        }
+        String ownerPeer = riderShipToPeer.get(memberId);
+        if (ownerPeer == null || ownerPeer.isEmpty()) return false;
+        if (activeBattlePeers == null) return true;
+        return activeBattlePeers.contains(ownerPeer);
+    }
+
+    /**
+     * Resolves which peer a HUD click-to-navigate action should target when clicking a player row.
+     * Returns "" when the clicked peer is riding in the local player's own fleet (already aboard).
+     */
+    public static String effectiveNavigateTargetPeer(String clickedPeerId, String clickedRiderOf, String localPeerId) {
+        String pid = clickedPeerId == null ? "" : clickedPeerId.trim();
+        if (pid.isEmpty()) return "";
+        if (isRiderPeer(clickedRiderOf)) {
+            String hostId = clickedRiderOf.trim();
+            if (localPeerId != null && hostId.equals(localPeerId.trim())) {
+                return "";
+            }
+            return hostId;
+        }
+        return pid;
+    }
+
+    /** Builds the persisted variant tag for a rider-owned ship. */
+    public static String ownerTagFor(String peerId) {
+        String p = peerId == null ? "" : peerId.trim();
+        return p.isEmpty() ? "" : (TAG_RIDER_OWNER_PREFIX + p);
+    }
+
+    /** Extracts the owner peer id from a variant tag, or "" if not a rider owner tag. */
+    public static String parseOwnerFromTag(String tag) {
+        if (tag == null || !tag.startsWith(TAG_RIDER_OWNER_PREFIX)) return "";
+        return tag.substring(TAG_RIDER_OWNER_PREFIX.length()).trim();
+    }
+
+    /** Plain player-friendly label for a ship-size preference. */
+    public static String shipPreferenceLabel(String pref) {
+        if (PREF_FRIGATE.equals(pref)) return "Frigate";
+        if (PREF_DESTROYER.equals(pref)) return "Destroyer";
+        if (PREF_CRUISER.equals(pref)) return "Cruiser";
+        return "Auto (Smallest Ship)";
+    }
+
+    /** Cycles to the next ship-size preference in the Join Game menu. */
+    public static String nextShipPreference(String current) {
+        for (int i = 0; i < SHIP_PREFERENCES.length; i++) {
+            if (SHIP_PREFERENCES[i].equals(current)) {
+                return SHIP_PREFERENCES[(i + 1) % SHIP_PREFERENCES.length];
+            }
+        }
+        return PREF_FRIGATE;
+    }
+
+    /** Host disconnect prompt choices when a rider guest leaves the session. */
+    public enum DisconnectChoice {
+        KEEP("Keep (Host-controlled)"),
+        KEEP_MOTHBALL("Keep & Mothball"),
+        REMOVE("Remove Ship");
+
+        public final String label;
+        DisconnectChoice(String label) { this.label = label; }
+    }
+
+    /** Candidate ship in the Host's fleet when assigning a rider ship. */
+    public static final class ShipCandidate {
+        public final String id;
+        public final String hullId;
+        public final String shipName;
+        /** Hull size name: "FRIGATE", "DESTROYER", "CRUISER", "CAPITAL_SHIP", or "". */
+        public final String hullSize;
+        public final int hullSizeRank;
+        public final boolean flagship;
+        public final boolean mothballed;
+
+        public ShipCandidate(String id, String hullId, String shipName, String hullSize,
+                             int hullSizeRank, boolean flagship, boolean mothballed) {
+            this.id = id == null ? "" : id;
+            this.hullId = hullId == null ? "" : hullId;
+            this.shipName = shipName == null ? "" : shipName;
+            this.hullSize = hullSize == null ? "" : hullSize;
+            this.hullSizeRank = hullSizeRank;
+            this.flagship = flagship;
+            this.mothballed = mothballed;
+        }
+    }
+
+    /**
+     * Picks the best rider ship from the Host's fleet.
+     *
+     * Priority:
+     *  1. Exact ship id or hull id match (if not flagship and not already assigned)
+     *  2. Preferred hull size (e.g. "size:FRIGATE") among non-flagship, non-mothballed, unassigned ships
+     *  3. Smallest non-flagship, non-mothballed, unassigned ship (escort/frigate first)
+     *  4. Any non-flagship unassigned ship
+     *  5. null if Host has no unassigned non-flagship ship (caller should clone an escort copy)
+     */
+    public static ShipCandidate pickRiderShip(List<ShipCandidate> hostShips,
+                                              Set<String> alreadyAssignedIds,
+                                              String preference) {
+        if (hostShips == null || hostShips.isEmpty()) return null;
+        String pref = preference == null ? "" : preference.trim();
+        String wantedSize = pref.startsWith("size:") ? pref.substring("size:".length()).trim() : "";
+
+        List<ShipCandidate> pool = new ArrayList<ShipCandidate>();
+        for (ShipCandidate c : hostShips) {
+            if (c == null || c.id.isEmpty() || c.flagship) continue;
+            if (alreadyAssignedIds != null && alreadyAssignedIds.contains(c.id)) continue;
+            pool.add(c);
+        }
+        if (pool.isEmpty()) return null;
+
+        // 1. Exact ship id or hull id preference
+        if (!pref.isEmpty() && wantedSize.isEmpty()) {
+            for (ShipCandidate c : pool) {
+                if (pref.equals(c.id) || pref.equalsIgnoreCase(c.hullId)) return c;
+            }
+        }
+        // 2. Preferred hull size (prefer active non-mothballed first)
+        if (!wantedSize.isEmpty()) {
+            for (ShipCandidate c : pool) {
+                if (!c.mothballed && wantedSize.equalsIgnoreCase(c.hullSize)) return c;
+            }
+            for (ShipCandidate c : pool) {
+                if (wantedSize.equalsIgnoreCase(c.hullSize)) return c;
+            }
+        }
+        // 3. Smallest active non-flagship escort
+        ShipCandidate bestActive = null;
+        for (ShipCandidate c : pool) {
+            if (c.mothballed) continue;
+            if (bestActive == null || c.hullSizeRank < bestActive.hullSizeRank) {
+                bestActive = c;
+            }
+        }
+        if (bestActive != null) return bestActive;
+        // 4. Fallback to smallest remaining non-flagship ship
+        ShipCandidate bestAny = pool.get(0);
+        for (ShipCandidate c : pool) {
+            if (c.hullSizeRank < bestAny.hullSizeRank) bestAny = c;
+        }
+        return bestAny;
+    }
+
+    /** Resource breakdown displayed to the Host when a rider guest disconnects. */
+    public static final class ResourceBreakdown {
+        public final String shipId;
+        public final String shipName;
+        public final String hullName;
+        public final String ownerPeerId;
+        public final String ownerName;
+        public final int fuelCapacity;
+        public final int fuelCarried;
+        public final float monthlySupplyUse;
+        public final int suppliesCarried;
+        public final int skeletonCrew;
+
+        public ResourceBreakdown(String shipId, String shipName, String hullName,
+                                 String ownerPeerId, String ownerName,
+                                 int fuelCapacity, int fuelCarried,
+                                 float monthlySupplyUse, int suppliesCarried,
+                                 int skeletonCrew) {
+            this.shipId = shipId == null ? "" : shipId;
+            this.shipName = (shipName == null || shipName.trim().isEmpty()) ? "Rider Ship" : shipName.trim();
+            this.hullName = hullName == null ? "" : hullName.trim();
+            this.ownerPeerId = ownerPeerId == null ? "" : ownerPeerId;
+            this.ownerName = (ownerName == null || ownerName.trim().isEmpty()) ? "Co-Pilot" : ownerName.trim();
+            this.fuelCapacity = Math.max(0, fuelCapacity);
+            this.fuelCarried = Math.max(0, fuelCarried);
+            this.monthlySupplyUse = Math.max(0f, monthlySupplyUse);
+            this.suppliesCarried = Math.max(0, suppliesCarried);
+            this.skeletonCrew = Math.max(0, skeletonCrew);
+        }
+    }
+
+    /**
+     * Computes a rider ship's share of carried fuel & supplies plus its monthly supply upkeep.
+     * Uses proportional share of the fleet's current fuel/supplies (capped by ship fuel capacity
+     * for fuel and capped by total fleet supplies).
+     */
+    public static ResourceBreakdown computeResourceBreakdown(
+            String shipId, String shipName, String hullName,
+            String ownerPeerId, String ownerName,
+            float shipFuelCapacity, float fleetTotalFuelCapacity, float fleetCurrentFuel,
+            float shipMonthlySupplyUse, float fleetTotalMonthlySupplyUse, float fleetCurrentSupplies,
+            float shipSkeletonCrew) {
+        float fuelCap = Math.max(0f, shipFuelCapacity);
+        float totFuelCap = Math.max(0f, fleetTotalFuelCapacity);
+        float curFuel = Math.max(0f, fleetCurrentFuel);
+        int fuelCarried;
+        if (totFuelCap > 0f && fuelCap > 0f) {
+            float share = curFuel * (fuelCap / totFuelCap);
+            fuelCarried = Math.round(Math.min(fuelCap, Math.min(curFuel, share)));
+        } else {
+            fuelCarried = 0;
+        }
+
+        float supUse = Math.max(0f, shipMonthlySupplyUse);
+        float totSupUse = Math.max(0f, fleetTotalMonthlySupplyUse);
+        float curSup = Math.max(0f, fleetCurrentSupplies);
+        int suppliesCarried;
+        if (totSupUse > 0f && supUse > 0f) {
+            float share = curSup * (supUse / totSupUse);
+            suppliesCarried = Math.round(Math.min(curSup, share));
+        } else {
+            suppliesCarried = 0;
+        }
+
+        return new ResourceBreakdown(
+                shipId, shipName, hullName, ownerPeerId, ownerName,
+                Math.round(fuelCap), fuelCarried,
+                supUse, suppliesCarried, Math.round(Math.max(0f, shipSkeletonCrew)));
+    }
+
+    /** Formats a plain player-friendly summary of the rider ship's fuel and supply usage. */
+    public static String formatDisconnectSummary(ResourceBreakdown b) {
+        if (b == null) return "";
+        String shipLabel = b.hullName.isEmpty() ? b.shipName : (b.shipName + " (" + b.hullName + ")");
+        String supPerMonth = String.format(Locale.US, "%.1f", b.monthlySupplyUse);
+        return b.ownerName + " left the session. Their ship " + shipLabel + " is still in your fleet.\n"
+                + "Fuel: " + b.fuelCarried + " / " + b.fuelCapacity + " carried"
+                + "  |  Supplies: " + b.suppliesCarried + " carried (" + supPerMonth + "/month upkeep)"
+                + (b.skeletonCrew > 0 ? ("  |  Crew: " + b.skeletonCrew) : "");
+    }
+
+    /** Host -> Guest ship assignment payload. */
+    public static final class RiderAssignment {
+        public String riderPeerId = "";
+        public String hostPeerId = "host";
+        public String shipId = "";
+        public String shipName = "";
+        public String hullId = "";
+        public String fit = "";
+        public float hullFrac = 1f;
+        public float cr = 0.7f;
+
+        public MultiplayerMessage toMessage() {
+            MultiplayerMessage m = new MultiplayerMessage(RIDER_ASSIGN);
+            if (!riderPeerId.isEmpty()) m.put("to", riderPeerId);
+            m.put("peer", riderPeerId);
+            m.put(KEY_RIDER_OF, hostPeerId == null || hostPeerId.isEmpty() ? "host" : hostPeerId);
+            m.put(KEY_RIDER_SHIP_ID, shipId == null ? "" : shipId);
+            m.put("name", shipName == null ? "" : shipName);
+            m.put("hull", hullId == null ? "" : hullId);
+            m.put("fit", fit == null ? "" : fit);
+            m.put("hf", Math.max(0f, Math.min(1f, hullFrac)));
+            m.put("cr", Math.max(0f, Math.min(1f, cr)));
+            return m;
+        }
+
+        public static RiderAssignment fromMessage(MultiplayerMessage m) {
+            RiderAssignment a = new RiderAssignment();
+            if (m == null) return a;
+            a.riderPeerId = m.get("peer", m.get("to", ""));
+            a.hostPeerId = m.get(KEY_RIDER_OF, "host");
+            a.shipId = m.get(KEY_RIDER_SHIP_ID, "");
+            a.shipName = m.get("name", "");
+            a.hullId = m.get("hull", "");
+            a.fit = m.get("fit", "");
+            a.hullFrac = Math.max(0f, Math.min(1f, m.getFloat("hf", 1f)));
+            a.cr = Math.max(0f, Math.min(1f, m.getFloat("cr", 0.7f)));
+            return a;
+        }
+    }
+
+    /** Guest -> Host refit sync payload for a rider ship. */
+    public static final class RiderRefit {
+        public String riderPeerId = "";
+        public String shipId = "";
+        public String shipName = "";
+        public String fit = "";
+
+        public MultiplayerMessage toMessage(String toPeerId) {
+            MultiplayerMessage m = new MultiplayerMessage(RIDER_REFIT);
+            if (toPeerId != null && !toPeerId.isEmpty()) m.put("to", toPeerId);
+            m.put("peer", riderPeerId == null ? "" : riderPeerId);
+            m.put(KEY_RIDER_SHIP_ID, shipId == null ? "" : shipId);
+            m.put("name", shipName == null ? "" : shipName);
+            m.put("fit", fit == null ? "" : fit);
+            return m;
+        }
+
+        public static RiderRefit fromMessage(MultiplayerMessage m) {
+            RiderRefit r = new RiderRefit();
+            if (m == null) return r;
+            r.riderPeerId = m.get("peer", m.get("from", ""));
+            r.shipId = m.get(KEY_RIDER_SHIP_ID, "");
+            r.shipName = m.get("name", "");
+            r.fit = m.get("fit", "");
+            return r;
+        }
+    }
+
+    /** Guest -> Host post-battle state writeback payload for a rider ship. */
+    public static final class RiderCombatResult {
+        public String battleId = "";
+        public String riderPeerId = "";
+        public String shipId = "";
+        public float hullFrac = 1f;
+        public float cr = 0.7f;
+        public boolean destroyed = false;
+        public boolean disabled = false;
+        public String fit = "";
+
+        public MultiplayerMessage toMessage(String toPeerId) {
+            MultiplayerMessage m = new MultiplayerMessage(RIDER_COMBAT_RESULT);
+            if (toPeerId != null && !toPeerId.isEmpty()) m.put("to", toPeerId);
+            m.put("bid", battleId == null ? "" : battleId);
+            m.put("peer", riderPeerId == null ? "" : riderPeerId);
+            m.put(KEY_RIDER_SHIP_ID, shipId == null ? "" : shipId);
+            m.put("hf", Math.max(0f, Math.min(1f, hullFrac)));
+            m.put("cr", Math.max(0f, Math.min(1f, cr)));
+            m.put("dead", destroyed);
+            m.put("dis", disabled);
+            if (fit != null && !fit.isEmpty()) m.put("fit", fit);
+            return m;
+        }
+
+        public static RiderCombatResult fromMessage(MultiplayerMessage m) {
+            RiderCombatResult r = new RiderCombatResult();
+            if (m == null) return r;
+            r.battleId = m.get("bid", "");
+            r.riderPeerId = m.get("peer", m.get("from", ""));
+            r.shipId = m.get(KEY_RIDER_SHIP_ID, "");
+            r.hullFrac = Math.max(0f, Math.min(1f, m.getFloat("hf", 1f)));
+            r.cr = Math.max(0f, Math.min(1f, m.getFloat("cr", 0.7f)));
+            r.destroyed = m.getBool("dead", false);
+            r.disabled = m.getBool("dis", false);
+            r.fit = m.get("fit", "");
+            return r;
+        }
+    }
+}

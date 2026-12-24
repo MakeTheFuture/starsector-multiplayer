@@ -1,0 +1,218 @@
+# Multiplayer
+
+<p align="center"><b>The Sector is big. Bring backup. Or bring a rival.</b></p>
+
+Starsector was built as a lonely job: one captain, one fleet, one very quiet bridge. Not anymore.
+
+**Multiplayer** drops your friends into the same Sector, live. Fly wing to wing through the Core Worlds, jump into hyperspace together, trade cargo and ships face to face, and fight side by side in real battles. Or turn on PvP and settle who really owns the Persean Sector.
+
+No port forwarding. No rented server. No save-file juggling. Start the Multiplayer Helper, host a game, and share a room code.
+
+![The Multiplayer button sits right on the main menu.](docs/screenshots/01_main_menu.png)
+*The Multiplayer button sits right on the main menu.*
+
+**Version 0.10.1** for Starsector **0.98.5a-RC10** · MIT License · Full source bundled · Windows and Linux `x86_64`
+
+## Find a crew
+
+Browse public games, join a private room with a code, or connect directly on your local network. Pick a PvE or PvP lobby, see each lobby's ping before you join, and bring your own fleet from an existing save if you like. Up to 4 players by default, and the Host can raise that up to 8.
+
+![Hosting a game: pick a save, choose PvE or PvP, set a password if you want one.](docs/screenshots/02_host_screen.png)
+*Hosting a game: pick a save, choose PvE or PvP, set a password if you want one.*
+
+![The Lobby Browser lists live public games with their ping.](docs/screenshots/03_lobbies_screen.png)
+*The Lobby Browser lists live public games with their ping.*
+
+## One Sector, shared
+
+- **Fly together:** see every other player's fleet moving in real time, right-click a teammate's fleet in open space to follow them across star systems and hyperspace, and spot them on the sector map. When the lead fleet turns **Sustained Burn** on or off, every following fleet matches it automatically.
+- **Same world:** NPC fleets, derelicts, stations, markets, colonies, surveys, contacts and missions stay in step for everyone.
+- **Shared time:** hold Shift to ask for 2x speed, or press Space to ask for a pause. It happens once everyone agrees.
+- **Shared Radar:** your teammates' sensors reveal contacts for you.
+- **Pings and distress calls:** mark a spot for the team or call for help with a distress beacon.
+
+![Following a teammate across the campaign map.](docs/screenshots/04_campaign_follow.png)
+*Following a teammate across the campaign map.*
+
+## Trade face to face
+
+Hail a nearby teammate and open Starsector's own trade screen. Swap credits, fuel, supplies, weapons, fighters and whole ships, watch each other's offers update live, and confirm together.
+
+![The live player trade window.](docs/screenshots/05_player_trade.png)
+*The live player trade window.*
+
+## Fight together. Or don't.
+
+- **Co-op battles:** jump into a teammate's fight as a human ally and take on pirates, fleets and stations together.
+- **Real PvP:** challenge a nearby player to a battle with permanent results. Ships you lose stay lost, and lost crew is counted just like in a normal battle.
+- **Simulated PvP:** fight it out live, then get every ship, crew member and readiness point back afterwards. Bragging rights only.
+- **Concede:** give up a PvP battle with the **Concede** button or Ctrl+Shift+X.
+- **Several players** can fight in the same battle.
+
+![A Real PvP battle, side by side.](docs/screenshots/06_pvp_battle.png)
+*A Real PvP battle, side by side.*
+
+![A co-op battle against a hostile fleet.](docs/screenshots/07_coop_battle.png)
+*A co-op battle against a hostile fleet.*
+
+![Host and Guest fighting side by side in the same battle.](docs/screenshots/08_splitscreen_combat.png)
+*Host and Guest fighting side by side in the same battle.*
+
+## Talk it out
+
+Press Enter to chat with your crew. Joins, departures, trades and battles show up as notices, and you can scroll back through the session history. Small **All**, **Chat** and **Activity** tabs let you show everything, only player messages, or only event notices. If you like, each player can have their own colour in chat and in the Player List.
+
+The Player List in the top-right corner shows who is doing what and where, and its **Supplies** column shows how many days of supplies each player has left: green above 60 days, yellow from 30 to 60, orange from 15 to 30, and red below 15.
+
+![In-game chat with session notices.](docs/screenshots/09_ingame_chat.png)
+*In-game chat with session notices.*
+
+## The Multiplayer Helper
+
+The Multiplayer Helper is a small separate program that runs next to the game. Starsector's built-in mod security stops mods from reading or copying save files or connecting players over the internet without port forwarding, so the helper handles online lobbies, connections and save sharing for you. It comes ready to run for Windows and Linux (`x86_64`), with its full source included. Direct LAN play works without it.
+
+![The Multiplayer Helper running next to the game.](docs/screenshots/10_helper_running.png)
+*The Multiplayer Helper running next to the game.*
+
+## Download and install
+
+Download `Multiplayer-0.10.1-0.98.5a-RC10.zip` from the [Releases page](https://github.com/MakeTheFuture/starsector-multiplayer/releases).
+
+1. Extract it so you end up with `Starsector/mods/Multiplayer/mod_info.json`.
+2. Enable **Multiplayer** in the launcher's Mods tab.
+3. To play online, start the Multiplayer Helper: on Windows run `start-multiplayer-helper.bat` in `mods/Multiplayer/helper/windows`, on Linux run `start-multiplayer-helper.sh` in `mods/Multiplayer/helper/linux`.
+4. Click **Multiplayer** on the main menu to host or join.
+
+**Requirements:** Starsector 0.98.5a-RC10. No other mods are required. LunaLib is optional and only adds Multiplayer entries to its Mod Settings menu.
+
+**Official support:** vanilla Starsector plus Multiplayer only. Multiplayer identifies things in the game by how they behave rather than by fixed vanilla lists, which gives other mods a better chance of working, but other mods are not officially supported yet.
+
+**Everyone needs:** the same Starsector version, the same Multiplayer version and the same enabled mods. If something differs, a Mod List Mismatch window shows exactly what.
+
+## Controls
+
+| Keys | What it does |
+|---|---|
+| **Enter** | Open chat while flying on the campaign map. Press Enter again to send and close, or Escape to close without sending. |
+| **Ctrl+Shift+M** | Open or close chat, including while a dialog, menu or screen is open or during a battle. |
+| **Ctrl+Shift+P** | Place a shared tactical map ping at your location. |
+| **Ctrl+Shift+D** | Send a shared distress beacon. |
+| **Ctrl+Shift+X** | Concede a PvP battle. |
+| **Right-click a teammate's fleet** | Follow them in open space. Right-clicking anywhere else still moves the camera as usual. |
+| **Ctrl+Shift+F9** | Start or end the Multiplayer connection. |
+| **Ctrl+Shift+F10** | Switch your role: Automatic, Host, then Guest. |
+| **Ctrl+Shift+F12** | Switch between always seeing teammates and normal sensor range. |
+
+Clicking a teammate's fleet on the campaign map opens their menu: **Hail / Chat**, **Follow Partner**, **Trade**, and battle options.
+
+## Settings
+
+If you use LunaLib, you can change the Multiplayer panel, connection latency readout, teammate visibility on the sector map and chat key from LunaLib's Mod Settings.
+
+Other settings live in `saves/common/multiplayer_config.json`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `role` | `"auto"` | `"auto"` picks Host or Guest automatically. You can also choose `"host"` or `"join"`. |
+| `hostAddress` | `"127.0.0.1"` | Address of the Host's PC for Direct LAN play (`127.0.0.1` means the same PC). |
+| `port` | `19420` | Port used for Direct LAN play. |
+| `callsign` | `""` | Name other players see. |
+| `autoConnect` | `true` | Connect automatically when a campaign loads. |
+| `combatLockdown` | `true` | While playing together, battles cannot be paused, sped up or slowed down. |
+| `showStatusBanner` | `true` | Show the small Multiplayer status line. |
+| `updatesPerSecond` | `10` | How often fleet positions are shared (1 to 20). |
+| `cosmeticMods` | `[]` | Ids of look-only mods that may differ between players. |
+| `roomPassword` | `""` | Optional room password. |
+| `helperPort` | `19421` | Local port of the Multiplayer Helper. Change it only to run a second helper on the same PC. It can also be set on the **Advanced** tab of the Multiplayer window. |
+| `alwaysShowPartner` | `true` | Always see teammates and their map markers, or follow normal sensor range. |
+| `hostSharedRadar` | `true` | Host setting: teammates share sensor contacts. |
+| `hostSharedSurveys` | `true` | Host setting: share planet surveys and charted star systems. |
+| `hostLootSplit` | `true` | Host setting: split co-op bounty and salvage credits. |
+| `colorCodePlayers` | `true` | Give each player their own colour in the Player List and in chat. |
+| `verboseLogging` | `false` | Write extra detail to `starsector.log` when tracking down a bug report. |
+
+## Two games on one PC
+
+To try hosting and joining on one PC, run two copies of Starsector, each with its own Multiplayer Helper:
+
+1. Start the first Multiplayer Helper normally (it uses port `19421`).
+2. Start a second Multiplayer Helper on other ports, with its own identity file, for example:
+   `multiplayer-helper.exe --bridge-port 19422 --local-game-port 19425 --identity-file guest.key`
+   (or simply run the bundled second-window launcher: `start-multiplayer-helper-second-window.bat` in `mods/Multiplayer/helper/windows`, or `./start-multiplayer-helper-second-window.sh` in `mods/Multiplayer/helper/linux`; third- and fourth-window launchers are included too)
+3. In the second game, open **Multiplayer**, go to the **Advanced** tab, set **Helper Port** to `19422`, and click **Save & Close**.
+4. Host from the first game and join from the second.
+
+Leave **Helper Port** at `19421` for normal play. Both games on one PC share `saves/common/multiplayer_config.json`, so set the Helper Port back to `19421` when you are done.
+
+## Good to know
+
+- Campaign speed-up and pausing are shared: they happen once every player agrees.
+- Combat pause and combat speed-up are off while playing together.
+- Each player should finish the Galatia tutorial, or pick a skip-tutorial start, before meeting up.
+- Shared objects, stations and NPC fleets cover the star systems or hyperspace areas the players are currently in.
+- Battle experience, faction standing and post-battle debris fields are shared; cargo loot after a battle stays with the player who fought.
+- When someone raids a colony, other players don't see the raid's visual effect yet. Bombardment visuals are shown.
+
+<details>
+<summary>Technical Details & Architecture</summary>
+
+For the curious: here is how Multiplayer fits together behind the scenes. Full details are in [ARCHITECTURE.md](ARCHITECTURE.md) and [HOOKS.md](HOOKS.md) (the Starsector API calls the mod uses).
+
+**1. System & Sandbox Boundary**
+
+The Java mod runs inside Starsector and talks to the local Multiplayer Helper, which handles save files and online connections through iroh peer-to-peer links and public lobby discovery over the Mainline DHT.
+
+![System and sandbox boundary](docs/diagrams/01_system_overview.png)
+
+**2. Join, Mod-Parity & Save Transfer**
+
+How a player joins: the Host's save is packed and sent, the mod list and versions are checked, and the joining player loads the shared sector and picks a starting fleet.
+
+![Join, mod parity and save transfer](docs/diagrams/02_join_save_transfer.png)
+
+**3. Live Combat Sync & Ownership**
+
+How live co-op and PvP battles start, how each player deploys only their own ships, and how ship states and destroyed ships are shared during the fight.
+
+![Live combat sync and ownership](docs/diagrams/03_live_combat_sync.png)
+
+**4. N-Player Campaign Authority & Sync Topology**
+
+How the Host relays updates between players, how world authority moves temporarily when the Host is busy, and how each game applies fleet, space object, market, mission and orbit updates.
+
+![N-player campaign authority and sync topology](docs/diagrams/04_campaign_authority.png)
+
+**5. Live Co-op / PvP Combat & Region Authority Handoff**
+
+How co-op battles are announced and joined late, and how region authority moves away from and back to a fighting player.
+
+![Live combat and region authority handoff](docs/diagrams/05_live_combat_authority.png)
+
+</details>
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for the full version history.
+
+### 0.10.1
+
+- **Player trade overhaul:** trade uses Starsector's own transfer screen, with its native Confirm and Abort buttons, and trades are matched to the right player every time.
+- **Real and Simulated PvP:** 1v1 PvP battles run and sync reliably. Real PvP keeps ship losses and applies your own crew losses; Simulated PvP gives everything back afterwards. Concede ends a PvP battle.
+- **Smoother campaign:** other players' fleets and orbits move more smoothly, and the shared world stays steady when responsibility for a star system passes to another player.
+- **Follow chains:** follow lines show who follows whom for every player, and a whole chain of following fleets turns Sustained Burn on or off together with the leader.
+- **Supplies column:** the Player List shows each player's supplies and days left, coloured green, yellow, orange or red.
+- **Chat:** compact All / Chat / Activity tabs, optional player colours, and messages containing `%` display correctly.
+- **Bug reports:** `starsector.log` records short, structured Multiplayer entries that make problems easier to diagnose afterwards.
+
+## Building from source
+
+- **Java mod (`jars/Multiplayer.jar`):** compile `src/` with JDK 17 against Starsector's `starfarer.api.jar`, `starfarer_obf.jar`, `lwjgl.jar`, `lwjgl_util.jar`, `log4j-1.2.9.jar`, `xstream-1.4.10.jar`, `json.jar`, and `janino.jar`, then package the compiled classes into `jars/Multiplayer.jar`.
+- **Multiplayer Helper (`helper/`):** run `cargo build --release` inside `multiplayer-helper/` (Rust 2021 edition, pinned dependencies in `Cargo.lock`) and copy the built binary to `helper/windows/multiplayer-helper.exe` (Windows) or `helper/linux/multiplayer-helper` (Linux `x86_64`).
+
+## License
+
+MIT License, Copyright (c) 2026 MakeTheFuture. See [LICENSE](LICENSE). Source is bundled in the download and on [GitHub](https://github.com/MakeTheFuture/starsector-multiplayer).
+
+---
+
+If you enjoy my mods and want to support development, you can do so on [Ko-fi](https://ko-fi.com/makethefuture).

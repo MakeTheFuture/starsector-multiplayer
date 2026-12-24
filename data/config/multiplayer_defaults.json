@@ -1,0 +1,43 @@
+{
+  # Multiplayer default settings.
+  # To change settings, copy the values you want to change into
+  # saves/common/multiplayer_config.json (created automatically on first launch).
+  #
+  # role: "auto" (recommended for two games on one PC: the first game to start
+  #       becomes the Commander (Host), the second becomes the Officer (Join)),
+  #       "commander" or "officer".
+  "role": "auto",
+  # Address of the Commander's PC. 127.0.0.1 means the same PC.
+  "hostAddress": "127.0.0.1",
+  "port": 19420,
+  # Name shown to your partner. Leave empty to use your role name.
+  "callsign": "",
+  # Start the Multiplayer connection automatically when a campaign is loaded.
+  "autoConnect": true,
+  # While linked, combat cannot be paused, sped up or slowed down.
+  "combatLockdown": true,
+  # Show a small Multiplayer status line in the campaign message area.
+  "showStatusBanner": true,
+  # How many times per second your fleet position is shared (1-20).
+  "updatesPerSecond": 10,
+  # Optional: ids of mods that only change looks and can safely differ
+  # between the two games, e.g. ["some_graphics_mod"].
+  "cosmeticMods": [],
+  # While linked, campaign time keeps running continuously: pausing (Space) is turned off,
+  # except while a dialog or menu is open, so both players share one clock.
+  # Ctrl+Shift+F11 turns this on or off.
+  "keepUnpausedWhileLinked": true,
+  # Show your partner always (true), or only within normal Starsector sensor range (false).
+  # Ctrl+Shift+F12 turns this on or off while playing.
+  "alwaysShowPartner": true,
+  # Optional room password. On the Host: only players who enter the same password can join.
+  # On the Guest: the password you enter to join. Leave empty for no password.
+  "roomPassword": "",
+  "hostSharedRadar": true,
+  "hostSharedSurveys": true,
+  "hostLootSplit": true,
+  # Give each player their own colour in the Players panel and in chat (true/false).
+  "colorCodePlayers": true,
+  # Write extra diagnostic details to starsector.log when troubleshooting bug reports (default false).
+  "verboseLogging": false
+}

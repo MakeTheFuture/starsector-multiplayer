@@ -1,0 +1,276 @@
+package com.makethefuture.multiplayer.net;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 0.9.0: Wire protocol for:
+ *  - Station CommDirectories, Contacts, Quest Givers & Hireable Officers/Admins (COMM_DIR_SYNC)
+ *  - Bar Events & Claimed-Event Locks (BAR_EVENT_SYNC)
+ *  - Colony Crises / HostileActivityEventIntel (CRISIS_SYNC)
+ *  - Host-Authoritative Bounties, Pirate Bases & Luddic Path Bases (WORLD_MGR_SYNC)
+ * Pure Java (no Starsector API imports).
+ */
+public final class ContactsAndWorldProtocol {
+    public static final String COMM_DIR_SYNC = "COMM_DIR_SYNC";
+    public static final String BAR_EVENT_SYNC = "BAR_EVENT_SYNC";
+    public static final String CRISIS_SYNC = "CRISIS_SYNC";
+    public static final String WORLD_MGR_SYNC = "WORLD_MGR_SYNC";
+    public static final String CONTACT_SYNC = "CONTACT_SYNC";
+
+    private ContactsAndWorldProtocol() {}
+
+    public static boolean isContactsOrWorldMgrMessage(String type) {
+        return COMM_DIR_SYNC.equals(type) || BAR_EVENT_SYNC.equals(type)
+                || CRISIS_SYNC.equals(type) || WORLD_MGR_SYNC.equals(type)
+                || CONTACT_SYNC.equals(type);
+    }
+
+    public static final class CommPerson {
+        public String id = "";
+        public String firstName = "";
+        public String lastName = "";
+        public String rankId = "";
+        public String postId = "";
+        public String factionId = "";
+        public String portrait = "";
+        public String importance = "";
+        public boolean hidden = false;
+        public float relToPlayer = 0f;
+        public String tags = "";
+        public String skills = ""; // skill=lvl;...
+
+        public String signature() {
+            return id + "|" + firstName + "|" + lastName + "|" + rankId + "|" + postId + "|"
+                    + factionId + "|" + portrait + "|" + importance + "|" + (hidden ? "1" : "0") + "|"
+                    + Math.round(relToPlayer * 100f) + "|" + tags + "|" + skills;
+        }
+    }
+
+    public static MultiplayerMessage buildCommDirMsg(String origin, long seq, String marketId, List<CommPerson> people) {
+        MultiplayerMessage m = new MultiplayerMessage(COMM_DIR_SYNC);
+        m.put("origin", origin == null ? "" : origin);
+        m.put("seq", seq);
+        m.put("mid", marketId == null ? "" : marketId);
+        StringBuilder sb = new StringBuilder();
+        if (people != null) {
+            for (int i = 0; i < people.size(); i++) {
+                CommPerson p = people.get(i);
+                if (p == null || p.id.isEmpty()) continue;
+                if (sb.length() > 0) sb.append(';');
+                sb.append(esc(p.id)).append(',')
+                  .append(esc(p.firstName)).append(',')
+                  .append(esc(p.lastName)).append(',')
+                  .append(esc(p.rankId)).append(',')
+                  .append(esc(p.postId)).append(',')
+                  .append(esc(p.factionId)).append(',')
+                  .append(esc(p.portrait)).append(',')
+                  .append(esc(p.importance)).append(',')
+                  .append(p.hidden ? '1' : '0').append(',')
+                  .append(Math.round(p.relToPlayer * 1000f)).append(',')
+                  .append(esc(p.tags)).append(',')
+                  .append(esc(p.skills));
+            }
+        }
+        m.put("p", sb.toString());
+        return m;
+    }
+
+    public static List<CommPerson> decodeCommDirMsg(MultiplayerMessage m) {
+        List<CommPerson> out = new ArrayList<CommPerson>();
+        if (m == null) return out;
+        String raw = m.get("p", "");
+        if (raw.isEmpty()) return out;
+        for (String rec : raw.split(";")) {
+            String[] f = rec.split(",", -1);
+            if (f.length < 12) continue;
+            CommPerson p = new CommPerson();
+            p.id = unesc(f[0]);
+            if (p.id.isEmpty()) continue;
+            p.firstName = unesc(f[1]);
+            p.lastName = unesc(f[2]);
+            p.rankId = unesc(f[3]);
+            p.postId = unesc(f[4]);
+            p.factionId = unesc(f[5]);
+            p.portrait = unesc(f[6]);
+            p.importance = unesc(f[7]);
+            p.hidden = "1".equals(f[8]);
+            p.relToPlayer = parseInt(f[9], 0) / 1000f;
+            p.tags = unesc(f[10]);
+            p.skills = unesc(f[11]);
+            out.add(p);
+        }
+        return out;
+    }
+
+    public static MultiplayerMessage buildBarEventMsg(String origin, long seq, String marketId, String eventId, boolean claimed) {
+        return buildBarEventMsg(origin, seq, marketId, eventId, claimed, "", null);
+    }
+
+    public static MultiplayerMessage buildBarEventMsg(String origin, long seq, String marketId, String eventId,
+                                                      boolean claimed, String claimedByName, List<String> activeEventIds) {
+        MultiplayerMessage m = new MultiplayerMessage(BAR_EVENT_SYNC);
+        m.put("origin", origin == null ? "" : origin);
+        m.put("seq", seq);
+        m.put("mid", marketId == null ? "" : marketId);
+        m.put("eid", eventId == null ? "" : eventId);
+        m.put("cl", claimed);
+        m.put("by", claimedByName == null ? "" : claimedByName.trim());
+        if (activeEventIds != null) {
+            StringBuilder sb = new StringBuilder();
+            for (String id : activeEventIds) {
+                if (id == null || id.isEmpty()) continue;
+                if (sb.length() > 0) sb.append(';');
+                sb.append(esc(id));
+            }
+            m.put("actIds", sb.toString());
+        }
+        return m;
+    }
+
+    public static List<String> decodeBarActiveIds(MultiplayerMessage m) {
+        List<String> out = new ArrayList<String>();
+        if (m == null) return out;
+        String raw = m.get("actIds", "");
+        if (raw.isEmpty()) return out;
+        for (String s : raw.split(";")) {
+            String id = unesc(s);
+            if (!id.isEmpty()) out.add(id);
+        }
+        return out;
+    }
+
+    /** Plain-English tooltip for a bar encounter claimed by a teammate while the bar is open. */
+    public static String claimedBarTooltip(String playerName) {
+        String who = (playerName == null || playerName.trim().isEmpty()) ? "another player" : playerName.trim();
+        return "Already taken by " + who;
+    }
+
+    public static MultiplayerMessage buildCrisisMsg(String origin, long seq, int progress, int maxProgress, String stage, boolean active) {
+        return buildCrisisMsg(origin, seq, progress, maxProgress, stage, active, "");
+    }
+
+    public static MultiplayerMessage buildCrisisMsg(String origin, long seq, int progress, int maxProgress,
+                                                    String stage, boolean active, String causesSummary) {
+        MultiplayerMessage m = new MultiplayerMessage(CRISIS_SYNC);
+        m.put("origin", origin == null ? "" : origin);
+        m.put("seq", seq);
+        m.put("prog", progress);
+        m.put("max", maxProgress);
+        m.put("st", stage == null ? "" : stage);
+        m.put("act", active);
+        m.put("causes", causesSummary == null ? "" : causesSummary);
+        return m;
+    }
+
+    /** Faction-wide personal contact record (ContactIntel). */
+    public static final class ContactRecord {
+        public String personId = "";
+        public String firstName = "";
+        public String lastName = "";
+        public String rankId = "";
+        public String postId = "";
+        public String factionId = "";
+        public String portrait = "";
+        public String importance = "";
+        public float relToPlayer = 0f;
+        public String tags = "";
+        public String marketId = "";
+        public String state = "POTENTIAL"; // POTENTIAL, NON_PRIORITY, PRIORITY, SUSPENDED, LOST_CONTACT, LOST_CONTACT_DECIV
+
+        public String displayName() {
+            String n = (firstName + " " + lastName).trim();
+            return n.isEmpty() ? personId : n;
+        }
+
+        public String signature() {
+            return personId + "|" + firstName + "|" + lastName + "|" + rankId + "|" + postId + "|"
+                    + factionId + "|" + portrait + "|" + importance + "|" + Math.round(relToPlayer * 100f)
+                    + "|" + tags + "|" + marketId + "|" + state;
+        }
+    }
+
+    public static MultiplayerMessage buildContactMsg(String origin, long seq, String byName, List<ContactRecord> contacts) {
+        MultiplayerMessage m = new MultiplayerMessage(CONTACT_SYNC);
+        m.put("origin", origin == null ? "" : origin);
+        m.put("seq", seq);
+        m.put("byName", byName == null ? "" : byName.trim());
+        StringBuilder sb = new StringBuilder();
+        if (contacts != null) {
+            for (ContactRecord c : contacts) {
+                if (c == null || c.personId.isEmpty()) continue;
+                if (sb.length() > 0) sb.append(';');
+                sb.append(esc(c.personId)).append(',')
+                  .append(esc(c.firstName)).append(',')
+                  .append(esc(c.lastName)).append(',')
+                  .append(esc(c.rankId)).append(',')
+                  .append(esc(c.postId)).append(',')
+                  .append(esc(c.factionId)).append(',')
+                  .append(esc(c.portrait)).append(',')
+                  .append(esc(c.importance)).append(',')
+                  .append(Math.round(c.relToPlayer * 1000f)).append(',')
+                  .append(esc(c.tags)).append(',')
+                  .append(esc(c.marketId)).append(',')
+                  .append(esc(c.state));
+            }
+        }
+        m.put("c", sb.toString());
+        return m;
+    }
+
+    public static List<ContactRecord> decodeContactMsg(MultiplayerMessage m) {
+        List<ContactRecord> out = new ArrayList<ContactRecord>();
+        if (m == null) return out;
+        String raw = m.get("c", "");
+        if (raw.isEmpty()) return out;
+        for (String rec : raw.split(";")) {
+            String[] f = rec.split(",", -1);
+            if (f.length < 12) continue;
+            ContactRecord c = new ContactRecord();
+            c.personId = unesc(f[0]);
+            if (c.personId.isEmpty()) continue;
+            c.firstName = unesc(f[1]);
+            c.lastName = unesc(f[2]);
+            c.rankId = unesc(f[3]);
+            c.postId = unesc(f[4]);
+            c.factionId = unesc(f[5]);
+            c.portrait = unesc(f[6]);
+            c.importance = unesc(f[7]);
+            c.relToPlayer = parseInt(f[8], 0) / 1000f;
+            c.tags = unesc(f[9]);
+            c.marketId = unesc(f[10]);
+            c.state = unesc(f[11]);
+            out.add(c);
+        }
+        return out;
+    }
+
+    public static MultiplayerMessage buildWorldMgrMsg(String origin, long seq, String kind, String key, String locId,
+                                               String title, int tier, long payout, boolean active) {
+        MultiplayerMessage m = new MultiplayerMessage(WORLD_MGR_SYNC);
+        m.put("origin", origin == null ? "" : origin);
+        m.put("seq", seq);
+        m.put("k", kind == null ? "" : kind); // "bounty", "pirate_base", "pather_base"
+        m.put("id", key == null ? "" : key);
+        m.put("loc", locId == null ? "" : locId);
+        m.put("t", title == null ? "" : title);
+        m.put("tier", tier);
+        m.put("pay", payout);
+        m.put("act", active);
+        return m;
+    }
+
+    private static String esc(String s) {
+        if (s == null) return "";
+        return s.replace("%", "%25").replace(",", "%2C").replace(";", "%3B").replace("|", "%7C");
+    }
+
+    private static String unesc(String s) {
+        if (s == null) return "";
+        return s.replace("%7C", "|").replace("%3B", ";").replace("%2C", ",").replace("%25", "%");
+    }
+
+    private static int parseInt(String s, int def) {
+        try { return Integer.parseInt(s.trim()); } catch (NumberFormatException e) { return def; }
+    }
+}

@@ -1,0 +1,39 @@
+[package]
+name = "multiplayer-helper"
+version = "0.10.1"
+edition = "2024"
+authors = ["MakeTheFuture"]
+license = "MIT"
+description = "Multiplayer Helper for the Multiplayer Starsector mod: public lobbies, private room codes and save sharing over iroh."
+
+[lib]
+name = "multiplayer_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "multiplayer-helper"
+path = "src/main.rs"
+
+# Exact verified versions (resolved 2026-12-23 with rustc 1.100.1). Cargo.lock is committed too.
+[dependencies]
+iroh = "=1.7.0"
+iroh-gossip = "=0.103.0"
+mainline = "=8.0.1"
+tokio = { version = "=1.55.0", features = ["full"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+zip = { version = "=7.4.0", default-features = false, features = ["deflate"] }
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
+sha2 = "=0.11.3"
+hex = "=0.4.3"
+bytes = "=1.12.2"
+anyhow = "=1.0.105"
+tracing = "=0.1.45"
+tracing-subscriber = { version = "=0.3.24", features = ["env-filter"] }
+rand = "=0.10.5"
+tokio-stream = "=0.1.19"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

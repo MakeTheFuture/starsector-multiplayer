@@ -1,0 +1,8 @@
+{
+  "idleWhileWindowNotVisible": false,
+  "graphics": {
+    "multiplayer": {
+      "emblem": "graphics/ui/multiplayer_emblem.png"
+    }
+  }
+}

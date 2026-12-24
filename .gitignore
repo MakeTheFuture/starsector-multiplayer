@@ -1,0 +1,23 @@
+# Build output
+build/
+dist/
+out/
+*.class
+multiplayer-helper/target/
+releases/*.zip
+
+# Helper binaries (shipped in release zips, not in git)
+helper/windows/multiplayer-helper.exe
+helper/linux/multiplayer-helper
+
+# Editors / OS
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store
+
+# Logs
+*.log
+
+# Release zips (published as GitHub Release assets)
+releases/

@@ -1,0 +1,2 @@
+id,name,faction,desc,script,icon,order
+mp_player_trade,"Player Trade",,"Trade credits, cargo, and ships directly with this player. Drag Cash (1 Cash = 1 credit), items, or ships across to offer them, then close the screen to send or confirm your trade.",com.makethefuture.multiplayer.PlayerTradeSubmarketPlugin,,0

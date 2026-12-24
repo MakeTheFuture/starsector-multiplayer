@@ -1,0 +1,260 @@
+//! Local HTTP/JSON bridge on 127.0.0.1 for the Java mod.
+//!
+//! A tiny HTTP/1.1 server, so the mod can talk to it with plain
+//! `java.net.HttpURLConnection` and no extra libraries.
+
+use std::net::SocketAddr;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+
+use crate::VERSION;
+use crate::app::{HostStartRequest, JoinRequest, SharedApp};
+use crate::saves;
+
+const MAX_BODY: usize = 1024 * 1024;
+
+#[derive(Debug)]
+pub struct Request {
+    pub method: String,
+    pub path: String,
+    pub body: Vec<u8>,
+}
+
+/// Binds the bridge. Port 0 picks a free port (used by tests).
+pub async fn bind(port: u16) -> std::io::Result<TcpListener> {
+    TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await
+}
+
+/// Serves until `shutdown` changes to true.
+pub async fn serve(listener: TcpListener, app: SharedApp, mut shutdown: watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                if let Ok((stream, _)) = accepted {
+                    let app = app.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = handle(stream, app).await {
+                            tracing::debug!("local request ended: {e:#}");
+                        }
+                    });
+                }
+            }
+            _ = shutdown.changed() => break,
+        }
+    }
+}
+
+async fn read_request(stream: &mut TcpStream) -> anyhow::Result<Request> {
+    let mut buf = Vec::with_capacity(2048);
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if buf.len() > 64 * 1024 {
+            anyhow::bail!("request headers too large");
+        }
+        let n = stream.read(&mut tmp).await?;
+        if n == 0 {
+            anyhow::bail!("connection closed");
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_ascii_uppercase();
+    let path = parts.next().unwrap_or("/").to_string();
+    let mut content_length = 0usize;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+        {
+            content_length = v.trim().parse().unwrap_or(0);
+        }
+    }
+    if content_length > MAX_BODY {
+        anyhow::bail!("request body too large");
+    }
+    let mut body = buf[header_end + 4..].to_vec();
+    while body.len() < content_length {
+        let n = stream.read(&mut tmp).await?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&tmp[..n]);
+    }
+    body.truncate(content_length);
+    Ok(Request { method, path, body })
+}
+
+async fn handle(mut stream: TcpStream, app: SharedApp) -> anyhow::Result<()> {
+    let req = match tokio::time::timeout(std::time::Duration::from_secs(30), read_request(&mut stream)).await {
+        Ok(Ok(r)) => r,
+        _ => return Ok(()),
+    };
+    let (code, body) = route(&app, &req).await;
+    let reason = match code {
+        200 => "OK",
+        400 => "Bad Request",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        _ => "Error",
+    };
+    let bytes = serde_json::to_vec(&body)?;
+    let head = format!(
+        "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(&bytes).await?;
+    stream.shutdown().await?;
+    Ok(())
+}
+
+fn err(code: u16, message: &str) -> (u16, Value) {
+    (code, json!({ "ok": false, "error": message }))
+}
+
+pub async fn route(app: &SharedApp, req: &Request) -> (u16, Value) {
+    let path = req.path.split('?').next().unwrap_or("/").trim_end_matches('/');
+    let path = if path.is_empty() { "/" } else { path };
+    match (req.method.as_str(), path) {
+        ("POST", "/claim") => {
+            let v: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+            let wid = v.get("windowId").and_then(|x| x.as_str()).unwrap_or("");
+            let claimed = app.try_claim(wid).await;
+            (200, json!({ "ok": true, "claimed": claimed }))
+        }
+        ("GET", "/health") => (
+            200,
+            json!({ "ok": true, "status": "Online", "version": VERSION, "nodeId": app.node_id() }),
+        ),
+        ("GET", "/saves") => {
+            let saves = saves::list_saves(&app.config.saves_dir);
+            (200, json!({ "ok": true, "saves": saves }))
+        }
+        ("GET", "/lobbies") => {
+            let lobbies = app.lobbies().await;
+            (200, json!({ "ok": true, "lobbies": lobbies }))
+        }
+        ("GET", "/status") => {
+            let mut v = serde_json::to_value(app.status().await).unwrap_or(json!({}));
+            v["ok"] = json!(true);
+            (200, v)
+        }
+        ("POST", "/host/start") | ("POST", "/host") => {
+            let body: HostStartRequest = if req.body.is_empty() {
+                HostStartRequest::default()
+            } else {
+                match serde_json::from_slice(&req.body) {
+                    Ok(b) => b,
+                    Err(_) => return err(400, "The request could not be read"),
+                }
+            };
+            match app.host_start(body).await {
+                Ok(r) => {
+                    let mut v = serde_json::to_value(r).unwrap_or(json!({}));
+                    v["ok"] = json!(true);
+                    (200, v)
+                }
+                Err(m) => err(409, &m),
+            }
+        }
+        ("POST", "/host/stop") => {
+            let stopped = app.host_stop().await;
+            (200, json!({ "ok": true, "stopped": stopped }))
+        }
+        ("POST", "/host/block") => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let node_id = body.get("nodeId").and_then(|t| t.as_str()).unwrap_or("");
+            if node_id.trim().is_empty() {
+                err(400, "Missing nodeId")
+            } else {
+                let blocked = app.block_node(node_id);
+                (200, json!({ "ok": true, "blocked": blocked }))
+            }
+        }
+        ("POST", "/join") => {
+            let body: JoinRequest = match serde_json::from_slice(&req.body) {
+                Ok(b) => b,
+                Err(_) => return err(400, "The request could not be read"),
+            };
+            match app.join(body).await {
+                Ok(r) => {
+                    let mut v = serde_json::to_value(r).unwrap_or(json!({}));
+                    v["ok"] = json!(true);
+                    (200, v)
+                }
+                Err(m) => {
+                    // 0.9.0: a mod mismatch also returns the side-by-side details.
+                    let st = app.status().await;
+                    if st.state == crate::app::State::ModMismatch {
+                        let mut v = serde_json::to_value(&st).unwrap_or(json!({}));
+                        v["ok"] = json!(false);
+                        v["error"] = json!(m);
+                        (409, v)
+                    } else {
+                        err(409, &m)
+                    }
+                }
+            }
+        }
+        ("POST", "/clipboard") => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let text = body.get("text").and_then(|t| t.as_str()).unwrap_or("");
+            if text.is_empty() {
+                err(400, "Nothing to copy")
+            } else {
+                match crate::extras::copy_to_clipboard(text) {
+                    Ok(()) => (200, json!({ "ok": true })),
+                    Err(_) => err(409, "Could not copy to the clipboard"),
+                }
+            }
+        }
+        ("POST", "/guest-fleet/save") => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let key = body.get("key").and_then(|t| t.as_str()).unwrap_or("");
+            let fleet = body.get("fleet").and_then(|t| t.as_str()).unwrap_or("");
+            let scoped = crate::extras::scoped_guest_key(&app.node_id(), key);
+            let dir = crate::extras::fleet_store_dir(app.config.identity_file.as_deref(), &app.config.saves_dir);
+            match crate::extras::store_guest_fleet(&dir, &scoped, fleet) {
+                Ok(()) => (200, json!({ "ok": true })),
+                Err(_) => err(400, "Could not keep the Guest fleet"),
+            }
+        }
+        ("POST", "/guest-fleet/load") => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let key = body.get("key").and_then(|t| t.as_str()).unwrap_or("");
+            let scoped = crate::extras::scoped_guest_key(&app.node_id(), key);
+            let dir = crate::extras::fleet_store_dir(app.config.identity_file.as_deref(), &app.config.saves_dir);
+            (200, crate::extras::fleet_json(crate::extras::load_guest_fleet(&dir, &scoped)))
+        }
+        ("POST", "/save-fleet") => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let name = body.get("saveName").and_then(|t| t.as_str()).unwrap_or("");
+            match crate::extras::read_fleet_from_save(&app.config.saves_dir, name) {
+                Ok(f) => (200, json!({ "ok": true, "found": true, "fleet": f })),
+                Err(_) => err(409, "Could not read the fleet from that save"),
+            }
+        }
+        ("POST", "/leave") => {
+            let left = app.leave().await;
+            (200, json!({ "ok": true, "left": left }))
+        }
+        ("GET", _) | ("POST", _) => {
+            let known = ["/", "/health", "/claim", "/saves", "/lobbies", "/status", "/host/start", "/host", "/host/stop", "/join", "/leave", "/clipboard", "/guest-fleet/save", "/guest-fleet/load", "/save-fleet"];
+            if known.contains(&path) {
+                err(405, "That action is not available this way")
+            } else {
+                err(404, "Not found")
+            }
+        }
+        _ => err(405, "That action is not available this way"),
+    }
+}

@@ -1,0 +1,10 @@
+fieldID,fieldName,fieldType,defaultValue,secondaryValue,fieldDescription,minValue,maxValue,tab
+mp_header_hud,Multiplayer Display,Header,Multiplayer Display,,,,,
+mp_showHudPanel,Show Multiplayer HUD Panel,Boolean,true,,"Shows the compact top-right Multiplayer panel during campaign flight with your partner's name, location, distance, status, and connection latency.",,,
+mp_showConnectionQuality,Show Connection Latency,Boolean,true,,"Shows live connection type and latency (such as Direct · 17 ms) inside the top-right Multiplayer panel.",,,
+mp_alwaysShowPartner,Show Partner on Sector Map,Boolean,true,,"Keeps your partner's fleet visible and marked on the System and Sector/Hyperspace maps while connected. You can also toggle this in-game with Ctrl+Shift+F12.",,,
+mp_header_controls,Controls,Header,Controls,,,,,
+mp_enterToChat,Press Enter to Chat in Flight,Boolean,true,,"Lets you press Enter during open campaign flight to open the Multiplayer chat bar. Ctrl+Shift+M always works even if this is turned off.",,,
+mp_chatHotkey,In-Game Chat Key,String,ENTER,,"Key to open Multiplayer Chat during open campaign flight: ENTER, T, Y, C, SLASH, or OFF. Ctrl+Shift+M always works as a fallback.",,,
+mp_colorCodePlayers,Color-Code Players,Boolean,true,,"Gives each player their own colour in the Players panel and in chat, so it is easy to tell at a glance who said or did what.",,,
+mp_verboseLogging,Verbose Diagnostic Logging,Boolean,false,,"Writes extra Multiplayer sync details to starsector.log for troubleshooting bug reports. Leave off for normal play.",,,

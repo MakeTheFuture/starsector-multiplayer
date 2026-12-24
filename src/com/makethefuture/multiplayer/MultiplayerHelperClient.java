@@ -1,0 +1,953 @@
+package com.makethefuture.multiplayer;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.Reader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.Charset;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/**
+ * Talks to the local Multiplayer Helper (a small program running next to Starsector) on 127.0.0.1:19421.
+ *
+ * Every call runs on a background daemon thread, so the game's UI thread never waits for the network.
+ * Results are published as immutable snapshots that the Multiplayer window reads while drawing.
+ * Uses only standard Java networking and the game's bundled org.json; no file or reflection APIs.
+ */
+public final class MultiplayerHelperClient {
+    public static final int DEFAULT_PORT = 19421;
+    /** Local ports automatically probed and claimed across up to 4 Starsector windows on one PC. */
+    public static final int[] AUTO_PORTS = {19421, 19422, 19423, 19424};
+    private static final String WINDOW_ID = "win-" + java.util.UUID.randomUUID().toString();
+    private static volatile String lastKnownNodeId = "";
+
+    /** 0.9.0: Returns this player's local iroh node ID if known from the Helper, or a stable per-window ID fallback. */
+    public static String getLocalNodeId() {
+        String n = lastKnownNodeId;
+        return (n != null && !n.isEmpty()) ? n : WINDOW_ID;
+    }
+
+    /** 0.9.0: Returns only the real iroh node ID from the Helper, or "" if Helper is not running. */
+    public static String getHelperNodeId() {
+        String n = lastKnownNodeId;
+        return n == null ? "" : n;
+    }
+
+    /** 0.9.0: Tells the local Helper (when hosting) to block an iroh node ID for the rest of this session. */
+    public static void blockNodeAsync(final String nodeId) {
+        if (nodeId == null || nodeId.trim().isEmpty()) return;
+        final String clean = nodeId.trim();
+        extras().submit(new Runnable() {
+            public void run() {
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("nodeId", clean);
+                    request(MultiplayerConfig.get().helperPort, "POST", "/host/block", o.toString(), READ_TIMEOUT_MS);
+                } catch (Exception ignored) {
+                    // Best effort when Helper is not running (e.g., direct LAN).
+                }
+            }
+        });
+    }
+    public static final int CONNECT_TIMEOUT_MS = 600;
+    public static final int READ_TIMEOUT_MS = 1500;
+    /** Joining waits for the host's save to be copied, which can take a while on slow connections. */
+    public static final int JOIN_READ_TIMEOUT_MS = 10 * 60 * 1000;
+    public static final int HOST_READ_TIMEOUT_MS = 60 * 1000;
+    private static final int MAX_RESPONSE_CHARS = 4 * 1024 * 1024;
+    private static final Charset UTF8 = Charset.forName("UTF-8");
+
+    private MultiplayerHelperClient() {}
+
+    // ------------------------------------------------------------------ data
+
+    /** One public running game. */
+    public static final class Lobby {
+        public final String roomId, roomCode, roomName, hostName, starsectorVersion, modListHash, campaignId;
+        public final boolean hasPassword;
+        public final boolean pvpEnabled;
+        public final boolean sharedRadar;
+        public final boolean sharedSurveys;
+        public final boolean lootSplit;
+        public final int playerCount, maxPlayers;
+        /** Ping in ms, or -1 if unknown. */
+        public final int pingMs;
+
+        Lobby(JSONObject o) {
+            roomId = o.optString("roomId", "");
+            roomCode = o.optString("roomCode", "");
+            roomName = o.optString("roomName", "");
+            hostName = o.optString("hostName", "");
+            starsectorVersion = o.optString("starsectorVersion", "");
+            modListHash = o.optString("modListHash", "");
+            campaignId = o.optString("campaignId", "");
+            hasPassword = o.optBoolean("hasPassword", false);
+            pvpEnabled = o.optBoolean("pvpEnabled", true);
+            sharedRadar = o.optBoolean("sharedRadar", true);
+            sharedSurveys = o.optBoolean("sharedSurveys", true);
+            lootSplit = o.optBoolean("lootSplit", true);
+            playerCount = o.optInt("playerCount", 0);
+            maxPlayers = o.optInt("maxPlayers", 2);
+            pingMs = o.has("pingMs") && !o.isNull("pingMs") ? o.optInt("pingMs", -1) : -1;
+        }
+
+        Lobby(String roomId, String roomCode, String roomName, String hostName, boolean hasPassword,
+              int playerCount, int maxPlayers) {
+            this(roomId, roomCode, roomName, hostName, hasPassword, true, playerCount, maxPlayers, -1);
+        }
+
+        Lobby(String roomId, String roomCode, String roomName, String hostName, boolean hasPassword,
+              boolean pvpEnabled, int playerCount, int maxPlayers, int pingMs) {
+            this(roomId, roomCode, roomName, hostName, hasPassword, pvpEnabled, true, true, true, playerCount, maxPlayers, pingMs);
+        }
+
+        Lobby(String roomId, String roomCode, String roomName, String hostName, boolean hasPassword,
+              boolean pvpEnabled, boolean sharedRadar, boolean sharedSurveys, boolean lootSplit,
+              int playerCount, int maxPlayers, int pingMs) {
+            this.roomId = roomId;
+            this.roomCode = roomCode;
+            this.roomName = roomName;
+            this.hostName = hostName;
+            this.starsectorVersion = "";
+            this.modListHash = "";
+            this.hasPassword = hasPassword;
+            this.pvpEnabled = pvpEnabled;
+            this.sharedRadar = sharedRadar;
+            this.sharedSurveys = sharedSurveys;
+            this.lootSplit = lootSplit;
+            this.playerCount = playerCount;
+            this.maxPlayers = maxPlayers;
+            this.pingMs = pingMs;
+            this.campaignId = "";
+        }
+    }
+
+    /** One Starsector save on this computer, as listed by the Multiplayer Helper. */
+    public static final class Save {
+        public final String name;
+        public final long lastModified, sizeBytes;
+        public final boolean valid;
+        /** 0.6.0: details from the save's descriptor.xml (empty when the Multiplayer Helper is older). */
+        public final String characterName, saveDateUtc, portrait, difficulty, gameVersion;
+        /** In-game clock timestamp in ms, or Long.MIN_VALUE when unknown. */
+        public final long gameDateTimestamp;
+        /** Number of ships in the player's fleet, or 0 if unknown. */
+        public final int shipCount;
+        public final String campaignId;
+
+        Save(JSONObject o) {
+            name = o.optString("name", "");
+            lastModified = o.optLong("lastModified", 0L);
+            sizeBytes = o.optLong("sizeBytes", 0L);
+            valid = o.optBoolean("valid", true);
+            characterName = o.optString("characterName", "");
+            saveDateUtc = o.optString("saveDateUtc", "");
+            portrait = o.optString("portrait", "");
+            difficulty = o.optString("difficulty", "");
+            gameVersion = o.optString("gameVersion", "");
+            gameDateTimestamp = o.has("gameDateTimestamp") ? o.optLong("gameDateTimestamp", Long.MIN_VALUE) : Long.MIN_VALUE;
+            shipCount = o.optInt("shipCount", 0);
+            campaignId = o.optString("campaignId", "");
+        }
+    }
+
+    /** What the Multiplayer Helper is doing right now. */
+    public static final class Status {
+        public final String state, message;
+        public final String roomCode, saveName;
+        public final int peerCount;
+        public final long bytesTransferred, totalBytes;
+        public final int localGamePort;
+        /** 0.5.0: "direct", "relayed" or "none" for the online link through the helper. */
+        public final String connectionType;
+        /** 0.5.0: ping of the online link in ms, or -1 if unknown. */
+        public final int pingMs;
+        /** 0.9.0: Helper version & pre-join mod mismatch details. */
+        public final String helperVersion;
+        public final String hostGameVersion, clientGameVersion, hostModVersion, clientModVersion;
+        public final List<String> hostMods, clientMods;
+
+        Status(JSONObject o) {
+            state = o.optString("state", "idle");
+            message = o.optString("message", "");
+            roomCode = o.isNull("roomCode") ? "" : o.optString("roomCode", "");
+            saveName = o.isNull("saveName") ? "" : o.optString("saveName", "");
+            peerCount = o.optInt("peerCount", 0);
+            bytesTransferred = o.optLong("bytesTransferred", 0L);
+            totalBytes = o.optLong("totalBytes", 0L);
+            localGamePort = o.isNull("localGamePort") ? 0 : o.optInt("localGamePort", 0);
+            connectionType = o.isNull("connectionType") ? "" : o.optString("connectionType", "");
+            pingMs = o.isNull("pingMs") ? -1 : o.optInt("pingMs", -1);
+            helperVersion = o.isNull("helperVersion") ? "" : o.optString("helperVersion", "");
+            hostGameVersion = o.isNull("hostGameVersion") ? "" : o.optString("hostGameVersion", "");
+            clientGameVersion = o.isNull("clientGameVersion") ? "" : o.optString("clientGameVersion", "");
+            hostModVersion = o.isNull("hostModVersion") ? "" : o.optString("hostModVersion", "");
+            clientModVersion = o.isNull("clientModVersion") ? "" : o.optString("clientModVersion", "");
+            hostMods = parseStringList(o.optJSONArray("hostMods"));
+            clientMods = parseStringList(o.optJSONArray("clientMods"));
+        }
+
+        private static List<String> parseStringList(JSONArray arr) {
+            List<String> out = new ArrayList<String>();
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    String s = arr.optString(i, "");
+                    if (!s.isEmpty()) out.add(s);
+                }
+            }
+            return Collections.unmodifiableList(out);
+        }
+    }
+
+    /** Result of a player action (Host Game, Join Game, Stop Hosting, Leave). */
+    public static final class ActionResult {
+        public final boolean ok;
+        public final String error;
+        public final String roomCode;
+        public final String saveName;
+        public final int localGamePort;
+
+        ActionResult(boolean ok, String error, String roomCode, String saveName, int localGamePort) {
+            this.ok = ok;
+            this.error = error == null ? "" : error;
+            this.roomCode = roomCode == null ? "" : roomCode;
+            this.saveName = saveName == null ? "" : saveName;
+            this.localGamePort = localGamePort;
+        }
+    }
+
+    /** Immutable view of everything the Multiplayer window shows about the Multiplayer Helper. */
+    public static final class Snapshot {
+        public final long version;
+        /** True after the first check finished. */
+        public final boolean checked;
+        public final boolean online;
+        public final List<Lobby> lobbies;
+        public final List<Save> saves;
+        public final Status status;
+        /** "host", "join", "stop" or "leave" while that action is running; "" otherwise. */
+        public final String busyAction;
+        /** Counts finished actions, so the window can notice a new result. */
+        public final int actionSerial;
+        public final String lastAction;
+        public final ActionResult lastResult;
+
+        Snapshot(long version, boolean checked, boolean online, List<Lobby> lobbies, List<Save> saves,
+                 Status status, String busyAction, int actionSerial, String lastAction, ActionResult lastResult) {
+            this.version = version;
+            this.checked = checked;
+            this.online = online;
+            this.lobbies = Collections.unmodifiableList(lobbies);
+            this.saves = Collections.unmodifiableList(saves);
+            this.status = status;
+            this.busyAction = busyAction;
+            this.actionSerial = actionSerial;
+            this.lastAction = lastAction;
+            this.lastResult = lastResult;
+        }
+    }
+
+    // ------------------------------------------------------------------ parsing (pure)
+
+    public static List<Lobby> parseLobbies(String json) throws JSONException {
+        List<Lobby> out = new ArrayList<Lobby>();
+        JSONObject root = new JSONObject(json);
+        JSONArray arr = root.optJSONArray("lobbies");
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            Lobby l = new Lobby(o);
+            if (!l.roomCode.isEmpty() || !l.roomId.isEmpty()) out.add(l);
+        }
+        return out;
+    }
+
+    public static List<Save> parseSaves(String json) throws JSONException {
+        List<Save> out = new ArrayList<Save>();
+        JSONObject root = new JSONObject(json);
+        JSONArray arr = root.optJSONArray("saves");
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            Save s = new Save(o);
+            if (!s.name.isEmpty()) out.add(s);
+        }
+        return out;
+    }
+
+    public static Status parseStatus(String json) throws JSONException {
+        return new Status(new JSONObject(json));
+    }
+
+    public static boolean parseHealth(String json) {
+        try {
+            JSONObject o = new JSONObject(json);
+            String nid = o.optString("nodeId", ""); if (nid != null && !nid.trim().isEmpty()) lastKnownNodeId = nid.trim(); return o.optBoolean("ok", false);
+        } catch (JSONException e) {
+            return false;
+        }
+    }
+
+    static ActionResult parseAction(String json, int httpCode) {
+        try {
+            JSONObject o = new JSONObject(json == null ? "" : json);
+            boolean ok = o.optBoolean("ok", false) && httpCode >= 200 && httpCode < 300;
+            String error = o.optString("error", "");
+            if (!ok && error.isEmpty()) error = "The Multiplayer Helper could not do that";
+            return new ActionResult(ok, error, o.isNull("roomCode") ? "" : o.optString("roomCode", ""),
+                    o.isNull("saveName") ? "" : o.optString("saveName", ""),
+                    o.isNull("localGamePort") ? 0 : o.optInt("localGamePort", 0));
+        } catch (JSONException e) {
+            return new ActionResult(false, "The Multiplayer Helper sent an answer that could not be read", "", "", 0);
+        }
+    }
+
+    static String hostStartBody(String roomName, String hostName, String saveName, boolean isPublic,
+                                String password, String starsectorVersion) throws JSONException {
+        return hostStartBody(roomName, hostName, saveName, isPublic, password, starsectorVersion, true);
+    }
+
+    static String hostStartBody(String roomName, String hostName, String saveName, boolean isPublic,
+                                String password, String starsectorVersion, boolean pvpEnabled) throws JSONException {
+        return hostStartBody(roomName, hostName, saveName, isPublic, password, starsectorVersion, pvpEnabled, 4);
+    }
+
+    static String hostStartBody(String roomName, String hostName, String saveName, boolean isPublic,
+                                String password, String starsectorVersion, boolean pvpEnabled, int maxPlayers) throws JSONException {
+        return hostStartBody(roomName, hostName, saveName, isPublic, password, starsectorVersion, pvpEnabled, maxPlayers,
+                true, true, true);
+    }
+
+    static String hostStartBody(String roomName, String hostName, String saveName, boolean isPublic,
+                                String password, String starsectorVersion, boolean pvpEnabled, int maxPlayers,
+                                boolean sharedRadar, boolean sharedSurveys, boolean lootSplit) throws JSONException {
+        JSONObject o = new JSONObject();
+        o.put("roomName", roomName == null ? "" : roomName);
+        o.put("hostName", hostName == null ? "" : hostName);
+        o.put("saveName", saveName == null ? "" : saveName);
+        o.put("isPublic", isPublic);
+        o.put("password", password == null ? "" : password);
+        o.put("modListHash", "");
+        o.put("starsectorVersion", starsectorVersion == null ? "" : starsectorVersion);
+        o.put("pvpEnabled", pvpEnabled);
+        o.put("sharedRadar", sharedRadar);
+        o.put("sharedSurveys", sharedSurveys);
+        o.put("lootSplit", lootSplit);
+        o.put("maxPlayers", Math.max(2, Math.min(8, maxPlayers)));
+        attachLocalModParityFields(o, starsectorVersion);
+        return o.toString();
+    }
+
+    static String joinBody(String roomCode, String password) throws JSONException {
+        JSONObject o = new JSONObject();
+        o.put("roomCode", roomCode == null ? "" : roomCode.trim());
+        o.put("password", password == null ? "" : password);
+        o.put("modListHash", "");
+        attachLocalModParityFields(o, null);
+        return o.toString();
+    }
+
+    private static void attachLocalModParityFields(JSONObject o, String fallbackGameVer) throws JSONException {
+        String gv = "";
+        List<String> mods = null;
+        try {
+            gv = MultiplayerSession.localGameVersion();
+            mods = MultiplayerSession.localModList();
+        } catch (RuntimeException ignored) {}
+        if ((gv == null || gv.isEmpty()) && fallbackGameVer != null) gv = fallbackGameVer;
+        o.put("gameVersion", gv == null ? "" : gv);
+        o.put("modVersion", MultiplayerModPlugin.MOD_VERSION);
+        JSONArray arr = new JSONArray();
+        if (mods != null) {
+            for (String entry : mods) {
+                if (entry != null && !entry.trim().isEmpty()) arr.put(entry.trim());
+            }
+        }
+        o.put("enabledMods", arr);
+    }
+
+    // ------------------------------------------------------------------ HTTP
+
+    static final class Response {
+        final int code;
+        final String body;
+        Response(int code, String body) { this.code = code; this.body = body; }
+    }
+
+    static Response request(int port, String method, String path, String body, int readTimeoutMs) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL("http", "127.0.0.1", port, path).openConnection();
+        try {
+            c.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            c.setReadTimeout(readTimeoutMs);
+            c.setRequestMethod(method);
+            c.setUseCaches(false);
+            c.setRequestProperty("Accept", "application/json");
+            c.setRequestProperty("Connection", "close");
+            if (body != null) {
+                byte[] bytes = body.getBytes(UTF8);
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                c.setFixedLengthStreamingMode(bytes.length);
+                OutputStream out = c.getOutputStream();
+                try {
+                    out.write(bytes);
+                    out.flush();
+                } finally {
+                    out.close();
+                }
+            }
+            int code = c.getResponseCode();
+            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            return new Response(code, in == null ? "" : readAll(in));
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static String readAll(InputStream in) throws IOException {
+        Reader r = new InputStreamReader(in, UTF8);
+        try {
+            StringBuilder sb = new StringBuilder();
+            char[] buf = new char[8192];
+            int n;
+            while ((n = r.read(buf)) >= 0) {
+                sb.append(buf, 0, n);
+                if (sb.length() > MAX_RESPONSE_CHARS) throw new IOException("answer too large");
+            }
+            return sb.toString();
+        } finally {
+            r.close();
+        }
+    }
+
+    // ------------------------------------------------------------------ background worker
+
+    /** Background state for one Multiplayer window session. All fields guarded by {@code lock}. */
+    public static final class Session {
+        private final int port;
+        private final Object lock = new Object();
+        private final ExecutorService actions;
+        private final ExecutorService polls;
+        private volatile boolean closed = false;
+        private volatile Snapshot snapshot;
+        private volatile boolean pollRunning = false;
+        private volatile boolean pollAgain = false;
+
+        private long version = 0;
+        private boolean checked = false;
+        private boolean online = false;
+        private List<Lobby> lobbies = new ArrayList<Lobby>();
+        private List<Save> saves = new ArrayList<Save>();
+        private Status status = null;
+        private String busyAction = "";
+        private int actionSerial = 0;
+        private String lastAction = "";
+        private ActionResult lastResult = null;
+
+        public Session(int port) {
+            this.port = port;
+            this.actions = Executors.newSingleThreadExecutor(daemonFactory("Multiplayer-HelperActions"));
+            this.polls = Executors.newSingleThreadExecutor(daemonFactory("Multiplayer-HelperRefresh"));
+            publish();
+        }
+
+        private static ThreadFactory daemonFactory(final String name) {
+            return new ThreadFactory() {
+                public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, name);
+                    t.setDaemon(true);
+                    return t;
+                }
+            };
+        }
+
+        /** Latest immutable snapshot. Never blocks on the network. */
+        public Snapshot snapshot() {
+            return snapshot;
+        }
+
+        public int port() {
+            return port;
+        }
+
+        private void publish() {
+            synchronized (lock) {
+                version++;
+                snapshot = new Snapshot(version, checked, online, new ArrayList<Lobby>(lobbies),
+                        new ArrayList<Save>(saves), status, busyAction, actionSerial, lastAction, lastResult);
+            }
+        }
+
+        /** Refreshes the Multiplayer Helper status, public games and saves in the background. */
+        public void refresh() {
+            if (closed) return;
+            if (pollRunning) { pollAgain = true; return; }
+            pollRunning = true;
+            try {
+                polls.execute(new Runnable() {
+                    public void run() {
+                        try {
+                            do {
+                                pollAgain = false;
+                                pollOnce();
+                            } while (pollAgain && !closed);
+                        } finally {
+                            pollRunning = false;
+                        }
+                    }
+                });
+            } catch (RuntimeException e) {
+                pollRunning = false;
+            }
+        }
+
+        private void pollOnce() {
+            boolean ok = false;
+            try {
+                Response h = request(port, "GET", "/health", null, READ_TIMEOUT_MS);
+                ok = h.code == 200 && parseHealth(h.body);
+            } catch (Exception e) {
+                ok = false;
+            }
+            List<Lobby> newLobbies = new ArrayList<Lobby>();
+            List<Save> newSaves = new ArrayList<Save>();
+            Status newStatus = null;
+            if (ok) {
+                try {
+                    Response r = request(port, "GET", "/lobbies", null, READ_TIMEOUT_MS);
+                    if (r.code == 200) newLobbies = parseLobbies(r.body);
+                } catch (Exception e) { /* keep empty list */ }
+                try {
+                    Response r = request(port, "GET", "/saves", null, READ_TIMEOUT_MS);
+                    if (r.code == 200) newSaves = parseSaves(r.body);
+                } catch (Exception e) { /* keep empty list */ }
+                try {
+                    Response r = request(port, "GET", "/status", null, READ_TIMEOUT_MS);
+                    if (r.code == 200) newStatus = parseStatus(r.body);
+                } catch (Exception e) { /* keep previous */ }
+            }
+            synchronized (lock) {
+                checked = true;
+                online = ok;
+                if (ok) {
+                    lobbies = newLobbies;
+                    saves = newSaves;
+                    if (newStatus != null) status = newStatus;
+                } else {
+                    lobbies = new ArrayList<Lobby>();
+                    status = null;
+                }
+            }
+            publish();
+        }
+
+        private void runAction(final String name, final String path, final String body, final int readTimeout) {
+            synchronized (lock) {
+                if (!busyAction.isEmpty()) return;
+                busyAction = name;
+            }
+            publish();
+            try {
+                actions.execute(new Runnable() {
+                    public void run() {
+                        ActionResult result;
+                        try {
+                            Response r = request(port, "POST", path, body == null ? "{}" : body, readTimeout);
+                            result = parseAction(r.body, r.code);
+                        } catch (Exception e) {
+                            result = new ActionResult(false,
+                                    "Could not reach the Multiplayer Helper. Make sure it is running.", "", "", 0);
+                        }
+                        synchronized (lock) {
+                            busyAction = "";
+                            actionSerial++;
+                            lastAction = name;
+                            lastResult = result;
+                        }
+                        publish();
+                        refresh();
+                    }
+                });
+            } catch (RuntimeException e) {
+                synchronized (lock) { busyAction = ""; }
+                publish();
+            }
+        }
+
+        public void hostStart(String roomName, String hostName, String saveName, boolean isPublic,
+                              String password, String starsectorVersion) {
+            hostStart(roomName, hostName, saveName, isPublic, password, starsectorVersion, true);
+        }
+
+        public void hostStart(String roomName, String hostName, String saveName, boolean isPublic,
+                              String password, String starsectorVersion, boolean pvpEnabled) {
+            hostStart(roomName, hostName, saveName, isPublic, password, starsectorVersion, pvpEnabled, 4);
+        }
+
+        public void hostStart(String roomName, String hostName, String saveName, boolean isPublic,
+                              String password, String starsectorVersion, boolean pvpEnabled, int maxPlayers) {
+            hostStart(roomName, hostName, saveName, isPublic, password, starsectorVersion, pvpEnabled, maxPlayers, true, true, true);
+        }
+
+        public void hostStart(String roomName, String hostName, String saveName, boolean isPublic,
+                              String password, String starsectorVersion, boolean pvpEnabled, int maxPlayers,
+                              boolean sharedRadar, boolean sharedSurveys, boolean lootSplit) {
+            String body;
+            try {
+                body = hostStartBody(roomName, hostName, saveName, isPublic, password, starsectorVersion, pvpEnabled, maxPlayers,
+                        sharedRadar, sharedSurveys, lootSplit);
+            } catch (JSONException e) {
+                body = "{}";
+            }
+            runAction("host", "/host/start", body, HOST_READ_TIMEOUT_MS);
+        }
+
+        public void hostStop() {
+            runAction("stop", "/host/stop", "{}", READ_TIMEOUT_MS * 4);
+        }
+
+        public void join(String roomCode, String password) {
+            String body;
+            try {
+                body = joinBody(roomCode, password);
+            } catch (JSONException e) {
+                body = "{}";
+            }
+            runAction("join", "/join", body, JOIN_READ_TIMEOUT_MS);
+        }
+
+        public void leave() {
+            runAction("leave", "/leave", "{}", READ_TIMEOUT_MS * 4);
+        }
+
+        /** Stops background work. A join already under way in the Multiplayer Helper keeps going. */
+        public void close() {
+            closed = true;
+            actions.shutdownNow();
+            polls.shutdownNow();
+        }
+    }
+
+    // ------------------------------------------------------------------ 0.5.0 local services
+
+    /** Result of copying text to the clipboard through the Multiplayer Helper. */
+    public interface CopyCallback {
+        void done(boolean ok);
+    }
+
+    /** Result of loading a kept Guest fleet or reading a fleet from a save. */
+    public interface FleetCallback {
+        /** fleet is the kept fleet text, or "" when none was found. */
+        void done(boolean ok, boolean found, String fleet);
+    }
+
+    private static ExecutorService extras() {
+        ExecutorService e = extraPool;
+        if (e == null) {
+            synchronized (MultiplayerHelperClient.class) {
+                if (extraPool == null) {
+                    extraPool = Executors.newSingleThreadExecutor(new ThreadFactory() {
+                        public Thread newThread(Runnable r) {
+                            Thread t = new Thread(r, "Multiplayer-HelperExtras");
+                            t.setDaemon(true);
+                            return t;
+                        }
+                    });
+                }
+                e = extraPool;
+            }
+        }
+        return e;
+    }
+
+    private static volatile ExecutorService extraPool;
+
+    static String textBody(String key, String value) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put(key, value == null ? "" : value);
+            return o.toString();
+        } catch (JSONException e) {
+            return "{}";
+        }
+    }
+
+    static String fleetSaveBody(String key, String fleet) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("key", key == null ? "" : key);
+            o.put("fleet", fleet == null ? "" : fleet);
+            return o.toString();
+        } catch (JSONException e) {
+            return "{}";
+        }
+    }
+
+    /** Copies text to the operating system clipboard (POST /clipboard). Runs in the background. */
+    public static void copyToClipboard(final String text, final CopyCallback cb) {
+        final int port = activePort();
+        try {
+            extras().execute(new Runnable() {
+                public void run() {
+                    boolean ok = false;
+                    try {
+                        Response r = request(port, "POST", "/clipboard", textBody("text", text), READ_TIMEOUT_MS * 2);
+                        ok = r.code == 200 && new JSONObject(r.body).optBoolean("ok", false);
+                    } catch (Exception e) {
+                        ok = false;
+                    }
+                    if (cb != null) cb.done(ok);
+                }
+            });
+        } catch (RuntimeException e) {
+            if (cb != null) cb.done(false);
+        }
+    }
+
+    /** Keeps the Guest fleet for one session (POST /guest-fleet/save). Runs in the background. */
+    public static void saveGuestFleet(final String key, final String fleet) {
+        final int port = activePort();
+        try {
+            extras().execute(new Runnable() {
+                public void run() {
+                    try {
+                        request(port, "POST", "/guest-fleet/save", fleetSaveBody(key, fleet), READ_TIMEOUT_MS * 2);
+                    } catch (Exception e) {
+                        // the helper is not running; nothing to keep
+                    }
+                }
+            });
+        } catch (RuntimeException e) {
+            // ignore
+        }
+    }
+
+    /** Loads the kept Guest fleet for one session (POST /guest-fleet/load). Runs in the background. */
+    public static void loadGuestFleet(final String key, final FleetCallback cb) {
+        postFleet(key, "/guest-fleet/load", textBody("key", key), cb);
+    }
+
+    /** Reads the player fleet from one of this computer's saves (POST /save-fleet). Runs in the background. */
+    public static void readSaveFleet(final String saveName, final FleetCallback cb) {
+        postFleet(saveName, "/save-fleet", textBody("saveName", saveName), cb);
+    }
+
+    private static void postFleet(final String what, final String path, final String body, final FleetCallback cb) {
+        final int port = activePort();
+        try {
+            extras().execute(new Runnable() {
+                public void run() {
+                    boolean ok = false, found = false;
+                    String fleet = "";
+                    try {
+                        Response r = request(port, "POST", path, body, READ_TIMEOUT_MS * 4);
+                        JSONObject o = new JSONObject(r.body);
+                        ok = r.code == 200 && o.optBoolean("ok", false);
+                        found = ok && o.optBoolean("found", false);
+                        fleet = found ? o.optString("fleet", "") : "";
+                    } catch (Exception e) {
+                        ok = false;
+                    }
+                    if (cb != null) cb.done(ok, found, fleet);
+                }
+            });
+        } catch (RuntimeException e) {
+            if (cb != null) cb.done(false, false, "");
+        }
+    }
+
+    /** Asks the Multiplayer Helper for its status in the background (used for Direct/Relayed while in game). */
+    public static void fetchStatus(final StatusCallback cb) {
+        final int port = activePort();
+        try {
+            extras().execute(new Runnable() {
+                public void run() {
+                    Status st = null;
+                    try {
+                        Response r = request(port, "GET", "/status", null, READ_TIMEOUT_MS);
+                        if (r.code == 200) st = parseStatus(r.body);
+                    } catch (Exception e) {
+                        st = null;
+                    }
+                    if (cb != null) cb.done(st);
+                }
+            });
+        } catch (RuntimeException e) {
+            if (cb != null) cb.done(null);
+        }
+    }
+
+    public interface StatusCallback {
+        void done(Status status);
+    }
+
+    private static volatile Session current;
+
+    /** The session used by the Multiplayer window; created on first use. */
+    private static volatile boolean autoProbeStarted = false;
+    private static volatile long lastRediscoverMs = 0L;
+
+    public static synchronized Session session() {
+        if (portOverride <= 0 && !explicitPortPinned && !autoProbeStarted) {
+            autoProbeStarted = true;
+            extras().execute(new Runnable() {
+                public void run() {
+                    discoverAndClaimPort(configuredPort);
+                }
+            });
+        }
+        if (current == null || current.closed) current = new Session(activePort());
+        return current;
+    }
+
+    private static volatile int portOverride = 0;
+    private static volatile int configuredPort = DEFAULT_PORT;
+    private static volatile boolean explicitPortPinned = false;
+    private static volatile boolean claimHeartbeatStarted = false;
+    /** Renews our helper port claim every 10 seconds so the 30-second helper lease never expires while playing. */
+    public static final long CLAIM_HEARTBEAT_MS = 10_000L;
+
+    /**
+     * Probes local ports 19421..19424 and claims the first running, unclaimed Multiplayer Helper
+     * for this Starsector window. Returns the claimed port, or preferredPort if none answered.
+     */
+    /** 0.7.2: Re-probes local helper ports (19421..19424) asynchronously when the current helper is offline. */
+    public static void rediscoverPortAsync() {
+        if (portOverride > 0) return;
+        long now = System.currentTimeMillis();
+        if (now - lastRediscoverMs < 1500L) return;
+        lastRediscoverMs = now;
+        try {
+            extras().execute(new Runnable() {
+                public void run() {
+                    discoverAndClaimPort(configuredPort);
+                }
+            });
+        } catch (RuntimeException ignored) {}
+    }
+
+    public static int discoverAndClaimPort(int preferredPort) {
+        if (portOverride > 0) return portOverride;
+        if (explicitPortPinned && preferredPort >= 1024 && preferredPort <= 65535) {
+            if (tryClaimPort(preferredPort)) {
+                setConfiguredPortInternal(preferredPort);
+                ensureClaimHeartbeatStarted();
+                return preferredPort;
+            }
+        }
+        for (int p : AUTO_PORTS) {
+            if (tryClaimPort(p)) {
+                setConfiguredPortInternal(p);
+                ensureClaimHeartbeatStarted();
+                return p;
+            }
+        }
+        return preferredPort >= 1024 && preferredPort <= 65535 ? preferredPort : DEFAULT_PORT;
+    }
+
+    private static synchronized void ensureClaimHeartbeatStarted() {
+        if (claimHeartbeatStarted) return;
+        claimHeartbeatStarted = true;
+        Thread hb = new Thread(new Runnable() {
+            public void run() {
+                while (true) {
+                    try {
+                        Thread.sleep(CLAIM_HEARTBEAT_MS);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    int p = activePort();
+                    if (p >= 1024 && p <= 65535 && portOverride <= 0) {
+                        tryClaimPort(p);
+                    }
+                }
+            }
+        }, "Multiplayer-HelperClaimHeartbeat");
+        hb.setDaemon(true);
+        hb.start();
+    }
+
+    /** Sends POST /claim to a local helper port. Returns true if reachable and claimed by this window. */
+    public static boolean tryClaimPort(int port) {
+        try {
+            Response r = request(port, "POST", "/claim", textBody("windowId", WINDOW_ID), CONNECT_TIMEOUT_MS);
+            if (r.code == 200) {
+                JSONObject o = new JSONObject(r.body);
+                return o.optBoolean("ok", false) && o.optBoolean("claimed", true);
+            }
+            // Older helper without /claim: fall back to /health
+            if (r.code == 404) {
+                Response h = request(port, "GET", "/health", null, CONNECT_TIMEOUT_MS);
+                return h.code == 200 && parseHealth(h.body);
+            }
+        } catch (Exception ignored) {
+            // port not running
+        }
+        return false;
+    }
+
+    private static synchronized void setConfiguredPortInternal(int port) {
+        if (port < 1024 || port > 65535) port = DEFAULT_PORT;
+        if (port == configuredPort) return;
+        configuredPort = port;
+        if (portOverride <= 0 && current != null) {
+            current.close();
+            current = null;
+        }
+    }
+
+    /** Returns the active/claimed helper port for this Starsector window. */
+    public static int activePort() {
+        return portOverride > 0 ? portOverride : configuredPort;
+    }
+
+    /**
+     * Applies the port from shared config on startup without pinning it, so Windows 2..4
+     * always auto-claim the first unclaimed helper in 19421..19424 instead of sharing Window 1/2's port.
+     */
+    public static synchronized void setDefaultPortFromConfig(int port) {
+        if (explicitPortPinned) return;
+        if (port < 1024 || port > 65535) port = DEFAULT_PORT;
+        if (configuredPort == DEFAULT_PORT && !claimHeartbeatStarted) {
+            setConfiguredPortInternal(port);
+        }
+    }
+
+    /**
+     * Explicitly sets and pins the local port of Multiplayer Helper (from the Advanced tab).
+     */
+    public static synchronized void setConfiguredPort(int port) {
+        if (port < 1024 || port > 65535) port = DEFAULT_PORT;
+        explicitPortPinned = (port != DEFAULT_PORT);
+        setConfiguredPortInternal(port);
+        if (explicitPortPinned && portOverride <= 0) {
+            ensureClaimHeartbeatStarted();
+        }
+    }
+
+    public static int configuredPort() {
+        return configuredPort;
+    }
+
+    /** For tests: talk to a Multiplayer Helper (or a stand-in) on another local port. */
+    public static synchronized void setPortForTests(int port) {
+        portOverride = port;
+        if (current != null) current.close();
+        current = null;
+    }
+
+}

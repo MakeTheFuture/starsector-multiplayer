@@ -1,0 +1,557 @@
+# Multiplayer Architecture
+
+Technical notes for developers working on **Multiplayer 0.10.1** (Starsector 0.98.5a-RC10). This document describes the
+current 0.10.1 design throughout; the compact version history is at the bottom. Players are called **Host** and **Guest**
+throughout. For the Starsector API calls the mod makes, see [HOOKS.md](HOOKS.md).
+
+## Contents
+
+- [The Multiplayer Helper](#the-multiplayer-helper)
+- [Design principle](#design-principle-mod-quality-first-dynamic-discovery-second)
+- [Sessions: Host, Guests and N players](#sessions-host-guests-and-n-players)
+- [Joining, parity and save transfer](#joining-parity-and-save-transfer)
+- [Campaign authority](#campaign-authority)
+- [Campaign map sync](#campaign-map-sync)
+- [Shared campaign time](#shared-campaign-time)
+- [Economy, colonies and campaign progress](#economy-colonies-and-campaign-progress)
+- [Player trading](#player-trading)
+- [Live combat](#live-combat)
+- [Ride in Host's Fleet](#ride-in-hosts-fleet)
+- [UI, chat and following](#ui-chat-and-following)
+- [Diagrams](#diagrams)
+- [Version history](#version-history)
+
+## The Multiplayer Helper
+
+The Multiplayer Helper (`multiplayer-helper/`) is a small standalone program that runs next to Starsector, outside the
+mod sandbox. It finds public games, connects players through home routers, and copies the host's save to a
+joining player. The Java mod talks to it only through a local connection on `127.0.0.1:19421`, so the mod
+itself stays inside the sandbox rules.
+
+## Why the External Multiplayer Helper Is Required
+
+Starsector runs mods inside a security sandbox. Three sandbox limits mean the jobs below cannot be done by the Java mod alone, so they are handled by the separate Multiplayer Helper:
+
+1. **No filesystem access.** Sandboxed mod scripts cannot freely read or write files on disk, so the mod cannot read the host's save folder, package a save, or write a received save into a joining player's `saves/` folder. The helper does the save transfer and lets a joining player import a fleet from one of their own saves.
+2. **No native peer-to-peer NAT traversal.** The sandbox does not allow the mod to use native networking libraries such as `iroh`, which provide encrypted QUIC connections, UDP hole-punching through home routers, relay fallback, and public lobby discovery. The helper provides these, so players can connect over the internet without port forwarding.
+3. **No `ProcessBuilder`.** The mod cannot start other programs, so it cannot launch the helper itself. Players start the helper with the bundled launcher scripts, and the mod talks to it over a local connection on `127.0.0.1`.
+
+The full open-source Rust source code of the helper is included in `multiplayer-helper/` for transparency, and the ready-to-run binaries are in `helper/windows/` (Windows) and `helper/linux/` (Linux). Direct LAN connections by address work without the helper.
+
+## Why the Multiplayer Helper is Written in Rust
+
+**1. Memory safety without a garbage collector for long-running co-op sessions.**
+Co-op sessions can last for hours, with a steady stream of fleet, combat and chat data flowing between the
+players. Rust checks memory and thread safety when the program is built, so the helper avoids whole
+classes of crashes and data races without needing a garbage collector. With no garbage collector there are
+no periodic collection pauses, which keeps the relay of game traffic smooth and predictable during long
+sessions.
+
+**2. A single static binary with no runtime dependencies for Windows and Linux players.**
+The helper is built as one self-contained executable per platform (for example `multiplayer-helper.exe` on
+Windows). Players do not need to install a separate runtime, virtual machine or framework, and there are no
+library versions to match. Installing it is just copying one file, which keeps setup simple and avoids
+"works on my machine" problems.
+
+**3. `iroh`'s Rust-first reference implementation is the best-supported path for connections.**
+`iroh` is written in Rust first, and its Rust library gets new features and fixes before any other
+language binding. Using it directly gives the helper the most complete and best-tested support for:
+- QUIC over UDP, including UDP hole-punching so two players behind home routers can connect directly;
+- `iroh-gossip` for publishing and finding public lobbies;
+- relay fallback through the free public n0 relays when a direct connection cannot be made.
+
+Building on the reference implementation avoids lagging behind upstream changes or depending on a thinner,
+less-tested binding.
+## Same-Machine Testing
+
+The mod reaches the Multiplayer Helper on `127.0.0.1:<helperPort>`. `helperPort` is stored in
+`saves/common/multiplayer_config.json` (default `19421`) and can be changed in the **Helper Port** field on the
+**Advanced** tab of the Multiplayer window. `MultiplayerMenuUI` applies it with `MultiplayerHelperClient.setConfiguredPort()`
+when the window opens and when **Save & Close** is clicked; if the port changed, the old connection is dropped and
+the next request goes to the new port. Tests can still override the port with `setPortForTests()`.
+
+Each Starsector window auto-claims the first unclaimed local Multiplayer Helper on ports 19421-19424 through
+`POST /claim`. The claim is a lease renewed every 10 seconds (`MultiplayerHelperClient.CLAIM_HEARTBEAT_MS`) so the helper's
+30-second lease does not expire while playing. A port saved in the shared settings file is only a starting hint and
+does not pin the window; only a port the player sets on the Advanced tab (other than 19421) is pinned. The Advanced
+tab's Helper Port field shows this window's configured port, and the line under it shows the active port.
+
+For several Starsector instances on one PC, start extra helpers with different ports and their own identity, e.g.
+`multiplayer-helper.exe --bridge-port 19422 --local-game-port 19425 --identity-file guest.key` (or the bundled
+second-, third- and fourth-window launchers in `helper/windows/` and `helper/linux/`), then set **Helper Port** in the other games. Guest fleets are
+stored per helper identity: the store folder sits next to the helper's identity file, and each key is prefixed with part
+of that helper's node id (`scoped_guest_key`), so several windows on one PC never overwrite each other's guest fleets.
+
+## Design Principle: Mod Quality First, Dynamic Discovery Second
+
+1. **The mod's own functionality, robustness and stability always come first.** A change is only made when it keeps
+   or improves correct sync for vanilla play.
+2. **Second to that, prefer dynamic runtime discovery over hardcoded vanilla type or ID whitelists**, so other mods
+   have a fighting chance to be compatible without sacrificing stability.
+
+In practice this means identifying things by behaviour and traits rather than by a fixed list of vanilla ids: orbit
+sync discovers every orbiting entity in a system, cargo pods are recognised by the vanilla cargo pods plugin or any
+subclass, storage by the vanilla `StoragePlugin` or a subclass, and colony submarkets by the vanilla colony submarket plugins
+or their subclasses. Discovery stays cheap: it reads only the lists of the star systems players are currently in (never
+a full-sector scan every frame), leans on game events where they exist, and otherwise runs on the existing slow sync
+cadences (for example the ~1.5 s orbit cadence), sending updates only when something changed.
+
+All synchronization layers are written against Starsector's generic API interfaces (`CampaignAPI`, `MarketAPI`,
+`SubmarketAPI`, `SectorEntityToken`, `MemoryAPI`, `CombatEngineAPI`, `Tags`). Only vanilla Starsector plus Multiplayer is
+officially supported; other mods are best-effort.
+
+All mod classes live under `com.makethefuture.multiplayer` (protocol classes in `com.makethefuture.multiplayer.net`).
+
+## Sessions: Host, Guests and N Players
+
+- **Player count:** 4 players by default, configurable from 2 to 8 (`max_players`). Every Guest, whether the first or a later one to join,
+  uses the same sync path.
+- **Host side:** one `peers` map (`LinkedHashMap<String, PeerConn>`) keyed by stable peer ids (`peer_1`, `peer_2`, ...).
+  Every incoming message goes through the same per-peer handler, and every outgoing sync (fleet state, fleet roster,
+  NPC snapshots, world state, faction reputation, entities, hyperspace, chat, combat) is broadcast by iterating over
+  that map. One peer leaving only removes that peer; it never drops the others. The Host relays messages between Guests.
+- **Guest side:** one `hostLink` to the Host plus a `joinerRemotePeers` map of the other players, filled from the
+  Host's roster and relayed messages.
+- **Peer tagging:** the Host stamps relayed messages with the sender's peer id, and any sender can set `"to"` to a peer
+  id for a targeted message (PvP, trade). The Host routes a targeted message straight to that peer instead of
+  broadcasting it.
+- **`ROSTER` message (Host broadcast):** lists every player with id, name, status, ping, credits, ships, colonies and
+  location, plus `"you"` (the recipient's peer id) and `"auth"` (the current world authority), and the Host's Shared
+  Radar, shared surveys and loot split settings. Guests use it for the full Player List.
+- **One stand-in fleet per peer:** `PartnerFleetRegistry` keeps one `PartnerFleetController` per peer id, so every
+  other player's fleet is drawn on the campaign map with the same sprite, scaling and system handling. Mirrored
+  locations for NPC, entity and hyperspace sync cover the union of all connected peers' locations.
+- **Lobby mode:** PvE or PvP, broadcast in the lobby listing and in `HELLO`/`HELLO_ACK`. PvE lobbies hide PvP challenge
+  actions and auto-decline incoming PvP invites.
+- **Reconnect:** a returning peer replaces its stale peer slot, and partner fleets left by the old connection are
+  removed so exactly one peer and one partner fleet remain.
+- **Host kick and rejoin block:** host-only removal with confirmation, `KICK` notice to the removed player, system chat
+  broadcast, and optional session block by helper node ID (`REJECT_BLOCKED`). The block list lasts for the hosted session.
+- **Host migration:** if the Host disconnects, the remaining players elect the next host deterministically
+  (`computeNextHostPeerId`); the new Host is marked `[H]` in the Player List.
+- **Per-campaign state:** `campaignPlayerKey(campaignId, playerNodeId)` preserves per-campaign Guest state across sessions.
+
+## Joining, Parity and Save Transfer
+
+1. The Host starts **Host Game**; the Host's helper publishes the lobby (public) or a 5-character room code (private).
+2. A Guest joins from the Lobby Browser, with a room code, or by Direct LAN address. Lobbies show a live Ping measured by
+   background `iroh` ping probes (up to 4 concurrent, 3.5 s timeout, 30 s cache) that never block listing or game traffic.
+3. The Host's helper zips the Host save and transfers it to the Guest's helper, which places it in `saves/`.
+4. **Strict parity:** the helper compares the Starsector version, the Multiplayer version and the normalized enabled mod
+   list before joining, and the Host checks them again on `HELLO`. On a mismatch it replies `REJECT (reason=mod_mismatch)`
+   with the Host's sorted mod list, and the Guest sees the alphabetical side-by-side **Mod List Mismatch** window
+   (`ModMismatchDialog`) listing Missing, Extra and Version Mismatch entries. The join stops. `cosmeticMods` lists
+   look-only mods that may differ.
+5. **Direct save loading (`DirectSaveLoader`):** the Guest loads the received save straight from the main menu through
+   Starsector's own save-load flow, without restarting or copying files. Temporary joined saves are cleaned up if left
+   unmodified when the player leaves. Rolling save backups are kept in `multiplayer-save-backups/` outside `saves/`.
+6. **Starting fleet:** the Guest picks **Fresh** (a light Wolf frigate with starter supplies, fuel and credits),
+   **Import** (bring a fleet from one of their own saves, including exact vents, capacitors, hull mods, S-mods, D-mods,
+   weapons and fighter wings, parsed by `multiplayer-helper/src/extras.rs`), **Clone** (a copy of the Host's fleet), or
+   **Ride in Host's Fleet**. Guest fleets persist per room across rejoins.
+7. The Guest sends `HELLO`; the Host replies with the welcome, roster and world snapshot.
+
+## Campaign Authority
+
+### Per-region authority
+
+`RegionAuthorityModel` scopes world/NPC simulation authority per star system (`regionId = "sys:" + systemId`) and per
+hyperspace bubble/chunk (split dynamically by visual/sensor range `R` with hysteresis: merge at `1.25R`, split beyond
+`1.75R` to prevent boundary thrashing).
+
+- **Incumbent-first assignment:** any player alone in a star system or hyperspace chunk is immediately authoritative for
+  that region. A player arriving into an occupied region joins as a client; the incumbent keeps authority so live NPCs
+  and orbits never jump.
+- **Blocking:** a player in tactical combat, an interaction dialog, a core tab, the pause menu or a manual pause counts
+  as blocked. `LocalFleetState.detectBlockingState` / `MultiplayerSession.setLocalBlockingState` audit every such state.
+- **Debounce (`RegionAuthorityModel.BlockingDebouncer`):** blocking is debounced on the way in (1400 ms for transient
+  pause/focus flickers, 300 ms for UI/combat transitions). On the way out, a blocked peer only counts as unblocked after
+  it has stayed unblocked continuously for 600 ms (`UNBLOCK_DEBOUNCE_MS`), so 100-200 ms status flickers cannot hand
+  region authority back and forth. World authority is decided only by this debounced per-region table.
+- **Handoff:** on leave, blocking or disconnect, the incumbent emits a final epoch-stamped `REGION_HANDOFF` snapshot
+  (`(regionId, regionEpoch, seq)`) to the next unblocked peer in that region (deterministic tie-break: longest tenure,
+  Host, lowest peer ID). Clients ignore stale epochs or foreign regions.
+- **HUD feedback:** every player currently holding authority for their own region renders with a green `Location` in the
+  Player List.
+- **Global clock:** the campaign date/time stays globally authoritative (Host, or next unblocked peer if the Host is
+  blocked) so all regions advance on one shared Sector clock.
+
+### Host busy in combat
+
+While the Host is in tactical combat, Starsector pauses the Host's campaign scripts. `CombatLockdownPlugin` keeps
+pumping `MultiplayerSession.advance()` and the shared-world controllers from the combat loop, so chat, joins, the
+roster, player fleet movement and shared-world sync stay live. The Host's availability for world broadcasts follows the
+same debounced region table as everyone else; temporary authority goes to an unblocked peer, and the `ROSTER` `"auth"`
+field and the Player List note show who currently holds it.
+
+## Campaign Map Sync
+
+- **Player fleets (`LocalFleetState`, `CampaignStateApplier`, `PartnerFleetController`):** each game sends its fleet
+  state about 10 times per second (position, velocity, facing, transponder, burn level, location, status) and its hull
+  roster (base hull ids, flagship first). Receivers apply every `FLEET_STATE` field and draw the stand-in interpolated
+  about 150 ms behind real time. Stand-ins use the player faction (player-blue ring), are ignored by NPC fleets, are
+  never saved, and show the player's name plus a status tag such as `[In Combat]`. Active campaign abilities (Sustained
+  Burn, Emergency Burn, Go Dark) and their thruster and contrail visuals are mirrored.
+- **Status priority:** In Combat > In Dialog > Refitting / In Menu > Paused > Flying.
+- **Partner map marker (`PartnerIntelPlugin`):** an intel entry marks every other player on the Tab system map and the
+  sector / hyperspace map while `alwaysShowPartner` is on.
+- **NPC fleets (`NpcMirrorController`):** the region authority broadcasts `NPC_SNAPSHOT` for the locations players are
+  in; other games replace their local NPC fleets there with mirrors that match name, faction, fitted hulls, flagship and
+  motion. Mirrors can be engaged by Guests through `NpcBattleController`: battle results, shared battle XP, faction
+  standing changes and a salvageable post-battle debris field are applied on the authority, with a battle lock so two
+  players never fight the same fleet. When world authority changes, the current mirrors stay on screen until the new
+  authority's first snapshot arrives, and that first snapshot is accepted even if its numbering restarted lower
+  (`worldAuthSerial`). Players' own mission/quest fleets are detected generically through mission memory flags.
+- **Stations and campaign objects (`CustomEntitySyncController`):** stations, derelicts and debris fields (including
+  debris band parameters and orbits) stay aligned when built, destroyed, salvaged or captured. Station sync never
+  touches planet-backed colonies with orbital stations (`isStandaloneStationMarket`).
+- **Space objects (`SpaceEntitiesSyncController`):** dropped cargo pods (recognised by the vanilla cargo pods plugin or
+  a subclass) and abandoned station storage (the vanilla storage submarket, or the first submarket backed by the vanilla
+  `StoragePlugin` or a subclass), megastructure flags (gates, cryosleepers, coronal hypershunts) and wormhole endpoints
+  A and B. `ENT_LOCK` with a 2-second heartbeat gives one player at a time exclusive inspection of a salvage target
+  (derelicts, debris fields, abandoned stations, objectives); a refused attempt shows "Another player is currently
+  inspecting this." once. `ENT_VFX` (`kind=bombard`) replays the native `MarketCMD.BombardmentAnimation` on the target
+  planet for other players in the system. Ground raid visuals are not replayed yet (open gap).
+- **Hyperspace (`HyperspaceSyncController`):** slipstreams, storms and jump point locations/destinations.
+- **Clock and orbits (`OrbitAndClockSyncController`):**
+  - The world authority broadcasts `CLOCK_SYNC` (calendar timestamp, cycle, month, day) on link, on new peer join and
+    every 1 second. Other clients snap their `CampaignClockAPI` when drift exceeds about 0.23 real seconds, and
+    immediately on link or when returning from a blocking dialog, menu or battle.
+  - Every ~1.5 seconds, each star system's region authority discovers every orbiting entity in its system (planets,
+    moons, jump points, orbital and derelict stations, relays, caches, debris, colony orbital station fleets and modded
+    orbital bodies) from that system's own entity and fleet lists, and broadcasts `ORBIT_SYNC` with orbital angles under
+    stable keys:
+    - `market_station:<marketId>` for a colony or market orbital station fleet (station fleet entity ids are random per game);
+    - `entity:<entityId>` for any other orbiting entity that has an id;
+    - `orbit:<type>:<focus>:<radius>:<name>` for orbiting entities without an id, with duplicates ordered deterministically;
+  - Receivers snap an entity when its angle differs by more than 0.5 degrees (`OrbitAPI.setCurrAngle` +
+    `updateLocation()`, or `setCircularOrbitAngle`). Entities without a resolvable orbit or with a zero period are
+    skipped; mobile fleets are skipped because fleet state syncs them. This keeps stations such as Warion orbital
+    stations in the same place for every player.
+- **Shared Radar (`SharedRadarController`):** enabled by default for PvE and PvP (host-configurable on **Host Game**,
+  synced through `ROSTER`), with a saved personal opt-out in the Multiplayer window footer. It mirrors teammate sensor
+  strength, nearby contacts and derelict/anomaly discoveries. A contact starts being shared only when a teammate sees it
+  better than the local player; once shared it stays shared while any teammate still reports it
+  (`shouldKeepShared`), so shared contacts do not flicker off.
+- **Map pings and distress (`MapPingController`, `MapPingIntelPlugin`):** Ctrl+Shift+P places a shared tactical ping and
+  Ctrl+Shift+D a distress beacon; teammates see pulsing markers with **Set Course** and **Dismiss**.
+
+## Shared Campaign Time
+
+`CampaignSpeedAndPauseController` makes campaign speed-up and pausing shared:
+
+- 2x runs only when every linked player requests it (holding Shift, or following a player who requests it, through any
+  follow chain). Any release, unfollow, combat, dialog or newly joined player returns everyone to 1x.
+- Space records a pause vote; when all players vote, everyone pauses. Any single Space press resumes everyone.
+- A player with a dialog, menu or core tab open counts as busy and cannot agree to shared speed-up.
+
+Combat pausing and combat speed changes are disabled while linked: `CombatLockdownPlugin` lifts combat pauses (unless a
+combat dialog such as deployment is open) and holds combat speed at 1.0 under the stat id `multiplayer_speed_lock`.
+
+## Economy, Colonies and Campaign Progress
+
+- **Market economy (`MarketEconomySyncController`):** a transient `ColonyInteractionListener` captures buys and sells
+  (`MKT_TX`, deduplicated by `TxDedupGuard`) of commodities, weapons, fighter wings, special items and ships, skipping
+  private free-transfer storage. Remote removals are clamped at 0, and stock is generated only if it was never created
+  locally, so restocking is not re-run on top of a remote trade. Personal colony storage stays private per player.
+- **Colonies (`MKT_COLONY`, `ColonyDiffTracker`):** founding, decivilization, ownership, size, Free Port, immigration
+  settings, administrators, stability, market conditions, and full industry lists (building/upgrading/disrupted, AI
+  cores, special items, improvements), with echo suppression and last-writer-wins conflict resolution. A newly colonized
+  market gets the four vanilla colony submarkets plus any other registered submarket whose plugin is one of those
+  vanilla colony submarket plugins or a subclass.
+- **Market condition safety (`isSafeSyncableCondition`):** intel-backed or parameterized conditions are never added with
+  `addCondition(id)`: `pirate_activity`, `pather_cells` and `hostile_activity` (their `advance()` throws
+  `NullPointerException` with a null param), and `blockaded`, `event_food_shortage` and `event_bounty` (they override
+  `setParam`). Transient local conditions (`event_trade_disruption`, `event_smuggling`, `shipping_disruption`,
+  `recent_unrest`, `dissident`, `comm_relay`, `stealth_minefields`, `orbital_station`, `battlestation`, `starfortress`,
+  `rogue_ai_core`, `ai_core_admin`, `decivilized_subpop`, `luddic_majority`, `frontier`, `regional_capital`,
+  `orbital_burns`, `piracy_respite`) are excluded so local economy and intel systems manage them.
+- **Player faction (`PlayerFactionSyncController`):** blueprint union, priority settings, doctrine, production queue,
+  and host-authoritative relations between NPC factions.
+- **Faction reputation (`FactionRepSyncController`):** shared player-to-faction standing across all factions.
+- **World progress (`WorldProgressSyncController`):** planet surveys (monotonic `NONE < SEEN < PRELIMINARY < FULL`),
+  salvaged derelicts, caches, debris and scanned gates, relays/buoys/sensor arrays builds and claims, charted star
+  systems, and filtered sector/faction memory flags (denylist `isSyncableMemoryKey`).
+- **Contacts and world managers (`ContactsAndWorldManagersController`):** comm directories, contacts, hireable officers
+  and administrators, bar event claims, colony crises, and host-authoritative world event managers.
+- **Shared missions (`SharedMissionController`, `SharedMissionIntelPlugin`):** missions and bounties are shared rather
+  than duplicated. The **Mission Owner** (the accepting player, or the Host for main story chains) runs the single
+  authoritative vanilla mission script; the **Region Authority** simulates live mission fleets and combat in the target
+  system. Intel cards and map markers are mirrored to other players (and removed before saving), battle outcomes are
+  reported back to the Mission Owner, and credit/reputation payouts are shared.
+- **Loot split (`MultiplayerLootSplitController`):** conserved co-op bounty and salvage credit splitting (host toggle).
+- **During combat:** campaign scripts do not run while a battle is on screen, so `CombatLockdownPlugin` also advances
+  the shared-world sync controllers during combat.
+
+## Player Trading
+
+`NativeTradeSession`, `PlayerTradeSubmarketPlugin` and `PartnerTradeController`:
+
+1. A player clicks **Trade** on a nearby teammate (or accepts a trade request); both open Starsector's native Cargo
+   trade screen (`VisualPanelAPI.showCore(CoreUITabId.CARGO, partnerFleet, CoreUITradeMode.OPEN, listener)`).
+2. The screen is backed by a temporary non-economy `MarketAPI` (never registered with `EconomyAPI`) and the
+   `mp_player_trade` free-transfer submarket (`StoragePlugin` subclass, no tariff). Credits are represented by the
+   `mp_trade_cash` commodity (1 Cash = 1 credit, 0 cargo space).
+3. The temporary market always uses the player faction, so the header never shows "Neutral"; the partner's side is
+   labelled "<Partner>'s Trade Offer". After `showCore` builds the screen, the trading partner's captain portrait is
+   shown in the top-left picture and the original picture is restored on close.
+4. The screen's own left panel (vanilla `campaign/ui/E`, reached through its public `getFlavorText()` with
+   sandbox-safe `MethodHandles`) is filled with the live trade summary instead of vanilla port flavor text, and
+   refreshed whenever offers or confirmations change and after tab switches or resizes. If the panel cannot be found,
+   nothing is changed.
+5. The screen uses the vanilla non-colony transfer layout and vanilla **Confirm** and **Abort** buttons; the native
+   "Colony Info (M)" button is hidden in place so it never appears on Player Trade.
+6. Offers update live (`TRADE_OFFER`); both players confirm, and `commitLiveTrade` performs an idempotent atomic swap
+   that tolerates out-of-order `TRADE_COMMIT` packets. Goods, ships and credits move, and the screen closes and resets
+   for the next trade. Cancel or disconnect rolls back.
+7. Defensive `NativeTradeSession.cleanupAllLeaks` runs in `finally`, `beforeGameSave()`, `onGameLoad()` and on
+   disconnect so Cash or temporary markets can never leak into a save.
+
+## Live Combat
+
+- **Starting a battle:** co-op join requests or PvP challenges are targeted messages. Co-op battles are announced only
+  once the fighter is actually in live combat (never while only in an encounter dialog). The battle authority
+  re-advertises an active co-op battle every 4 s (`COOP_REANNOUNCE_INTERVAL_MS`) with a `live` flag and, for stations,
+  the station market id, so late joiners and players who left can rejoin by clicking the partner fleet, the enemy fleet
+  or the contested colony/station. `checkBattleWatchdog()` recovers stuck phases.
+- **Same battlefield (`SyncedBattleCreationPlugin`):** `MultiplayerCampaignPlugin.pickBattleCreationPlugin` supplies the
+  battle creation plugin so every participant gets the same `mapWidth`, `mapHeight` and Battle Objectives (180-degree
+  coordinate and owner flip in PvP). Every player enters with `owner == 0` on their own client.
+- **Own fleet only:** `PartnerFleetController.hidePartnerFleetsForBattle` temporarily removes partner stand-in fleets
+  before battle creation, so each player's native deployment picker shows only their own fleet. Mirrored teammate ships
+  on the local side are never the local flagship and get `deployment_points_mod` multiplied by 0 under
+  `mp_partner_dp_zero`, so teammates' ships never eat into the local DP budget.
+- **Mirrored ships (`MirrorShipFactory`):** built from the combat roster (ships, fits, CR, officers, weapon groups) with
+  `CR >= 0.25`, not mothballed, full crew, unlocked controls, and `RemoteMirrorShipAI` (a no-op `ShipAIPlugin`) so no
+  disconnected-AI icon appears. 3 to 8 players spawn in collision-free lanes (`CombatProtocol.computeSpawnPosition`).
+- **Ship state sync (`LiveCombatPlugin`, `CombatProtocol`):** position, facing, velocity, hull, armor, flux, shields and
+  shield facing, phase cloak, overloads, venting, ship systems, weapon fire and weapon groups, fighters, missiles and
+  retreats. Mid-battle reinforcements are deployed live.
+- **Destruction replication:** when a previously deployed ship disappears from `engine.getShips()`, a terminal
+  destroyed/disabled/retreated state is synthesized and re-sent a few times; receivers apply it and never let a stale
+  out-of-order packet revive a destroyed ship, so ships disappear for everyone at the same time.
+- **Local ship control and shuttle pods:** the local player (especially a late co-op joiner) always keeps control of one
+  of their own ships, preferring their flagship and otherwise their highest-DP own ship. Control is never reassigned
+  while the deployment dialog is open or during a vanilla Tab -> T shuttle pod transfer, and mirrored ships never
+  overwrite the local player's own ship or shuttle transfer target.
+- **PvP:** each game sees itself at the bottom of the map, so the opponent's ships, velocities, facing, shield facing
+  and weapon aim are mirrored across the map center (`CombatProtocol.mirrorPvpState`). Auto-deployed opponent reserves
+  that the other player never deployed are removed (`suppressAutoDeployedEnemies`). **Real PvP** has permanent results
+  and requires the same location and at most 900 su; otherwise a course is laid in toward the target. **Simulated PvP**
+  (`KIND_PVP_SIM`) snapshots both fleets before the battle and restores ships, hull, crew and CR afterwards. After Real
+  PvP, each player's own crew losses are applied with vanilla's crew-loss calculation, while the opponent's copies are
+  left unchanged. Concede is
+  available from the on-screen **Concede** button or Ctrl+Shift+X (`CB_CONCEDE`).
+- **Campaign view of battles:** while a partner is actually in live combat, `LiveCombatGame` creates Starsector's own
+  `BattleAPI` between the partner stand-in (anchored beside the enemy or colony station) and the enemy, showing the
+  native crossed-swords icon. `pickBattleAutoresolverPlugin` returns a null autoresolver at `HIGHEST` priority for that
+  visual-only battle, so it never changes fleet strength; all other battles keep vanilla auto-resolve.
+- **Aftermath:** XP, faction standing changes and post-battle debris are shared; direct cargo loot stays with the player
+  who fought. If a player disconnects mid-battle, their ships return to local AI.
+- **Combat rules:** no combat pause or speed-up while linked (see Shared Campaign Time).
+
+## Ride in Host's Fleet
+
+`RiderFleetController`, `RiderDisconnectDialogPlugin` and `RiderProtocol` let a Guest join as a single ship riding
+inside the Host's fleet. The Host flies on the campaign map and the rider automatically joins every battle aboard the
+assigned ship. Ownership of ships, refit and market transactions is isolated, and when the rider disconnects the Host
+is asked whether to keep or remove the ship.
+
+## UI, Chat and Following
+
+- **Main menu:** the **Multiplayer** button sits in the title screen's right-hand menu, below **Load Game**, and opens the
+  Multiplayer window with **Lobbies**, **Host** and
+  **Advanced** tabs (Direct LAN address and Helper Port live under Advanced). The Room Code and Password fields match in
+  width, and Lobby Browser headings are centered.
+- **Player List HUD (`MultiplayerHudPanel`):** top-right panel during open campaign flight with Player, Status, Location,
+  Distance, Credits, Supplies, Ships, Colonies and Ping, per-player status cues (following, trade, battle, market),
+  low-fuel and distress badges, a shared colony summary, click-to-navigate on teammate names, and a persisted
+  minimize triangle. It hides while a dialog, menu, core tab or battle is open. `PING`/`PONG` are answered on the socket
+  reader thread so latency is not inflated by frame time.
+- **Follow chains (`FollowTopology`, `FollowLinesRenderer`):** follow relationships between all players form chains.
+  Loops are refused, and a chain stays together when vanilla clears the move destination on arrival. Follow lines are
+  drawn for every player's follow target. When the leader of a chain turns Sustained Burn on or off, every follower in
+  the chain matches it.
+- **Follow Partner (`FollowPartnerController`, `MultiplayerHotkeyListener`):** following in the same location does not
+  lay a vanilla course on the partner (which printed "Laying in an intercept course" and cancelled on arrival). The mod
+  steers the follower itself and draws its own light-gray dashed follow line. **Follow Partner** in the partner menu and
+  an open-space right-click on the partner stand-in both start this follow; right-clicks elsewhere are untouched so
+  vanilla free-look keeps working. Cross-system follow still uses the vanilla course.
+- **Supplies column:** each row shows the fleet's supplies and days left, for example `988 (99+d)`. The colour shows
+  how long supplies last: green above 60 days, yellow from 30 to 60, orange from 15 to 30, red below 15, and gray when
+  unknown. Days are rounded down so the column never overstates them. This column is the only low-supplies cue.
+- **Player colours (`PlayerColors`):** when `colorCodePlayers` is on (default), each player gets one stable colour from
+  a fixed palette, chosen from their peer id (the Host is sky blue), used in the Player List and chat.
+- **Chat (`MultiplayerChatUI`):** Enter (or the rebindable chat key) opens chat in open flight, Ctrl+Shift+M anywhere.
+  A single Enter press sends the message and closes the chat bar (Enter is handled on release because the text field
+  consumes the first key-down), Send/Close line up with the input box, and a scrollable history (up to 200 entries)
+  keeps multiplayer events (joins, leaves, trades, quests, combat, colony and reputation changes) without duplicates.
+  Compact **All**, **Chat** and **Activity** filter tabs sit between the header and the log. Chat lines are escaped so a
+  literal `%` in a message or sender name is displayed as typed.
+- **Optional LunaLib:** `LunaSettingsBridge` reads `data/config/LunaSettings.csv` only when LunaLib is enabled; LunaLib is
+  not a dependency.
+- **Save hygiene:** the campaign loop, listeners and campaign plugin are transient; stand-in fleets, NPC mirrors, map
+  markers, shared mission intel and temporary trade markets are removed in `beforeGameSave()` and swept on load, so
+  nothing multiplayer-only is written into saves.
+
+## Diagnostics
+
+Multiplayer writes short, structured one-line entries to `starsector.log` for session start (version, role, room and
+state), links and disconnects, authority handoffs, trades, battles and world-drift checks. Setting `verboseLogging` to
+`true` in `saves/common/multiplayer_config.json` adds extra detail for bug reports.
+
+## Diagrams
+
+### 1. System & Sandbox Boundary
+
+```mermaid
+flowchart LR
+    subgraph PA["Player A computer"]
+        subgraph SA["Starsector mod sandbox"]
+            MA["Multiplayer Java mod"]
+        end
+        HA["Multiplayer Helper (Rust)"]
+        FA["saves/ folder"]
+        MA <-->|"local TCP 127.0.0.1"| HA
+        HA <-->|"read / write saves"| FA
+        MA <-.->|"Direct LAN by address (no helper needed)"| LANB
+    end
+    subgraph PB["Player B computer"]
+        subgraph SB["Starsector mod sandbox"]
+            MB["Multiplayer Java mod"]
+        end
+        HB["Multiplayer Helper (Rust)"]
+        FB["saves/ folder"]
+        MB <-->|"local TCP 127.0.0.1"| HB
+        HB <-->|"write received save"| FB
+        LANB["Direct LAN listener"]
+        MB --- LANB
+    end
+    HA <-->|"iroh QUIC P2P (hole punching, relay fallback)"| HB
+    DHT[("Public lobbies: Mainline DHT + iroh gossip")]
+    HA <--> DHT
+    HB <--> DHT
+```
+
+### 2. Join, Mod-Parity & Save Transfer
+
+```mermaid
+sequenceDiagram
+    participant H as Host game
+    participant HH as Host helper
+    participant JH as Joiner helper
+    participant J as Joiner game
+    H->>HH: Host Game (publish lobby)
+    J->>JH: Join (lobby, room code or LAN address)
+    JH->>HH: Connect (iroh P2P or Direct LAN)
+    HH->>HH: Zip host save
+    HH->>JH: Transfer save zip
+    JH->>JH: Mod-list, game and Multiplayer mod version parity check
+    alt Mods, game version or Multiplayer version differ
+        JH-->>J: mod_mismatch (both mod lists)
+        J->>J: Show mod mismatch dialog, stop join
+    else Match
+        JH->>J: Save placed in saves/
+        J->>J: Load shared sector from host save
+        J->>J: Fleet choice: Fresh / Import / Clone / Ride in Host's Fleet
+        J->>H: HELLO (mod list and Multiplayer version checked again by Host)
+        H-->>J: Welcome, roster, world snapshot
+    end
+```
+
+### 3. Live Combat Sync & Ownership
+
+```mermaid
+sequenceDiagram
+    participant A as Player A
+    participant B as Player B (or other players)
+    A->>B: Co-op join request or PvP challenge
+    B-->>A: Accept
+    A->>B: Combat roster (ships, fits, CR, officers, weapon groups)
+    B->>B: MirrorShipFactory builds mirrored ships (CR, officers, weapon groups)
+    A->>A: Deployment picker shows only own fleet and DP (mirrored allies cost 0 DP)
+    B->>B: Deployment picker shows only own fleet and DP (mirrored allies cost 0 DP)
+    loop During battle
+        A->>B: Ship states (position, hull, armor, flux, shields, phase cloak, fighters, missiles)
+        B->>B: MirrorShipFactory applies each ship state
+        B->>A: Locally owned ship inputs / states
+        A-->>B: Terminal state (destroyed / disabled / retreated) for a ship that left the battlefield
+        B->>B: Apply terminal state, ignore stale packets for destroyed ships
+        A->>A: CombatLockdownPlugin advances session + shared-world sync (markets, colonies, space entities, missions)
+        B->>B: CombatLockdownPlugin advances session + shared-world sync
+    end
+    A->>B: Battle end / concede / PvP result
+    A->>A: Back to campaign, results applied
+    B->>B: Back to campaign, results applied
+```
+
+### 4. N-Player Campaign Authority & Sync Topology
+
+```mermaid
+flowchart TB
+    H["Host: world authority + message relay"]
+    P2["Guest"]
+    P3["Guest"]
+    PN["Guest (up to 7 Guests)"]
+    P2 <-->|"fleet, market, colony, space-entity, mission updates"| H
+    P3 <-->|"relayed through Host"| H
+    PN <-->|"relayed through Host"| H
+    H -->|"host in combat or dialog (debounced)"| D["Temporary world authority: first peer not in combat"]
+    D -->|"host free again for 600 ms (UNBLOCK_DEBOUNCE_MS)"| H
+    subgraph R["Each receiving game"]
+        CA["CampaignStateApplier: every FLEET_STATE field + hull roster"]
+        SE["SpaceEntitiesSyncController unified applier: containers, megastructures, wormhole endpoints A and B"]
+        MK["Market / colony / player faction sync"]
+        SM["Shared missions (shows who accepted or updated)"]
+        PF["PartnerFleetRegistry: one stand-in fleet per player"]
+        OR["OrbitAndClockSyncController: dynamic orbit discovery (market_station:, entity:, orbit: keys)"]
+        CA --> PF
+    end
+    H --> CA
+    H --> SE
+    H --> MK
+    H --> SM
+    H --> OR
+```
+
+### 5. Live Co-op / PvP Combat & Region Authority Handoff (0.10.1)
+
+```mermaid
+sequenceDiagram
+    participant F as Fighting player (battle authority)
+    participant R as Region authority for the star system
+    participant J as Joining / late player
+    participant O as Other players in the system
+    F->>F: Enters live combat with an NPC fleet or colony station
+    F->>J: CB_INVITE (live, enemy, station market id), re-sent every 4 s while the battle lasts
+    F->>O: Partner stand-in anchored beside enemy, native skirmish BattleAPI (autoresolver disabled)
+    R->>R: Busy/blocked state debounced (300 ms UI, 1400 ms transient pause)
+    R-->>O: Region authority moves to an unblocked peer if needed
+    J->>F: Click partner fleet, enemy fleet or contested station: Join Battle
+    F-->>J: CB_MAP (map size, objectives) + enemy roster
+    J->>J: SyncedBattleCreationPlugin builds the same map, own deployment picker, own DP only
+    loop During battle
+        F->>J: Ship states, reinforcements
+        J->>F: Own ship states
+        F->>J: Terminal destroyed / disabled / retreated states
+    end
+    F->>J: Battle end and aftermath (shared XP, standing, debris)
+    F->>O: Skirmish visual cleared
+    R->>R: Fighter unblocked continuously for 600 ms (UNBLOCK_DEBOUNCE_MS)
+    R-->>O: Region authority returns, NPC mirrors kept until first new snapshot
+```
+
+## Version History
+
+| Version | Main architectural steps |
+|---|---|
+| 0.1.x | Two-player link over Direct LAN, partner stand-in fleet and map marker, shared clock rules, combat lockdown, first NPC fleet mirroring, main menu Multiplayer window, chat. |
+| 0.2.x | Multiplayer Helper (Rust, iroh) with Lobby Browser, room codes and save transfer. |
+| 0.3.0 - 0.4.1 | Shared campaign objects and debris, mirrored fleet abilities, Guest battles against shared NPC fleets, full star system station sync. Renamed from Co-op Fleets to Multiplayer in 0.4.0. |
+| 0.5.0 | Partner menu and trading, Guest starting fleet setup, hyperspace sync, shared faction reputation, markets, colonies, surveys and missions. |
+| 0.6.0 | Live co-op and PvP battles, top-right Player List HUD, cross-system follow, optional LunaLib. |
+| 0.7.0 - 0.7.6 | Up to 4 players (configurable to 8), unified N-player peer maps, authority handoff while the Host is in combat, per-region authority, shared missions, deep colony sync, 3+ player battles, native trade screen, strict mod parity. |
+| 0.8.0 | Generic market economy, world progress and combat state sync without hardcoded vanilla ids. |
+| 0.9.0 | Direct save loading, live two-way player trading, Shared Radar, map pings and distress beacons, Ride in Host's Fleet, lobby ping, full shared world. |
+| 0.10.0 | Rebuilt live combat deployment and Battle Objectives, native campaign skirmish visual, colony-backed station protection, host migration. |
+| 0.10.1 | Fair deployment points, destruction replication, co-op rejoin, shuttle pod protection, dynamic orbit discovery, authority release debounce, NPC mirror preservation, Shared Radar hold, custom same-location follow, trade screen portrait and summary, Multiplayer version parity, native non-colony Player Trade with native Confirm/Abort, peer-id targeted trade and PvP, 1v1 PvP lifecycle and combat interpolation, Real PvP crew losses, relay handoff that keeps live entities, campaign interpolation and clock sync, universal follow lines and loop-safe follow chains with convoy burn, Supplies column, chat filter tabs and player colours, helper `windows/` and `linux/` subfolders, structured `starsector.log` diagnostics. |

@@ -1,0 +1,2 @@
+name,id,demand class,base price,sell price mult,export value,price variability,utility,origin,tags,stack size,cargo space,icon,sound id,sound id drop,order,economyTier,econUnitOrigUnused,econUnit,baseRaidDanger,eU * base value,iconWidthMult,plugin,desc
+Cash,mp_trade_cash,mp_trade_cash,1,,0,0,0,,"nonecon, meta, hide_in_codex",1000000000,0,graphics/icons/cargo/credit_chips.png,ui_cargo_supplies,ui_cargo_supplies_drop,0.1,,,,,,1,,
