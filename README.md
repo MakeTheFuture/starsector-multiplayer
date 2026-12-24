@@ -1,6 +1,6 @@
 # Multiplayer
 
-![Multiplayer banner](docs/multiplayer-banner.jpg)
+![Multiplayer banner](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/multiplayer-banner.jpg)
 
 <p align="center"><b>Multiplayer 1.0 is here. The Sector is open for company.</b></p>
 
@@ -12,7 +12,7 @@ Starsector was built as a lonely job: one captain, one fleet, one very quiet bri
 
 No port forwarding. No rented server. No save-file juggling. Start the Multiplayer Helper, host a game, and share a room code.
 
-![The Multiplayer button sits right on the main menu.](docs/screenshots/01_main_menu.png)
+![The Multiplayer button sits right on the main menu.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/01_main_menu.png)
 *The Multiplayer button sits right on the main menu.*
 
 **Version 1.0** for Starsector **0.98.5a-RC10** · MIT License · Full source bundled · Windows and Linux `x86_64`
@@ -21,10 +21,10 @@ No port forwarding. No rented server. No save-file juggling. Start the Multiplay
 
 Browse public games, join a private room with a code, or connect directly on your local network. Pick a PvE or PvP lobby, see each lobby's ping before you join, and bring your own fleet from an existing save if you like. Up to 4 players by default, and the Host can raise that up to 8.
 
-![Hosting a game: pick a save, choose PvE or PvP, set a password if you want one.](docs/screenshots/02_host_screen.png)
+![Hosting a game: pick a save, choose PvE or PvP, set a password if you want one.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/02_host_screen.png)
 *Hosting a game: pick a save, choose PvE or PvP, set a password if you want one.*
 
-![The Lobby Browser lists live public games with their ping.](docs/screenshots/03_lobbies_screen.png)
+![The Lobby Browser lists live public games with their ping.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/03_lobbies_screen.png)
 *The Lobby Browser lists live public games with their ping.*
 
 ## One Sector, shared
@@ -35,14 +35,14 @@ Browse public games, join a private room with a code, or connect directly on you
 - **Shared Radar:** your teammates' sensors reveal contacts for you.
 - **Pings and distress calls:** mark a spot for the team or call for help with a distress beacon.
 
-![Following a teammate across the campaign map.](docs/screenshots/04_campaign_follow.png)
+![Following a teammate across the campaign map.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/04_campaign_follow.png)
 *Following a teammate across the campaign map.*
 
 ## Trade face to face
 
 Hail a nearby teammate and open Starsector's own trade screen. Swap credits, fuel, supplies, weapons, fighters and whole ships, watch each other's offers update live, and confirm together.
 
-![The live player trade window.](docs/screenshots/05_player_trade.png)
+![The live player trade window.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/05_player_trade.png)
 *The live player trade window.*
 
 ## Fight together. Or don't.
@@ -53,13 +53,13 @@ Hail a nearby teammate and open Starsector's own trade screen. Swap credits, fue
 - **Concede:** give up a PvP battle with the **Concede** button or Ctrl+Shift+X.
 - **Several players** can fight in the same battle.
 
-![A Real PvP battle, side by side.](docs/screenshots/06_pvp_battle.png)
+![A Real PvP battle, side by side.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/06_pvp_battle.png)
 *A Real PvP battle, side by side.*
 
-![A co-op battle against a hostile fleet.](docs/screenshots/07_coop_battle.png)
+![A co-op battle against a hostile fleet.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/07_coop_battle.png)
 *A co-op battle against a hostile fleet.*
 
-![Host and Guest fighting side by side in the same battle.](docs/screenshots/08_splitscreen_combat.png)
+![Host and Guest fighting side by side in the same battle.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/08_splitscreen_combat.png)
 *Host and Guest fighting side by side in the same battle.*
 
 ## Talk it out
@@ -68,14 +68,14 @@ Press Enter to chat with your crew. Joins, departures, trades and battles show u
 
 The Player List in the top-right corner shows who is doing what and where, and its **Supplies** column shows how many days of supplies each player has left: green above 60 days, yellow from 30 to 60, orange from 15 to 30, and red below 15.
 
-![In-game chat with session notices.](docs/screenshots/09_ingame_chat.png)
+![In-game chat with session notices.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/09_ingame_chat.png)
 *In-game chat with session notices.*
 
 ## The Multiplayer Helper
 
 The Multiplayer Helper is a small separate program that runs next to the game. Starsector's built-in mod security stops mods from reading or copying save files or connecting players over the internet without port forwarding, so the helper handles online lobbies, connections and save sharing for you. It comes ready to run for Windows and Linux (`x86_64`), with its full source included. Direct LAN play works without it.
 
-![The Multiplayer Helper running next to the game.](docs/screenshots/10_helper_running.png)
+![The Multiplayer Helper running next to the game.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/10_helper_running.png)
 *The Multiplayer Helper running next to the game.*
 
 ## Download and install
@@ -168,31 +168,31 @@ For the curious: here is how Multiplayer fits together behind the scenes. Full d
 
 The Java mod runs inside Starsector and talks to the local Multiplayer Helper, which handles save files and online connections through iroh peer-to-peer links and public lobby discovery over the Mainline DHT.
 
-![System and sandbox boundary](docs/diagrams/01_system_overview.png)
+![System and sandbox boundary](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/diagrams/01_system_overview.png)
 
 **2. Join, Mod-Parity & Save Transfer**
 
 How a player joins: the Host's save is packed and sent, the mod list and versions are checked, and the joining player loads the shared sector and picks a starting fleet.
 
-![Join, mod parity and save transfer](docs/diagrams/02_join_save_transfer.png)
+![Join, mod parity and save transfer](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/diagrams/02_join_save_transfer.png)
 
 **3. Live Combat Sync & Ownership**
 
 How live co-op and PvP battles start, how each player deploys only their own ships, and how ship states and destroyed ships are shared during the fight.
 
-![Live combat sync and ownership](docs/diagrams/03_live_combat_sync.png)
+![Live combat sync and ownership](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/diagrams/03_live_combat_sync.png)
 
 **4. N-Player Campaign Authority & Sync Topology**
 
 How the Host relays updates between players, how world authority moves temporarily when the Host is busy, and how each game applies fleet, space object, market, mission and orbit updates.
 
-![N-player campaign authority and sync topology](docs/diagrams/04_campaign_authority.png)
+![N-player campaign authority and sync topology](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/diagrams/04_campaign_authority.png)
 
 **5. Live Co-op / PvP Combat & Region Authority Handoff**
 
 How co-op battles are announced and joined late, and how region authority moves away from and back to a fighting player.
 
-![Live combat and region authority handoff](docs/diagrams/05_live_combat_authority.png)
+![Live combat and region authority handoff](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/diagrams/05_live_combat_authority.png)
 
 </details>
 
