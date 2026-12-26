@@ -199,6 +199,7 @@ public final class RiderFleetController {
             clearLocalRiderModifiers(Global.getSector());
         }
         localRiderActive = false;
+        FleetWarningPopupController.get().reset();
         localRiderOf = "";
         localRiderShipId = "";
         localRiderShipName = "";
@@ -1418,6 +1419,10 @@ public final class RiderFleetController {
         } else if (RiderProtocol.RIDER_REJOIN_CHOICE.equals(m.type)) {
             if (session.isHostSide()) {
                 receiveRejoinChoiceOnHost(sector, session, RiderProtocol.RiderRejoinChoice.fromMessage(m));
+            }
+        } else if (RiderProtocol.FLEET_WARNING_POPUP.equals(m.type)) {
+            if (!session.isHostSide()) {
+                FleetWarningPopupController.get().receiveOnRider(m);
             }
         }
     }

@@ -47,13 +47,67 @@ public final class RiderProtocol {
 
     private RiderProtocol() {}
 
+    /** One fleet warning pop-up broadcast from the Host to its riders. */
+    public static final class FleetWarningPopup {
+        public String kind = "";
+        public String title = "";
+        public String body = "";
+        public String action = WARN_ACTION_NONE;
+
+        public FleetWarningPopup() {}
+
+        public FleetWarningPopup(String kind, String title, String body, String action) {
+            this.kind = kind == null ? "" : kind;
+            this.title = title == null ? "" : title;
+            this.body = body == null ? "" : body;
+            this.action = normalizeWarningAction(action);
+        }
+
+        public MultiplayerMessage toMessage() {
+            return new MultiplayerMessage(FLEET_WARNING_POPUP)
+                    .put(KEY_WARN_KIND, kind)
+                    .put(KEY_WARN_TITLE, title)
+                    .put(KEY_WARN_BODY, body)
+                    .put(KEY_WARN_ACTION, normalizeWarningAction(action));
+        }
+
+        /** Returns null when the message is not a usable FLEET_WARNING_POPUP. */
+        public static FleetWarningPopup fromMessage(MultiplayerMessage m) {
+            if (m == null || !FLEET_WARNING_POPUP.equals(m.type)) return null;
+            FleetWarningPopup w = new FleetWarningPopup();
+            w.kind = m.get(KEY_WARN_KIND, "").trim();
+            w.title = m.get(KEY_WARN_TITLE, "");
+            w.body = m.get(KEY_WARN_BODY, "");
+            w.action = normalizeWarningAction(m.get(KEY_WARN_ACTION, WARN_ACTION_NONE));
+            if (w.kind.isEmpty() || (w.title.trim().isEmpty() && w.body.trim().isEmpty())) return null;
+            return w;
+        }
+    }
+
+    public static String normalizeWarningAction(String action) {
+        if (action == null) return WARN_ACTION_NONE;
+        String a = action.trim().toLowerCase(Locale.ROOT);
+        if (WARN_ACTION_FLEET.equals(a)) return WARN_ACTION_FLEET;
+        if (WARN_ACTION_CARGO.equals(a)) return WARN_ACTION_CARGO;
+        return WARN_ACTION_NONE;
+    }
+
+    /** Player-facing label of the extra button, or "" when there is none. */
+    public static String warningActionLabel(String action) {
+        String a = normalizeWarningAction(action);
+        if (WARN_ACTION_FLEET.equals(a)) return "Open the fleet screen";
+        if (WARN_ACTION_CARGO.equals(a)) return "Open the crew/cargo screen";
+        return "";
+    }
+
     public static boolean isRiderMessage(String type) {
         return RIDER_ASSIGN.equals(type)
                 || RIDER_REFIT.equals(type)
                 || RIDER_COMBAT_RESULT.equals(type)
                 || RIDER_REJOIN_CHECK.equals(type)
                 || RIDER_REJOIN_STATUS.equals(type)
-                || RIDER_REJOIN_CHOICE.equals(type);
+                || RIDER_REJOIN_CHOICE.equals(type)
+                || FLEET_WARNING_POPUP.equals(type);
     }
 
     /** True when the peer is riding inside another player's fleet. */
@@ -447,6 +501,21 @@ public final class RiderProtocol {
     public static final String RIDER_REJOIN_STATUS = "RIDER_REJOIN_STATUS";
     /** Guest -> Host: the returning rider's pick in the rejoin choice dialog. */
     public static final String RIDER_REJOIN_CHOICE = "RIDER_REJOIN_CHOICE";
+
+    /**
+     * Host -> rider: a fleet warning pop-up (low supplies, low fuel, over capacity, accident risk,
+     * accident report, ...) that the Host's fleet triggered. Fields: kind, title, body, action.
+     */
+    public static final String FLEET_WARNING_POPUP = "FLEET_WARNING_POPUP";
+    public static final String KEY_WARN_KIND = "kind";
+    public static final String KEY_WARN_TITLE = "title";
+    public static final String KEY_WARN_BODY = "body";
+    public static final String KEY_WARN_ACTION = "action";
+
+    /** Suggested extra button on a warning pop-up, matching vanilla's action button. */
+    public static final String WARN_ACTION_NONE = "none";
+    public static final String WARN_ACTION_FLEET = "fleet";
+    public static final String WARN_ACTION_CARGO = "cargo";
 
     public static final String REJOIN_CHOICE_REJOIN = "rejoin";
     public static final String REJOIN_CHOICE_IMPORT = "import";

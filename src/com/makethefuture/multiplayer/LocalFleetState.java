@@ -168,7 +168,9 @@ public final class LocalFleetState {
         CampaignSpeedAndPauseController sp = CampaignSpeedAndPauseController.get();
         m.put("ff", sp.isLocalSpeedUpRequested());
         m.put("pv", sp.isLocalPauseVoted());
-        m.put("busy", isLocallyBusyForTradeOrSpeed(sector, status));
+        boolean busy = isLocallyBusyForTradeOrSpeed(sector, status);
+        if (busy && FleetWarningPopupController.get().isWarningPopupOpenOnly(sector)) busy = false;
+        m.put("busy", busy);
         m.put("name", pf.getName() == null ? "" : pf.getName());
         m.put("callsign", cfg.callsign);
         m.put("role", role == null ? "" : role);
