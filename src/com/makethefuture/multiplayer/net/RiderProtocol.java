@@ -427,4 +427,115 @@ public final class RiderProtocol {
             return r;
         }
     }
+
+    /** Host fleet memory key holding the nodeId-to-ship rider history (LinkedHashMap<String, String>). */
+    public static final String MEM_RIDER_HISTORY = "$mp_riderHistory";
+
+    public static final String REMEMBERED_ALIVE = "ALIVE";
+    public static final String REMEMBERED_DESTROYED = "DESTROYED";
+    public static final String REMEMBERED_REMOVED = "REMOVED";
+    public static final String REMEMBERED_NONE = "NONE";
+
+    /**
+     * Remembered rider ship for one stable owner key (nodeId when known, else peerId), persisted in
+     * the Host fleet memory so a returning rider can be offered their previous ship.
+     * Serialized as "STATUS|shipId|hullId|shipName" with backslash escaping, so only plain Strings
+     * are stored in the save.
+     */
+    public static final class RememberedShipStatus {
+        public String status = REMEMBERED_NONE;
+        public String shipId = "";
+        public String shipName = "";
+        public String hullId = "";
+
+        public RememberedShipStatus() {}
+
+        public RememberedShipStatus(String status, String shipId, String shipName, String hullId) {
+            this.status = normalizeStatus(status);
+            this.shipId = shipId == null ? "" : shipId;
+            this.shipName = shipName == null ? "" : shipName;
+            this.hullId = hullId == null ? "" : hullId;
+        }
+
+        public boolean isAlive() { return REMEMBERED_ALIVE.equals(status); }
+        public boolean isDestroyed() { return REMEMBERED_DESTROYED.equals(status); }
+        public boolean isRemoved() { return REMEMBERED_REMOVED.equals(status); }
+        public boolean isNone() { return REMEMBERED_NONE.equals(status); }
+
+        /** Returns a copy with the given status, keeping shipId, shipName, and hullId. */
+        public RememberedShipStatus withStatus(String newStatus) {
+            return new RememberedShipStatus(newStatus, shipId, shipName, hullId);
+        }
+
+        public String serialize() {
+            return escape(status) + "|" + escape(shipId) + "|" + escape(hullId) + "|" + escape(shipName);
+        }
+
+        public static RememberedShipStatus deserialize(String s) {
+            if (s == null || s.isEmpty()) return new RememberedShipStatus();
+            List<String> parts = new ArrayList<String>();
+            StringBuilder cur = new StringBuilder();
+            boolean esc = false;
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (esc) { cur.append(c); esc = false; }
+                else if (c == '\\') { esc = true; }
+                else if (c == '|') { parts.add(cur.toString()); cur.setLength(0); }
+                else { cur.append(c); }
+            }
+            parts.add(cur.toString());
+            RememberedShipStatus r = new RememberedShipStatus();
+            r.status = normalizeStatus(parts.get(0));
+            if (parts.size() > 1) r.shipId = parts.get(1);
+            if (parts.size() > 2) r.hullId = parts.get(2);
+            if (parts.size() > 3) r.shipName = parts.get(3);
+            return r;
+        }
+
+        @Override
+        public String toString() {
+            return status + " " + shipId + " '" + shipName + "' (" + hullId + ")";
+        }
+    }
+
+    public static String normalizeStatus(String status) {
+        if (status == null) return REMEMBERED_NONE;
+        String s = status.trim().toUpperCase(Locale.ROOT);
+        if (REMEMBERED_ALIVE.equals(s) || REMEMBERED_DESTROYED.equals(s) || REMEMBERED_REMOVED.equals(s)) return s;
+        return REMEMBERED_NONE;
+    }
+
+    private static String escape(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\").replace("|", "\\|");
+    }
+
+    /** True when a Host disconnect choice keeps the rider's ownership tag on the ship (Keep, Keep & Mothball). */
+    public static boolean disconnectChoicePreservesOwnerTag(DisconnectChoice choice) {
+        return choice == DisconnectChoice.KEEP || choice == DisconnectChoice.KEEP_MOTHBALL;
+    }
+
+    /**
+     * Pure decision for a returning rider's remembered ship.
+     * saved: the stored history entry (null or NONE means no history).
+     * foundInFleet: the remembered ship still exists in the Host fleet.
+     * available: it is not the Host flagship and not piloted by another active rider.
+     */
+    public static RememberedShipStatus evaluateRememberedShip(RememberedShipStatus saved, boolean foundInFleet,
+                                                              boolean available, String liveShipId,
+                                                              String liveShipName, String liveHullId) {
+        if (saved == null || saved.isNone()) return new RememberedShipStatus();
+        if (saved.isDestroyed() || saved.isRemoved()) {
+            return saved.withStatus(saved.status);
+        }
+        if (foundInFleet && available) {
+            return new RememberedShipStatus(REMEMBERED_ALIVE,
+                    liveShipId == null || liveShipId.isEmpty() ? saved.shipId : liveShipId,
+                    liveShipName == null ? saved.shipName : liveShipName,
+                    liveHullId == null || liveHullId.isEmpty() ? saved.hullId : liveHullId);
+        }
+        // Recorded alive but gone from the fleet (destroyed, sold, or scrapped while away),
+        // or present but not available to this rider: not rejoinable.
+        return saved.withStatus(REMEMBERED_DESTROYED);
+    }
 }

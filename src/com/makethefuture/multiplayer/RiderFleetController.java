@@ -17,6 +17,7 @@ import com.makethefuture.multiplayer.net.RiderProtocol.DisconnectChoice;
 import com.makethefuture.multiplayer.net.RiderProtocol.ResourceBreakdown;
 import com.makethefuture.multiplayer.net.RiderProtocol.RiderAssignment;
 import com.makethefuture.multiplayer.net.RiderProtocol.RiderCombatResult;
+import com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus;
 import com.makethefuture.multiplayer.net.RiderProtocol.RiderRefit;
 import com.makethefuture.multiplayer.net.RiderProtocol.ShipCandidate;
 import com.makethefuture.multiplayer.net.TradeProtocol.ShipDesign;
@@ -25,6 +26,7 @@ import com.fs.starfarer.api.campaign.CampaignFleetAPI;
 import com.fs.starfarer.api.campaign.CampaignUIAPI;
 import com.fs.starfarer.api.campaign.CargoAPI;
 import com.fs.starfarer.api.campaign.LocationAPI;
+import com.fs.starfarer.api.campaign.rules.MemoryAPI;
 import com.fs.starfarer.api.campaign.SectorAPI;
 import com.fs.starfarer.api.combat.ShipAPI;
 import com.fs.starfarer.api.combat.ShipVariantAPI;
@@ -281,6 +283,133 @@ public final class RiderFleetController {
         return "";
     }
 
+
+    // ------------------------------------------------------------------ rider ship history (rejoin)
+
+    /** Reads the persisted nodeId-to-ship history map from Host fleet memory (always a fresh copy). */
+    static LinkedHashMap<String, String> readRiderHistory(CampaignFleetAPI hostFleet) {
+        LinkedHashMap<String, String> out = new LinkedHashMap<String, String>();
+        try {
+            if (hostFleet == null || hostFleet.getMemoryWithoutUpdate() == null) return out;
+            Object o = hostFleet.getMemoryWithoutUpdate().get(RiderProtocol.MEM_RIDER_HISTORY);
+            if (o instanceof Map) {
+                for (Map.Entry<?, ?> e : ((Map<?, ?>) o).entrySet()) {
+                    if (e.getKey() instanceof String && e.getValue() instanceof String) {
+                        out.put((String) e.getKey(), (String) e.getValue());
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        return out;
+    }
+
+    /** Host side: stored history entry for an owner key, or a NONE entry if there is none. */
+    public static RememberedShipStatus getRiderHistory(CampaignFleetAPI hostFleet, String ownerKey) {
+        if (ownerKey == null || ownerKey.trim().isEmpty()) return new RememberedShipStatus();
+        String raw = readRiderHistory(hostFleet).get(ownerKey.trim());
+        return RememberedShipStatus.deserialize(raw);
+    }
+
+    /** Host side: stores one history entry (plain Strings only, so the map saves cleanly). */
+    static void putRiderHistory(CampaignFleetAPI hostFleet, String ownerKey, RememberedShipStatus entry) {
+        if (hostFleet == null || ownerKey == null || ownerKey.trim().isEmpty() || entry == null) return;
+        try {
+            MemoryAPI mem = hostFleet.getMemoryWithoutUpdate();
+            if (mem == null) return;
+            LinkedHashMap<String, String> map = readRiderHistory(hostFleet);
+            map.put(ownerKey.trim(), entry.serialize());
+            mem.set(RiderProtocol.MEM_RIDER_HISTORY, map);
+        } catch (RuntimeException ignored) {}
+    }
+
+    private static String safeName(FleetMemberAPI m) {
+        try { return m == null || m.getShipName() == null ? "" : m.getShipName(); } catch (RuntimeException e) { return ""; }
+    }
+
+    private static String safeHull(FleetMemberAPI m) {
+        try { return m == null || m.getHullId() == null ? "" : m.getHullId(); } catch (RuntimeException e) { return ""; }
+    }
+
+    /** Host side: records the rider's current ship as ALIVE in the history map. */
+    static void recordRiderShipAlive(CampaignFleetAPI hostFleet, String ownerKey, FleetMemberAPI member) {
+        if (member == null || ownerKey == null || ownerKey.trim().isEmpty()) return;
+        RememberedShipStatus e = new RememberedShipStatus(RiderProtocol.REMEMBERED_ALIVE,
+                member.getId(), safeName(member), safeHull(member));
+        RememberedShipStatus prev = getRiderHistory(hostFleet, ownerKey);
+        putRiderHistory(hostFleet, ownerKey, e);
+        if (!prev.isAlive() || !e.shipId.equals(prev.shipId) || !e.shipName.equals(prev.shipName)) {
+            log.info("Multiplayer: rider history " + ownerKey + " -> " + e);
+        }
+    }
+
+    /**
+     * Host side: marks the history entry for an owner key as DESTROYED or REMOVED, keeping the saved
+     * ship name and hull. If no entry exists yet, one is created from the given ship when available.
+     */
+    static void markRiderHistory(CampaignFleetAPI hostFleet, String ownerKey, String status, FleetMemberAPI member) {
+        if (ownerKey == null || ownerKey.trim().isEmpty()) return;
+        RememberedShipStatus prev = getRiderHistory(hostFleet, ownerKey);
+        RememberedShipStatus next;
+        if (prev.isNone()) {
+            if (member == null) return;
+            next = new RememberedShipStatus(status, member.getId(), safeName(member), safeHull(member));
+        } else {
+            next = prev.withStatus(status);
+            if (member != null) {
+                if (safeName(member).length() > 0) next.shipName = safeName(member);
+                if (safeHull(member).length() > 0) next.hullId = safeHull(member);
+            }
+        }
+        putRiderHistory(hostFleet, ownerKey, next);
+        log.info("Multiplayer: rider history " + ownerKey + " -> " + next);
+    }
+
+    /**
+     * Host side: status of the ship remembered for a returning rider's stable owner key.
+     * ALIVE (with live ship id/name/hull) when the remembered ship is still in the Host fleet, is not
+     * the Host flagship, and is not piloted by another active connected rider; DESTROYED or REMOVED
+     * (with saved name/hull) when it is gone or recorded destroyed/removed; NONE when there is no history.
+     */
+    public synchronized RememberedShipStatus checkRememberedShipOnHost(CampaignFleetAPI hostFleet, String ownerKey) {
+        if (hostFleet == null || ownerKey == null || ownerKey.trim().isEmpty()) return new RememberedShipStatus();
+        String key = ownerKey.trim();
+        RememberedShipStatus saved = getRiderHistory(hostFleet, key);
+        if (saved.isNone()) return saved;
+
+        FleetMemberAPI found = null;
+        try {
+            List<FleetMemberAPI> members = hostFleet.getFleetData().getMembersListCopy();
+            if (!saved.shipId.isEmpty()) {
+                for (FleetMemberAPI m : members) {
+                    if (m != null && saved.shipId.equals(m.getId())) { found = m; break; }
+                }
+            }
+            if (found == null) {
+                for (FleetMemberAPI m : members) {
+                    if (m != null && key.equals(getRiderOwner(hostFleet, m))) { found = m; break; }
+                }
+            }
+        } catch (RuntimeException ignored) {}
+
+        boolean available = false;
+        if (found != null) {
+            boolean flagship = false;
+            try { flagship = found.isFlagship(); } catch (RuntimeException ignored) {}
+            boolean otherRider = false;
+            MultiplayerSession session = MultiplayerSession.get();
+            for (Map.Entry<String, String> e : hostRiderShips.entrySet()) {
+                if (e.getValue() == null || !e.getValue().equals(found.getId())) continue;
+                String pilotKey = ownerKeyForPeer(session, e.getKey());
+                if (!key.equals(pilotKey) && !key.equals(e.getKey())) otherRider = true;
+            }
+            available = !flagship && !otherRider;
+        }
+        return RiderProtocol.evaluateRememberedShip(saved, found != null, available,
+                found == null ? "" : found.getId(),
+                found == null ? null : safeName(found),
+                found == null ? "" : safeHull(found));
+    }
+
     /**
      * Finds a rider FleetMemberAPI in the Host's fleet by shipId or owner key.
      * ownerKey is the stable owner key written by tagRiderOwner (nodeId when known, else peerId).
@@ -447,6 +576,7 @@ public final class RiderFleetController {
             if (chosen == null) return;
 
             tagRiderOwner(hostFleet, chosen, ownerKey);
+            recordRiderShipAlive(hostFleet, ownerKey, chosen);
             synchronized (this) {
                 hostRiderShips.put(rp.id, chosen.getId());
             }
@@ -513,9 +643,9 @@ public final class RiderFleetController {
 
     /**
      * Executes the Host's disconnect choice for a rider ship:
-     *   - KEEP: clears ownership tag so Host flies/uses it normally
-     *   - KEEP_MOTHBALL: clears ownership tag and mothballs the ship
-     *   - REMOVE: clears ownership tag and removes the ship from Host's fleet
+     *   - KEEP: keeps the rider's stable owner tag so the ship stays remembered for their return
+     *   - KEEP_MOTHBALL: keeps the owner tag and mothballs the ship
+     *   - REMOVE: clears the owner tag, removes the ship from Host's fleet, and records it as REMOVED
      */
     public boolean applyDisconnectChoice(SectorAPI sector, String shipId, String ownerPeerId, DisconnectChoice choice) {
         if (sector == null || choice == null) return false;
@@ -540,8 +670,19 @@ public final class RiderFleetController {
         if (member == null) return false;
 
         String name = member.getShipName() == null ? "Rider Ship" : member.getShipName();
-        // Existing behavior: every choice (Keep, Keep & Mothball, Remove) clears the ownership tag.
-        clearRiderOwner(hostFleet, member);
+        String historyKey = ownerKey;
+        String taggedOwner = getRiderOwner(hostFleet, member);
+        if (!taggedOwner.isEmpty()) historyKey = taggedOwner;
+        if (choice == DisconnectChoice.REMOVE) {
+            markRiderHistory(hostFleet, historyKey, RiderProtocol.REMEMBERED_REMOVED, member);
+            clearRiderOwner(hostFleet, member);
+        } else {
+            // Keep / Keep & Mothball: the persisted nodeId owner tag stays on the ship.
+            if (taggedOwner.isEmpty() && historyKey != null && !historyKey.isEmpty()) {
+                tagRiderOwner(hostFleet, member, historyKey);
+            }
+            recordRiderShipAlive(hostFleet, historyKey, member);
+        }
 
         CampaignUIAPI ui = sector.getCampaignUI();
         if (choice == DisconnectChoice.REMOVE) {
@@ -873,6 +1014,7 @@ public final class RiderFleetController {
             }
             // Refit replaces the variant, so re-tag with the stable owner key.
             tagRiderOwner(hostFleet, target, ownerKey);
+            recordRiderShipAlive(hostFleet, ownerKey, target);
             target.updateStats();
             return true;
         } catch (RuntimeException e) {
@@ -896,6 +1038,10 @@ public final class RiderFleetController {
 
         try {
             if (res.destroyed) {
+                String lostKey = ownerKeyForPeer(MultiplayerSession.get(), res.riderPeerId);
+                String tagged = getRiderOwner(hostFleet, target);
+                if (!tagged.isEmpty()) lostKey = tagged;
+                markRiderHistory(hostFleet, lostKey, RiderProtocol.REMEMBERED_DESTROYED, target);
                 clearRiderOwner(hostFleet, target);
                 hostFleet.getFleetData().removeFleetMember(target);
                 return true;
