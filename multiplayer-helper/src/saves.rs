@@ -15,8 +15,16 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 pub const MAX_ZIP_BYTES: u64 = 512 * 1024 * 1024;
 /// Largest total unpacked size accepted (zip-bomb guard).
 pub const MAX_UNPACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-/// Largest number of entries accepted.
-pub const MAX_ENTRIES: usize = 20_000;
+/// Largest number of entries accepted. A real save holds only `campaign.xml`,
+/// `descriptor.xml` and their `.bak` copies (plus at most one folder entry).
+pub const MAX_ENTRIES: usize = 8;
+/// Largest decompressed `campaign.xml` / `descriptor.xml` accepted (gzip-bomb guard).
+pub const MAX_SAVE_XML_BYTES: u64 = 256 * 1024 * 1024;
+/// The only file names a shared save archive may contain.
+pub const SAVE_FILE_ALLOWLIST: [&str; 4] =
+    ["campaign.xml", "descriptor.xml", "campaign.xml.bak", "descriptor.xml.bak"];
+/// Streaming copy chunk size.
+const COPY_CHUNK: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -134,18 +142,42 @@ fn read_descriptor_meta(save_dir: &Path, folder_name: &str) -> DescriptorMeta {
     meta
 }
 
-/// Reads campaign.xml whether it is plain UTF-8 XML or gzip-compressed (Starsector default).
-fn read_campaign_xml(save_dir: &Path) -> Option<String> {
-    let bytes = fs::read(save_dir.join("campaign.xml")).ok()?;
-    if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
-        use std::io::Read;
-        let mut decoder = flate2::read::GzDecoder::new(&bytes[..]);
-        let mut out = String::new();
-        decoder.read_to_string(&mut out).ok()?;
-        Some(out)
-    } else {
-        String::from_utf8(bytes).ok()
+/// Reads at most `cap` decompressed bytes, failing when there is more.
+fn read_capped<R: Read>(reader: R, cap: u64, what: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    reader.take(cap.saturating_add(1)).read_to_end(&mut out)?;
+    if out.len() as u64 > cap {
+        crate::diag::rejection("save-xml-size", &format!("{what} decompresses past the cap of {cap} bytes"));
+        bail!("{what} is too large when decompressed");
     }
+    crate::diag::high_watermark(what, out.len() as u64, cap);
+    Ok(out)
+}
+
+/// Decodes save XML bytes (plain UTF-8 or gzip) with a hard decompressed-size cap.
+pub fn decode_save_xml_bytes(bytes: &[u8], cap: u64, what: &str) -> Result<String> {
+    let raw = if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
+        read_capped(flate2::read::GzDecoder::new(bytes), cap, what)?
+    } else {
+        if bytes.len() as u64 > cap {
+            crate::diag::rejection("save-xml-size", &format!("{what} is {} bytes, cap {cap}", bytes.len()));
+            bail!("{what} is too large");
+        }
+        bytes.to_vec()
+    };
+    String::from_utf8(raw).map_err(|_| anyhow!("{what} is not valid UTF-8 text"))
+}
+
+/// Reads campaign.xml whether it is plain UTF-8 XML or gzip-compressed (Starsector default).
+/// Gzip decompression is capped at [`MAX_SAVE_XML_BYTES`].
+fn read_campaign_xml(save_dir: &Path) -> Option<String> {
+    let path = save_dir.join("campaign.xml");
+    let meta = fs::metadata(&path).ok()?;
+    if meta.len() > MAX_SAVE_XML_BYTES {
+        return None;
+    }
+    let bytes = fs::read(&path).ok()?;
+    decode_save_xml_bytes(&bytes, MAX_SAVE_XML_BYTES, "campaign.xml").ok()
 }
 
 
@@ -302,23 +334,6 @@ pub fn check_save_name(name: &str) -> Result<()> {
     }
 }
 
-fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    let mut entries: Vec<_> = fs::read_dir(dir)?.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for p in entries {
-        let meta = fs::symlink_metadata(&p)?;
-        if meta.file_type().is_symlink() {
-            continue; // never follow links out of the save folder
-        }
-        if meta.is_dir() {
-            collect_files(root, &p, out)?;
-        } else if meta.is_file() {
-            out.push(p.strip_prefix(root)?.to_path_buf());
-        }
-    }
-    Ok(())
-}
-
 /// Packs a save folder into zip bytes. Entries are stored as `<saveName>/<file>`.
 pub fn zip_save(saves_dir: &Path, save_name: &str) -> Result<Vec<u8>> {
     check_save_name(save_name)?;
@@ -329,17 +344,24 @@ pub fn zip_save(saves_dir: &Path, save_name: &str) -> Result<Vec<u8>> {
     if !is_valid_save_dir(&dir) {
         bail!("folder is not a Starsector save");
     }
-    let mut files = Vec::new();
-    collect_files(&dir, &dir, &mut files)?;
+    let started = std::time::Instant::now();
     let mut w = ZipWriter::new(Cursor::new(Vec::new()));
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    for rel in files {
-        let name = format!("{}/{}", save_name, rel.to_string_lossy().replace('\\', "/"));
-        w.start_file(name, opts)?;
-        let data = fs::read(dir.join(&rel))?;
-        w.write_all(&data)?;
+    let mut unpacked = 0u64;
+    // Only the real save files are shared; anything else in the folder stays local.
+    for file in SAVE_FILE_ALLOWLIST {
+        let p = dir.join(file);
+        let Ok(meta) = fs::symlink_metadata(&p) else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        w.start_file(format!("{save_name}/{file}"), opts)?;
+        let mut input = fs::File::open(&p)?;
+        unpacked = unpacked.saturating_add(std::io::copy(&mut input, &mut w)?);
     }
-    Ok(w.finish()?.into_inner())
+    let zip = w.finish()?.into_inner();
+    crate::diag::save_sync_summary("packed", save_name, zip.len() as u64, Some(unpacked), started.elapsed());
+    Ok(zip)
 }
 
 /// Checks one zip entry name and returns its safe relative path.
@@ -454,40 +476,436 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Checks that one archive entry is an allowed save file: either `<file>` or
+/// `<saveFolder>/<file>` where `<file>` is on [`SAVE_FILE_ALLOWLIST`]. The single
+/// top-level folder entry `<saveFolder>/` is allowed too. Returns the file name
+/// (None for the folder entry).
+fn check_allowed_entry(rel: &Path, is_dir: bool) -> Result<Option<String>> {
+    let parts: Vec<String> = rel
+        .components()
+        .map(|c| match c {
+            Component::Normal(s) => Ok(s.to_string_lossy().to_string()),
+            _ => Err(anyhow!("unsafe entry path")),
+        })
+        .collect::<Result<_>>()?;
+    if is_dir {
+        if parts.len() == 1 {
+            return Ok(None);
+        }
+        bail!("save archive contains a subdirectory");
+    }
+    let file = match parts.len() {
+        1 => parts[0].clone(),
+        2 => parts[1].clone(),
+        _ => bail!("save archive contains a subdirectory"),
+    };
+    if !SAVE_FILE_ALLOWLIST.contains(&file.as_str()) {
+        bail!("save archive contains an unexpected file");
+    }
+    Ok(Some(file))
+}
+
+/// Copies `reader` to `out` in fixed 64 KB chunks, counting actual bytes against a
+/// cumulative budget shared by all entries. Returns the bytes copied.
+/// Test hook for the streaming cumulative cap.
+#[doc(hidden)]
+pub fn copy_capped_for_test<R: Read, W: Write>(reader: &mut R, out: &mut W, total: &mut u64, cap: u64) -> Result<u64> {
+    copy_capped(reader, out, total, cap)
+}
+
+fn copy_capped<R: Read, W: Write>(reader: &mut R, out: &mut W, total: &mut u64, cap: u64) -> Result<u64> {
+    let mut buf = vec![0u8; COPY_CHUNK];
+    let mut copied = 0u64;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        *total = total.saturating_add(n as u64);
+        if *total > cap {
+            crate::diag::rejection(
+                "save-unpacked-size",
+                &format!("actual unpacked bytes exceeded the cap of {cap}"),
+            );
+            bail!("save archive is too large when unpacked");
+        }
+        out.write_all(&buf[..n])?;
+        copied += n as u64;
+    }
+    Ok(copied)
+}
+
+// ---------------------------------------------------------------------------
+// Streaming XML well-formedness and XStream gadget scan
+// ---------------------------------------------------------------------------
+
+/// Raw text markers that must never appear in a shared save (compared case-insensitively).
+/// `sun.` is matched with its dot so ordinary words and attributes such as `cl="st"`
+/// are not rejected.
+const GADGET_MARKERS: [&str; 14] = [
+    "<!doctype",
+    "<!entity",
+    "javax.script",
+    "java.lang.processbuilder",
+    "java.lang.runtime",
+    "java.lang.reflect",
+    "java.beans.eventhandler",
+    "sun.",
+    "com.sun.",
+    "org.codehaus.",
+    "groovy.",
+    "org.springframework.",
+    "dynamic-proxy",
+    "javax.naming.",
+];
+
+fn is_name_start(c: char) -> bool {
+    c.is_alphabetic() || c == '_' || c == ':'
+}
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | ':' | '-' | '.')
+}
+
+fn check_entity_ref(body: &str) -> Result<()> {
+    if matches!(body, "amp" | "lt" | "gt" | "quot" | "apos") {
+        return Ok(());
+    }
+    if let Some(hex) = body.strip_prefix("#x") {
+        if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok(());
+        }
+    } else if let Some(dec) = body.strip_prefix('#')
+        && !dec.is_empty()
+        && dec.chars().all(|c| c.is_ascii_digit())
+    {
+        return Ok(());
+    }
+    bail!("XML uses an undeclared or custom entity")
+}
+
+fn check_text_entities(text: &str) -> Result<()> {
+    let mut rest = text;
+    while let Some(i) = rest.find('&') {
+        let after = &rest[i + 1..];
+        let Some(j) = after.find(';') else {
+            bail!("XML has an unterminated entity");
+        };
+        check_entity_ref(&after[..j])?;
+        rest = &after[j + 1..];
+    }
+    Ok(())
+}
+
+/// Checks that `xml` is well-formed XML with the expected root element.
+fn parse_xml_strict(xml: &str, expected_root: &str, what: &str) -> Result<Vec<String>> {
+    let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
+    let chars: Vec<char> = xml.chars().collect();
+    let n = chars.len();
+    let mut i = 0usize;
+    let mut stack: Vec<String> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut root: Option<String> = None;
+    let mut root_closed = false;
+    let starts = |i: usize, pat: &str| -> bool {
+        let p: Vec<char> = pat.chars().collect();
+        i + p.len() <= n && chars[i..i + p.len()] == p[..]
+    };
+    let find_from = |from: usize, pat: &str| -> Option<usize> {
+        let p: Vec<char> = pat.chars().collect();
+        if p.len() > n {
+            return None;
+        }
+        (from..=n - p.len()).find(|&k| chars[k..k + p.len()] == p[..])
+    };
+    if starts(0, "<?xml") && chars.get(5).map(|c| c.is_whitespace()).unwrap_or(false) {
+        let Some(e) = find_from(5, "?>") else { bail!("{what} has an unterminated XML declaration") };
+        i = e + 2;
+    }
+    while i < n {
+        if chars[i] == '<' {
+            if starts(i, "<!--") {
+                let Some(e) = find_from(i + 4, "-->") else { bail!("{what} has an unterminated comment") };
+                i = e + 3;
+            } else if starts(i, "<![CDATA[") {
+                if stack.is_empty() {
+                    bail!("{what} has text outside the root element");
+                }
+                let Some(e) = find_from(i + 9, "]]>") else { bail!("{what} has an unterminated CDATA section") };
+                i = e + 3;
+            } else if starts(i, "<?") {
+                let Some(e) = find_from(i + 2, "?>") else { bail!("{what} has an unterminated processing instruction") };
+                i = e + 2;
+            } else if starts(i, "<!") {
+                bail!("{what} contains a DOCTYPE or declaration that is not allowed");
+            } else if starts(i, "</") {
+                let mut j = i + 2;
+                let s = j;
+                while j < n && is_name_char(chars[j]) {
+                    j += 1;
+                }
+                let name: String = chars[s..j].iter().collect();
+                while j < n && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if name.is_empty() || j >= n || chars[j] != '>' {
+                    bail!("{what} has a malformed closing tag");
+                }
+                match stack.pop() {
+                    Some(open) if open == name => {}
+                    _ => bail!("{what} has mismatched XML tags"),
+                }
+                if stack.is_empty() {
+                    root_closed = true;
+                }
+                i = j + 1;
+            } else {
+                let mut j = i + 1;
+                let s = j;
+                if j >= n || !is_name_start(chars[j]) {
+                    bail!("{what} has a malformed tag");
+                }
+                while j < n && is_name_char(chars[j]) {
+                    j += 1;
+                }
+                let name: String = chars[s..j].iter().collect();
+                if root_closed && stack.is_empty() {
+                    bail!("{what} has more than one root element");
+                }
+                if stack.is_empty() && root.is_none() {
+                    root = Some(name.clone());
+                }
+                names.push(name.clone());
+                let mut self_closing = false;
+                loop {
+                    let before_ws = j;
+                    while j < n && chars[j].is_whitespace() {
+                        j += 1;
+                    }
+                    if j >= n {
+                        bail!("{what} has an unterminated tag");
+                    }
+                    if chars[j] == '>' {
+                        j += 1;
+                        break;
+                    }
+                    if chars[j] == '/' && j + 1 < n && chars[j + 1] == '>' {
+                        self_closing = true;
+                        j += 2;
+                        break;
+                    }
+                    if before_ws == j {
+                        bail!("{what} has a malformed attribute");
+                    }
+                    let a = j;
+                    if !is_name_start(chars[j]) {
+                        bail!("{what} has a malformed attribute name");
+                    }
+                    while j < n && is_name_char(chars[j]) {
+                        j += 1;
+                    }
+                    names.push(chars[a..j].iter().collect());
+                    while j < n && chars[j].is_whitespace() {
+                        j += 1;
+                    }
+                    if j >= n || chars[j] != '=' {
+                        bail!("{what} has an attribute without a value");
+                    }
+                    j += 1;
+                    while j < n && chars[j].is_whitespace() {
+                        j += 1;
+                    }
+                    if j >= n || (chars[j] != '"' && chars[j] != '\'') {
+                        bail!("{what} has an unquoted attribute value");
+                    }
+                    let q = chars[j];
+                    j += 1;
+                    let v = j;
+                    while j < n && chars[j] != q {
+                        if chars[j] == '<' {
+                            bail!("{what} has '<' inside an attribute value");
+                        }
+                        j += 1;
+                    }
+                    if j >= n {
+                        bail!("{what} has an unterminated attribute value");
+                    }
+                    let value: String = chars[v..j].iter().collect();
+                    check_text_entities(&value).map_err(|e| anyhow!("{what}: {e}"))?;
+                    names.push(value);
+                    j += 1;
+                }
+                if self_closing {
+                    if stack.is_empty() {
+                        root_closed = true;
+                    }
+                } else {
+                    stack.push(name);
+                }
+                i = j;
+            }
+        } else {
+            let s = i;
+            while i < n && chars[i] != '<' {
+                i += 1;
+            }
+            let text: String = chars[s..i].iter().collect();
+            if stack.is_empty() {
+                if !text.chars().all(|c| c.is_whitespace()) {
+                    bail!("{what} has text outside the root element");
+                }
+            } else {
+                check_text_entities(&text).map_err(|e| anyhow!("{what}: {e}"))?;
+            }
+        }
+    }
+    if !stack.is_empty() {
+        bail!("{what} has unclosed XML tags");
+    }
+    match root {
+        Some(r) if r == expected_root => {}
+        Some(r) => bail!("{what} has unexpected root element {}", r),
+        None => bail!("{what} has no root element"),
+    }
+    Ok(names)
+}
+
+fn decode_char_refs(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("&#") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        let Some(j) = after.find(';') else {
+            out.push_str(&rest[i..]);
+            return out;
+        };
+        let body = &after[..j];
+        let code = if let Some(h) = body.strip_prefix('x') {
+            u32::from_str_radix(h, 16).ok()
+        } else {
+            body.parse::<u32>().ok()
+        };
+        match code.and_then(char::from_u32) {
+            Some(c) => out.push(c),
+            None => out.push_str(&rest[i..i + 3 + j]),
+        }
+        rest = &after[j + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Validates one save XML file: size-capped decode (gzip or plain), gadget/DOCTYPE scan,
+/// and strict well-formedness with the expected root tag.
+pub fn validate_save_xml(bytes: &[u8], expected_root: &str, what: &str) -> Result<()> {
+    let xml = decode_save_xml_bytes(bytes, MAX_SAVE_XML_BYTES, what)?;
+    let mut scan: Vec<String> = vec![xml.to_lowercase()];
+    let names = parse_xml_strict(&xml, expected_root, what).inspect_err(|e| {
+        crate::diag::rejection("save-xml-invalid", &format!("{e}"));
+    })?;
+    // Attribute values may spell class names with numeric character references.
+    for v in &names {
+        scan.push(decode_char_refs(v).to_lowercase());
+    }
+    for text in &scan {
+        for m in GADGET_MARKERS {
+            if text.contains(m) {
+                crate::diag::rejection("save-xml-gadget", &format!("{what} contains blocked marker {m:?}"));
+                bail!("{what} contains content that is not allowed in a shared save");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validates every save XML file in an extracted save folder.
+fn validate_extracted_save(root: &Path) -> Result<()> {
+    let mut seen_main = false;
+    for name in SAVE_FILE_ALLOWLIST {
+        let p = root.join(name);
+        let meta = match fs::symlink_metadata(&p) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if !meta.is_file() {
+            bail!("save entry {name} is not a regular file");
+        }
+        if meta.len() > MAX_SAVE_XML_BYTES {
+            crate::diag::rejection("save-xml-size", &format!("{name} is {} bytes, cap {MAX_SAVE_XML_BYTES}", meta.len()));
+            bail!("{name} is too large");
+        }
+        let bytes = fs::read(&p)?;
+        let root_tag = if name.starts_with("campaign.xml") { "CampaignEngine" } else { "SaveGameData" };
+        validate_save_xml(&bytes, root_tag, name)?;
+        if name == "campaign.xml" || name == "descriptor.xml" {
+            seen_main = true;
+        }
+    }
+    if !seen_main {
+        bail!("the copied files are not a Starsector save");
+    }
+    Ok(())
+}
+
+/// Unpacked byte count recorded by the most recent successful extraction (diagnostics).
+pub static LAST_UNPACKED_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Safely extracts a zipped save into `saves_dir`.
 ///
 /// The archive is unpacked into a hidden temporary folder first and only moved into
 /// place when everything succeeded. If a folder with the same name already exists it is
 /// moved into the `multiplayer-save-backups` folder next to the saves folder instead of
 /// being overwritten, so no backup folder is ever left inside the saves folder.
+///
+/// Only the four real save files are accepted, data is streamed to disk in 64 KB chunks
+/// while counting the actual decompressed bytes across all entries, and both XML files
+/// are validated before the save is moved into place.
 pub fn extract_save_zip(
     zip_bytes: &[u8],
     saves_dir: &Path,
     fallback_name: &str,
 ) -> Result<ExtractOutcome> {
+    let started = std::time::Instant::now();
     if zip_bytes.len() as u64 > MAX_ZIP_BYTES {
+        crate::diag::rejection("save-zip-size", &format!("compressed size {} bytes, cap {MAX_ZIP_BYTES}", zip_bytes.len()));
         bail!("save archive is too large");
     }
+    crate::diag::high_watermark("compressed save archive", zip_bytes.len() as u64, MAX_ZIP_BYTES);
     let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).context("not a valid save archive")?;
     if archive.len() > MAX_ENTRIES {
+        crate::diag::rejection("save-entry-count", &format!("{} entries, cap {MAX_ENTRIES}", archive.len()));
         bail!("save archive has too many files");
     }
+    crate::diag::high_watermark("save archive entry count", archive.len() as u64, MAX_ENTRIES as u64);
     fs::create_dir_all(saves_dir)?;
 
     // Validate every entry first and find the top-level folder.
     let mut paths = Vec::with_capacity(archive.len());
     let mut top: Option<String> = None;
-    let mut unpacked: u64 = 0;
+    let mut declared: u64 = 0;
+    let mut seen_files: Vec<String> = Vec::new();
     for i in 0..archive.len() {
         let f = archive.by_index(i)?;
-        if let Some(mode) = f.unix_mode()
-            && mode & 0o170000 == 0o120000
-        {
+        if f.is_symlink() || f.unix_mode().map(|m| m & 0o170000 == 0o120000).unwrap_or(false) {
+            crate::diag::rejection("save-entry-link", "archive contains a link");
             bail!("save archive contains a link");
         }
-        let rel = safe_entry_path(f.name())?;
-        unpacked = unpacked.saturating_add(f.size());
-        if unpacked > MAX_UNPACKED_BYTES {
+        let rel = safe_entry_path(f.name()).inspect_err(|_| {
+            crate::diag::rejection("save-entry-path", "unsafe or traversing entry path");
+        })?;
+        let allowed = check_allowed_entry(&rel, f.is_dir()).inspect_err(|e| {
+            crate::diag::rejection("save-entry-allowlist", &format!("{e}"));
+        })?;
+        if let Some(file) = allowed {
+            if seen_files.contains(&file) {
+                crate::diag::rejection("save-entry-duplicate", &format!("duplicate entry {file}"));
+                bail!("save archive contains a duplicate file");
+            }
+            seen_files.push(file);
+        }
+        declared = declared.saturating_add(f.size());
+        if declared > MAX_UNPACKED_BYTES {
+            crate::diag::rejection("save-unpacked-size", &format!("declared unpacked size {declared} bytes, cap {MAX_UNPACKED_BYTES}"));
             bail!("save archive is too large when unpacked");
         }
         let first = rel
@@ -514,6 +932,7 @@ pub fn extract_save_zip(
         hex::encode(rand::random::<[u8; 8]>())
     ));
     fs::create_dir_all(&tmp)?;
+    let mut actual_total = 0u64;
     let result = (|| -> Result<ExtractOutcome> {
         for (i, (rel, is_dir)) in paths.iter().enumerate() {
             let dest = tmp.join(rel);
@@ -525,10 +944,11 @@ pub fn extract_save_zip(
                 fs::create_dir_all(parent)?;
             }
             let mut f = archive.by_index(i)?;
-            let mut data = Vec::new();
-            (&mut f).take(MAX_UNPACKED_BYTES).read_to_end(&mut data)?;
-            fs::write(&dest, data)?;
+            let mut out = fs::File::create(&dest)?;
+            copy_capped(&mut f, &mut out, &mut actual_total, MAX_UNPACKED_BYTES)?;
+            out.flush()?;
         }
+        crate::diag::high_watermark("actual unpacked save size", actual_total, MAX_UNPACKED_BYTES);
 
         let (content_root, folder) = match top {
             Some(t) if !t.is_empty() && tmp.join(&t).is_dir() => (tmp.join(&t), t),
@@ -541,6 +961,16 @@ pub fn extract_save_zip(
         if !is_valid_save_dir(&content_root) {
             bail!("the copied files are not a Starsector save");
         }
+        for e in fs::read_dir(&content_root)? {
+            let e = e?;
+            let n = e.file_name().to_string_lossy().to_string();
+            let m = fs::symlink_metadata(e.path())?;
+            if !m.is_file() || !SAVE_FILE_ALLOWLIST.contains(&n.as_str()) {
+                crate::diag::rejection("save-entry-allowlist", "unexpected file or folder inside the save");
+                bail!("save archive contains an unexpected file");
+            }
+        }
+        validate_extracted_save(&content_root)?;
 
         let target = saves_dir.join(&folder);
         let mut backup = None;
@@ -553,6 +983,14 @@ pub fn extract_save_zip(
             backup = Some(b);
         }
         fs::rename(&content_root, &target)?;
+        LAST_UNPACKED_BYTES.store(actual_total, std::sync::atomic::Ordering::SeqCst);
+        crate::diag::save_sync_summary(
+            "received",
+            &folder,
+            zip_bytes.len() as u64,
+            Some(actual_total),
+            started.elapsed(),
+        );
         Ok(ExtractOutcome { folder, backup })
     })();
     if tmp.exists() {

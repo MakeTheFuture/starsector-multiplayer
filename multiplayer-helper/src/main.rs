@@ -92,13 +92,21 @@ fn parse_args() -> Result<Option<Config>> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("warn,multiplayer_helper=info,mainline::rpc::socket=error,iroh::protocol=error,iroh_gossip=error")),
-        )
-        .with_writer(std::io::stderr)
-        .init();
+    let filter = || {
+        EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| EnvFilter::new("warn,multiplayer_helper=info,mainline::rpc::socket=error,iroh::protocol=error,iroh_gossip=error"))
+    };
+    // Log to stderr and to a small rolling multiplayer-helper.log beside the helper.
+    let log_path = match multiplayer_helper::diag::open_process_log() {
+        Some((writer, path)) => {
+            tracing_subscriber::fmt().with_env_filter(filter()).with_ansi(false).with_writer(writer).init();
+            Some(path)
+        }
+        None => {
+            tracing_subscriber::fmt().with_env_filter(filter()).with_writer(std::io::stderr).init();
+            None
+        }
+    };
 
     let cfg = match parse_args() {
         Ok(Some(c)) => c,
@@ -118,6 +126,10 @@ async fn main() -> Result<()> {
     };
     let bridge_port = cfg.bridge_port;
     tracing::info!("Starting Multiplayer Helper {}", multiplayer_helper::VERSION);
+    match log_path {
+        Some(p) => tracing::info!("Diagnostic log file: {}", p.display()),
+        None => tracing::warn!("Could not open the diagnostic log file; logging to this window only"),
+    }
     let app = App::start(cfg).await?;
 
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);

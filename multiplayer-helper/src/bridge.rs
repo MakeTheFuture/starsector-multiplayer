@@ -204,6 +204,58 @@ pub async fn route(app: &SharedApp, req: &Request) -> (u16, Value) {
                 Err(m) => err(409, &m),
             }
         }
+        ("POST", "/host/publish") => {
+            let body: crate::app::HostSaveRequest = if req.body.is_empty() {
+                Default::default()
+            } else {
+                match serde_json::from_slice(&req.body) {
+                    Ok(b) => b,
+                    Err(_) => return err(400, "The request could not be read"),
+                }
+            };
+            match app.host_publish(body).await {
+                Ok(r) => {
+                    let mut v = serde_json::to_value(r).unwrap_or(json!({}));
+                    v["ok"] = json!(true);
+                    (200, v)
+                }
+                Err(m) => err(409, &m),
+            }
+        }
+        ("POST", "/host/refresh-save") => {
+            let body: crate::app::HostSaveRequest = if req.body.is_empty() {
+                Default::default()
+            } else {
+                match serde_json::from_slice(&req.body) {
+                    Ok(b) => b,
+                    Err(_) => return err(400, "The request could not be read"),
+                }
+            };
+            match app.host_refresh_save(body).await {
+                Ok(r) => {
+                    let mut v = serde_json::to_value(r).unwrap_or(json!({}));
+                    v["ok"] = json!(true);
+                    (200, v)
+                }
+                Err(m) => err(409, &m),
+            }
+        }
+        ("GET", "/host/pending-rider-approvals") | ("POST", "/host/pending-rider-approvals") => {
+            let pending = app.pending_rider_approvals();
+            (200, json!({ "ok": true, "pending": pending }))
+        }
+        ("POST", "/host/rider-approval-decision") => {
+            let body: crate::app::RiderDecisionRequest = match serde_json::from_slice(&req.body) {
+                Ok(b) => b,
+                Err(_) => return err(400, "The request could not be read"),
+            };
+            if body.node_id.trim().is_empty() {
+                err(400, "Missing nodeId")
+            } else {
+                let found = app.rider_approval_decision(&body.node_id, body.allow);
+                (200, json!({ "ok": true, "found": found, "nodeId": body.node_id.trim(), "allow": body.allow }))
+            }
+        }
         ("POST", "/host/stop") => {
             let stopped = app.host_stop().await;
             (200, json!({ "ok": true, "stopped": stopped }))
@@ -286,7 +338,7 @@ pub async fn route(app: &SharedApp, req: &Request) -> (u16, Value) {
             (200, json!({ "ok": true, "left": left }))
         }
         ("GET", _) | ("POST", _) => {
-            let known = ["/", "/health", "/claim", "/saves", "/lobbies", "/status", "/host/start", "/host", "/host/stop", "/join", "/leave", "/clipboard", "/guest-fleet/save", "/guest-fleet/load", "/save-fleet"];
+            let known = ["/", "/health", "/claim", "/saves", "/lobbies", "/status", "/host/start", "/host", "/host/stop", "/host/publish", "/host/refresh-save", "/host/pending-rider-approvals", "/host/rider-approval-decision", "/join", "/leave", "/clipboard", "/guest-fleet/save", "/guest-fleet/load", "/save-fleet"];
             if known.contains(&path) {
                 err(405, "That action is not available this way")
             } else {

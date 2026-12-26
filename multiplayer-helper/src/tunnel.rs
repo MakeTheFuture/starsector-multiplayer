@@ -26,6 +26,22 @@ pub const STREAM_SAVE_SYNC: u8 = 1;
 pub const STREAM_GAME_TUNNEL: u8 = 2;
 const MAX_HEADER: usize = 64 * 1024;
 
+/// Maximum simultaneous `STREAM_GAME_TUNNEL` streams across all guests.
+pub const MAX_TOTAL_TUNNELS: usize = 32;
+/// Maximum simultaneous `STREAM_GAME_TUNNEL` streams from one remote node.
+pub const MAX_TUNNELS_PER_PEER: usize = 3;
+/// Copy buffer used in each direction of a tunnel (bounds per-tunnel buffer memory).
+pub const TUNNEL_COPY_BUFFER: usize = 16 * 1024;
+/// Maximum simultaneous SAVE_SYNC streams (save handshakes / rider approval waits).
+pub const MAX_SAVE_SYNC_STREAMS: usize = 16;
+/// How long the host waits for the Host player to allow or deny a rider before declining.
+pub const RIDER_APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// 1.1.0: the host declined (or did not answer) a rider's pre-download approval request.
+pub const REFUSE_RIDER_DENIED: &str = "rider_denied";
+/// 1.1.0: the host is preparing a room (New Game) that is not published yet.
+pub const REFUSE_NOT_PUBLISHED: &str = "notpublished";
+
 // Player-facing reasons a host can refuse a guest (sent as codes, worded by the guest).
 pub const REFUSE_PASSWORD: &str = "password";
 pub const REFUSE_MODS: &str = "mods";
@@ -45,6 +61,13 @@ struct GuestHello {
     /// 0.9.0: the guest's mods and versions (absent for older helpers).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<crate::parity::ModProfile>,
+    /// 1.1.0: the guest asks to ride in the host's fleet and wants host approval
+    /// before the save is streamed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    rider_requested: bool,
+    /// 1.1.0: the guest's display name, shown in the host's approval dialog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    player_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,7 +98,7 @@ pub struct HostOffer {
     pub profile: crate::parity::ModProfile,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct HostStats {
     pub guests_served: AtomicU64,
     pub active_tunnels: AtomicU64,
@@ -83,6 +106,248 @@ pub struct HostStats {
     pub active_conns: std::sync::Mutex<Vec<Connection>>,
     /// 0.9.0: iroh node IDs blocked from rejoining the current hosted session.
     pub blocked_nodes: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// 1.1.0: active game tunnels per remote node and in total.
+    pub tunnel_counts: std::sync::Mutex<TunnelCounts>,
+    /// 1.1.0: active SAVE_SYNC streams.
+    pub active_save_syncs: std::sync::atomic::AtomicUsize,
+    /// 1.1.0: false while a held (New Game) room is not published yet.
+    pub published: std::sync::atomic::AtomicBool,
+    /// 1.1.0: pre-download rider approval state.
+    pub rider_approvals: RiderApprovals,
+}
+
+/// Active tunnel counters.
+#[derive(Debug, Default)]
+pub struct TunnelCounts {
+    pub total: usize,
+    pub per_peer: std::collections::HashMap<String, usize>,
+    total_warned: bool,
+}
+
+/// Why a tunnel was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TunnelRefusal {
+    TotalCap,
+    PerPeerCap,
+}
+
+impl TunnelCounts {
+    /// Reserves one tunnel slot for `peer` if both caps allow it.
+    pub fn try_acquire(
+        &mut self,
+        peer: &str,
+        max_total: usize,
+        max_per_peer: usize,
+    ) -> std::result::Result<(), TunnelRefusal> {
+        let mine = *self.per_peer.get(peer).unwrap_or(&0);
+        if mine >= max_per_peer {
+            return Err(TunnelRefusal::PerPeerCap);
+        }
+        if self.total >= max_total {
+            return Err(TunnelRefusal::TotalCap);
+        }
+        self.total += 1;
+        self.per_peer.insert(peer.to_string(), mine + 1);
+        Ok(())
+    }
+
+    pub fn release(&mut self, peer: &str) {
+        self.total = self.total.saturating_sub(1);
+        if let Some(c) = self.per_peer.get_mut(peer) {
+            *c = c.saturating_sub(1);
+            if *c == 0 {
+                self.per_peer.remove(peer);
+            }
+        }
+        if !crate::diag::above_high_watermark(self.total as u64, MAX_TOTAL_TUNNELS as u64) {
+            self.total_warned = false;
+        }
+    }
+
+    /// True once when total tunnels first reach 75% of the cap (until they drop below it).
+    pub fn take_total_high_watermark(&mut self, max_total: usize) -> bool {
+        if crate::diag::above_high_watermark(self.total as u64, max_total as u64) {
+            if self.total_warned {
+                false
+            } else {
+                self.total_warned = true;
+                true
+            }
+        } else {
+            false
+        }
+    }
+}
+
+/// RAII guard that releases a tunnel slot when the stream ends.
+struct TunnelSlot {
+    stats: Arc<HostStats>,
+    peer: String,
+}
+
+impl Drop for TunnelSlot {
+    fn drop(&mut self) {
+        if let Ok(mut c) = self.stats.tunnel_counts.lock() {
+            c.release(&self.peer);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pre-download rider approval (1.1.0)
+// ---------------------------------------------------------------------------
+
+/// One rider waiting for the Host player to allow or deny joining.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingRiderApproval {
+    pub request_id: u64,
+    pub node_id: String,
+    pub player_name: String,
+    pub requested_at_ms: u64,
+}
+
+#[derive(Debug, Default)]
+struct RiderApprovalState {
+    pending: Vec<PendingRiderApproval>,
+    approved: std::collections::HashSet<String>,
+    denied: std::collections::HashSet<String>,
+    next_id: u64,
+}
+
+/// Host-side rider approval bookkeeping. Approved node IDs are remembered for the
+/// hosted session so the in-game approval is not asked twice.
+#[derive(Debug, Default)]
+pub struct RiderApprovals {
+    state: std::sync::Mutex<RiderApprovalState>,
+    changed: tokio::sync::Notify,
+}
+
+/// Outcome of a rider's pre-download approval check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RiderDecision {
+    Allowed,
+    Denied,
+    TimedOut,
+}
+
+fn clean_player_name(name: &str) -> String {
+    let s: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
+    let s = s.trim().to_string();
+    if s.is_empty() { "Player".into() } else { s }
+}
+
+impl RiderApprovals {
+    pub fn is_approved(&self, node_id: &str) -> bool {
+        self.state.lock().map(|s| s.approved.contains(node_id)).unwrap_or(false)
+    }
+
+    /// Registers a pending request unless the node is already approved.
+    /// Returns None when already approved, otherwise the request id.
+    pub fn begin(&self, node_id: &str, player_name: &str) -> Option<u64> {
+        let mut s = self.state.lock().ok()?;
+        if s.approved.contains(node_id) {
+            return None;
+        }
+        s.next_id += 1;
+        let id = s.next_id;
+        s.denied.remove(node_id);
+        s.pending.retain(|p| p.node_id != node_id);
+        s.pending.push(PendingRiderApproval {
+            request_id: id,
+            node_id: node_id.to_string(),
+            player_name: clean_player_name(player_name),
+            requested_at_ms: crate::lobby::now_ms(),
+        });
+        Some(id)
+    }
+
+    pub fn pending(&self) -> Vec<PendingRiderApproval> {
+        self.state.lock().map(|s| s.pending.clone()).unwrap_or_default()
+    }
+
+    /// Records the Host player's decision. Returns true when a pending request existed.
+    pub fn decide(&self, node_id: &str, allow: bool) -> bool {
+        let node_id = node_id.trim();
+        let found = {
+            let Ok(mut s) = self.state.lock() else { return false };
+            let before = s.pending.len();
+            s.pending.retain(|p| p.node_id != node_id);
+            let found = s.pending.len() != before;
+            if allow {
+                s.approved.insert(node_id.to_string());
+                s.denied.remove(node_id);
+            } else if found {
+                s.denied.insert(node_id.to_string());
+            }
+            found
+        };
+        self.changed.notify_waiters();
+        found
+    }
+
+    fn current(&self, node_id: &str, request_id: u64) -> Option<RiderDecision> {
+        let s = self.state.lock().ok()?;
+        if s.approved.contains(node_id) {
+            return Some(RiderDecision::Allowed);
+        }
+        if s.denied.contains(node_id) {
+            return Some(RiderDecision::Denied);
+        }
+        if !s.pending.iter().any(|p| p.request_id == request_id) {
+            // Withdrawn (for example hosting stopped).
+            return Some(RiderDecision::Denied);
+        }
+        None
+    }
+
+    fn withdraw(&self, request_id: u64) {
+        if let Ok(mut s) = self.state.lock() {
+            s.pending.retain(|p| p.request_id != request_id);
+        }
+    }
+
+    /// Waits for the Host player's decision on a pending request.
+    pub async fn wait(&self, node_id: &str, request_id: u64, timeout: std::time::Duration) -> RiderDecision {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notified = self.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(d) = self.current(node_id, request_id) {
+                return d;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                self.withdraw(request_id);
+                return RiderDecision::TimedOut;
+            }
+        }
+    }
+
+    /// Clears everything (hosting stopped).
+    pub fn clear(&self) {
+        if let Ok(mut s) = self.state.lock() {
+            s.pending.clear();
+            s.approved.clear();
+            s.denied.clear();
+        }
+        self.changed.notify_waiters();
+    }
+}
+
+impl Default for HostStats {
+    fn default() -> Self {
+        Self {
+            guests_served: AtomicU64::new(0),
+            active_tunnels: AtomicU64::new(0),
+            active_conns: Default::default(),
+            blocked_nodes: Default::default(),
+            tunnel_counts: Default::default(),
+            active_save_syncs: Default::default(),
+            published: std::sync::atomic::AtomicBool::new(true),
+            rider_approvals: Default::default(),
+        }
+    }
 }
 
 impl HostStats {
@@ -215,19 +480,89 @@ impl HostProtocol {
     async fn handle_stream(&self, mut send: SendStream, mut recv: RecvStream, remote_id: &str) -> Result<()> {
         let kind = recv.read_u8().await?;
         match kind {
-            STREAM_SAVE_SYNC => self.serve_save(send, recv, remote_id).await,
+            STREAM_SAVE_SYNC => {
+                use std::sync::atomic::AtomicUsize;
+                let n = self.stats.active_save_syncs.fetch_add(1, Ordering::SeqCst) + 1;
+                struct SyncSlot<'a>(&'a AtomicUsize);
+                impl Drop for SyncSlot<'_> {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                let _slot = SyncSlot(&self.stats.active_save_syncs);
+                if n > MAX_SAVE_SYNC_STREAMS {
+                    crate::diag::rejection(
+                        "save-sync-cap",
+                        &format!("active save sync streams {n}, cap {MAX_SAVE_SYNC_STREAMS}"),
+                    );
+                    let _ = send.finish();
+                    return Ok(());
+                }
+                crate::diag::high_watermark("active save sync streams", n as u64, MAX_SAVE_SYNC_STREAMS as u64);
+                self.serve_save(send, recv, remote_id).await
+            }
             STREAM_GAME_TUNNEL => {
+                if !self.stats.published.load(Ordering::SeqCst) {
+                    tracing::info!("rejected game tunnel: the host's room is not published yet");
+                    let _ = send.finish();
+                    return Ok(());
+                }
                 if self.stats.is_blocked(remote_id) {
                     tracing::info!("rejected game tunnel from session-blocked node");
                     let _ = send.finish();
                     return Ok(());
                 }
+                let acquired = {
+                    let mut c = self.stats.tunnel_counts.lock().map_err(|_| anyhow!("tunnel counter unavailable"))?;
+                    let r = c.try_acquire(remote_id, MAX_TOTAL_TUNNELS, MAX_TUNNELS_PER_PEER);
+                    if r.is_ok() {
+                        let total = c.total;
+                        let mine = *c.per_peer.get(remote_id).unwrap_or(&0);
+                        if c.take_total_high_watermark(MAX_TOTAL_TUNNELS) {
+                            tracing::warn!(
+                                "security high-water mark: active game tunnels at {total} of cap {MAX_TOTAL_TUNNELS} (>= 75%)"
+                            );
+                        }
+                        if mine < MAX_TUNNELS_PER_PEER {
+                            crate::diag::high_watermark("game tunnels from one guest", mine as u64, MAX_TUNNELS_PER_PEER as u64);
+                        }
+                    }
+                    r
+                };
+                if let Err(why) = acquired {
+                    let (key, detail) = match why {
+                        TunnelRefusal::TotalCap => (
+                            "tunnel-total-cap",
+                            format!("game tunnel refused: {MAX_TOTAL_TUNNELS} tunnels already active (cap {MAX_TOTAL_TUNNELS})"),
+                        ),
+                        TunnelRefusal::PerPeerCap => (
+                            "tunnel-peer-cap",
+                            format!("game tunnel refused: this guest already has {MAX_TUNNELS_PER_PEER} tunnels (cap {MAX_TUNNELS_PER_PEER})"),
+                        ),
+                    };
+                    crate::diag::rejection(key, &detail);
+                    let _ = send.reset(1u32.into());
+                    return Ok(());
+                }
+                let _slot = TunnelSlot { stats: self.stats.clone(), peer: remote_id.to_string() };
                 let target = format!("127.0.0.1:{}", self.game_port);
-                let tcp = TcpStream::connect(&target).await?;
+                let tcp = match TcpStream::connect(&target).await {
+                    Ok(t) => t,
+                    Err(e) => {
+                        tracing::warn!("game tunnel: could not connect to the local game port {target}: {e}");
+                        return Err(e.into());
+                    }
+                };
                 self.stats.active_tunnels.fetch_add(1, Ordering::SeqCst);
                 let res = bridge_tcp_quic(tcp, send, recv).await;
                 self.stats.active_tunnels.fetch_sub(1, Ordering::SeqCst);
-                res
+                match &res {
+                    Ok((up, down)) => tracing::info!(
+                        "game tunnel closed: guest-to-game ended: {up}; game-to-guest ended: {down}"
+                    ),
+                    Err(e) => tracing::info!("game tunnel closed with error: {e:#}"),
+                }
+                res.map(|_| ())
             }
             _ => {
                 let _ = send.finish();
@@ -274,6 +609,12 @@ impl HostProtocol {
             return Ok(());
         }
         if !offer.mod_list_hash.is_empty() && offer.mod_list_hash != hello.mod_list_hash {
+            let detail = hello
+                .profile
+                .as_ref()
+                .map(|g| crate::parity::describe_mismatch(&offer.profile, g))
+                .unwrap_or_else(|| "guest did not send its mod list".into());
+            tracing::info!("join refused: mod list mismatch: {detail}");
             write_frame(&mut send, &serde_json::to_vec(&refuse(REFUSE_MODS))?).await?;
             let _ = send.finish();
             return Ok(());
@@ -282,11 +623,54 @@ impl HostProtocol {
         if let Some(guest) = &hello.profile
             && crate::parity::profiles_differ(&offer.profile, guest)
         {
-            tracing::info!("a guest's mods or versions do not match the host's; the save was not sent");
+            tracing::info!(
+                "join refused: mod/version mismatch: {}; the save was not sent",
+                crate::parity::describe_mismatch(&offer.profile, guest)
+            );
             write_frame(&mut send, &serde_json::to_vec(&refuse(REFUSE_MOD_MISMATCH))?).await?;
             let _ = send.finish();
             return Ok(());
         }
+        if !self.stats.published.load(Ordering::SeqCst) {
+            tracing::info!("join refused: the host's room is not published yet");
+            write_frame(&mut send, &serde_json::to_vec(&refuse(REFUSE_NOT_PUBLISHED))?).await?;
+            let _ = send.finish();
+            return Ok(());
+        }
+        // 1.1.0: riders asking for pre-download approval wait for the Host player.
+        if hello.rider_requested {
+            let name = hello.player_name.clone().unwrap_or_default();
+            if let Some(request_id) = self.stats.rider_approvals.begin(remote_id, &name) {
+                tracing::info!("rider approval requested before save download (request {request_id}); waiting for the host");
+                let decision = self
+                    .stats
+                    .rider_approvals
+                    .wait(remote_id, request_id, RIDER_APPROVAL_TIMEOUT)
+                    .await;
+                if decision != RiderDecision::Allowed {
+                    tracing::info!("rider approval {decision:?} before save download; the save was not sent");
+                    write_frame(&mut send, &serde_json::to_vec(&refuse(REFUSE_RIDER_DENIED))?).await?;
+                    let _ = send.finish();
+                    return Ok(());
+                }
+                tracing::info!("rider approved before save download (request {request_id})");
+            } else {
+                tracing::info!("rider already approved earlier in this session; approval not asked again");
+            }
+            // The offer may have been refreshed while waiting.
+        }
+        let offer = if hello.rider_requested {
+            match self.offer.lock().await.clone() {
+                Some(o) => o,
+                None => {
+                    write_frame(&mut send, &serde_json::to_vec(&refuse(REFUSE_NOT_HOSTING))?).await?;
+                    let _ = send.finish();
+                    return Ok(());
+                }
+            }
+        } else {
+            offer
+        };
         if offer.save_zip.is_empty() {
             write_frame(&mut send, &serde_json::to_vec(&refuse(REFUSE_NO_SAVE))?).await?;
             let _ = send.finish();
@@ -301,8 +685,16 @@ impl HostProtocol {
             profile: Some(offer.profile.clone()),
         };
         write_frame(&mut send, &serde_json::to_vec(&reply)?).await?;
+        let started = std::time::Instant::now();
         send.write_all(&offer.save_zip).await?;
         send.finish()?;
+        crate::diag::save_sync_summary(
+            "sent",
+            &offer.save_name,
+            offer.save_zip.len() as u64,
+            None,
+            started.elapsed(),
+        );
         // Wait for the guest's acknowledgement (best effort).
         let _ = tokio::time::timeout(std::time::Duration::from_secs(60), recv.read_u8()).await;
         self.stats.guests_served.fetch_add(1, Ordering::SeqCst);
@@ -311,21 +703,31 @@ impl HostProtocol {
 }
 
 /// Copies bytes both ways between a TCP socket and a QUIC bidirectional stream.
-pub async fn bridge_tcp_quic(tcp: TcpStream, mut send: SendStream, mut recv: RecvStream) -> Result<()> {
+/// Returns a short reason for how each direction ended.
+pub async fn bridge_tcp_quic(
+    tcp: TcpStream,
+    mut send: SendStream,
+    mut recv: RecvStream,
+) -> Result<(String, String)> {
     let _ = tcp.set_nodelay(true);
     let (mut tr, mut tw) = tcp.into_split();
     let up = async {
-        let r = tokio::io::copy(&mut tr, &mut send).await;
+        let r = tokio::io::copy_buf(&mut tokio::io::BufReader::with_capacity(TUNNEL_COPY_BUFFER, &mut tr), &mut send).await;
         let _ = send.finish();
-        r
+        match r {
+            Ok(n) => format!("local game socket closed after {n} bytes"),
+            Err(e) => format!("local game socket error: {e}"),
+        }
     };
     let down = async {
-        let r = tokio::io::copy(&mut recv, &mut tw).await;
+        let r = tokio::io::copy_buf(&mut tokio::io::BufReader::with_capacity(TUNNEL_COPY_BUFFER, &mut recv), &mut tw).await;
         let _ = tw.shutdown().await;
-        r
+        match r {
+            Ok(n) => format!("guest stream closed after {n} bytes"),
+            Err(e) => format!("guest stream error: {e}"),
+        }
     };
-    let _ = tokio::join!(up, down);
-    Ok(())
+    Ok(tokio::join!(up, down))
 }
 
 /// Why a join was refused, worded for players.
@@ -339,6 +741,10 @@ pub enum JoinRefusal {
     ModMismatch(Option<crate::parity::ModProfile>),
     /// 0.9.0: host removed this player and blocked them from rejoining this session.
     Blocked,
+    /// 1.1.0: the host declined the rider's request to join (before any save download).
+    RiderDenied,
+    /// 1.1.0: the host's room is not published yet.
+    NotPublished,
     Other(String),
 }
 
@@ -351,6 +757,8 @@ impl JoinRefusal {
             JoinRefusal::NotHosting => "The host is not hosting right now".into(),
             JoinRefusal::ModMismatch(_) => "Your mods do not match the host's mods".into(),
             JoinRefusal::Blocked => "You were removed from this session by the host".into(),
+            JoinRefusal::RiderDenied => "The host declined your request to join".into(),
+            JoinRefusal::NotPublished => "The host is not hosting right now".into(),
             JoinRefusal::Other(_) => "Could not copy the host's save".into(),
         }
     }
@@ -381,12 +789,27 @@ pub async fn request_save_with_profile(
     profile: Option<crate::parity::ModProfile>,
     progress: watch::Sender<(u64, u64)>,
 ) -> Result<std::result::Result<ReceivedSave, JoinRefusal>> {
+    request_save_full(conn, password, mod_list_hash, profile, false, None, progress).await
+}
+
+/// Guest side: SAVE_SYNC with the 1.1.0 rider pre-download approval request.
+pub async fn request_save_full(
+    conn: &Connection,
+    password: &str,
+    mod_list_hash: &str,
+    profile: Option<crate::parity::ModProfile>,
+    rider_requested: bool,
+    player_name: Option<String>,
+    progress: watch::Sender<(u64, u64)>,
+) -> Result<std::result::Result<ReceivedSave, JoinRefusal>> {
     let (mut send, mut recv) = conn.open_bi().await?;
     send.write_u8(STREAM_SAVE_SYNC).await?;
     let hello = GuestHello {
         password_hash: hash_password(password),
         mod_list_hash: mod_list_hash.to_string(),
         profile: profile.clone(),
+        rider_requested,
+        player_name,
     };
     write_frame(&mut send, &serde_json::to_vec(&hello)?).await?;
     let reply: HostReply = serde_json::from_slice(&read_frame(&mut recv).await?)?;
@@ -398,6 +821,8 @@ pub async fn request_save_with_profile(
             Some(REFUSE_NO_SAVE) => JoinRefusal::NoSave,
             Some(REFUSE_NOT_HOSTING) => JoinRefusal::NotHosting,
             Some(REFUSE_BLOCKED) => JoinRefusal::Blocked,
+            Some(REFUSE_RIDER_DENIED) => JoinRefusal::RiderDenied,
+            Some(REFUSE_NOT_PUBLISHED) => JoinRefusal::NotPublished,
             other => JoinRefusal::Other(other.unwrap_or("").to_string()),
         };
         return Ok(Err(refusal));
@@ -441,7 +866,16 @@ pub async fn request_save_with_profile(
 pub async fn open_game_tunnel(conn: &Connection, tcp: TcpStream) -> Result<()> {
     let (mut send, recv) = conn.open_bi().await?;
     send.write_u8(STREAM_GAME_TUNNEL).await?;
-    bridge_tcp_quic(tcp, send, recv).await
+    match bridge_tcp_quic(tcp, send, recv).await {
+        Ok((up, down)) => {
+            tracing::info!("game tunnel to host closed: local game ended: {up}; host stream ended: {down}");
+            Ok(())
+        }
+        Err(e) => {
+            tracing::info!("game tunnel to host closed with error: {e:#}");
+            Err(e)
+        }
+    }
 }
 
 /// Shared view of the active peer connection path.
@@ -478,6 +912,14 @@ fn kind_words(kind: &str) -> &'static str {
     }
 }
 
+/// Exact reason a peer connection ended.
+fn describe_close_reason(conn: &Connection) -> String {
+    match conn.close_reason() {
+        Some(reason) => format!("{reason:?}").replace('\n', " "),
+        None => "connection ended without a close reason".to_string(),
+    }
+}
+
 /// Logs whenever a peer connects or the path changes between Direct and Relayed.
 pub fn monitor_connection(conn: Connection, who: &'static str) {
     tokio::spawn(async move {
@@ -496,6 +938,13 @@ pub fn monitor_connection(conn: Connection, who: &'static str) {
                         kind_words(&last),
                         kind_words(&q.kind)
                     );
+                    if last == "direct" && q.kind == "relayed" {
+                        tracing::warn!(
+                            "Multiplayer Helper: direct connection to {who} lost; fell back to relay ({ms} ms)"
+                        );
+                    } else if last == "relayed" && q.kind == "direct" {
+                        tracing::info!("Multiplayer Helper: connection to {who} upgraded from relay to direct ({ms} ms)");
+                    }
                 }
                 last = q.kind.clone();
             }
@@ -504,9 +953,10 @@ pub fn monitor_connection(conn: Connection, who: &'static str) {
                 _ = conn.closed() => false,
             };
             if !next {
-                if !last.is_empty() {
-                    tracing::info!("Multiplayer Helper: {who} disconnected");
-                }
+                tracing::info!(
+                    "Multiplayer Helper: {who} disconnected: {}",
+                    describe_close_reason(&conn)
+                );
                 break;
             }
         }

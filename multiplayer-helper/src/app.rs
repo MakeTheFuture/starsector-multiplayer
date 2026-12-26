@@ -125,6 +125,11 @@ struct Hosting {
     is_public: bool,
     stop: watch::Sender<bool>,
     tasks: Vec<JoinHandle<()>>,
+    /// 1.1.0: the request that started this room (used to publish a held room later).
+    request: HostStartRequest,
+    has_password: bool,
+    /// 1.1.0: true while the room is held unpublished.
+    held: bool,
 }
 
 struct Joined {
@@ -604,101 +609,21 @@ impl App {
         let room_code = lobby::new_short_code();
         let room_id = room_code.clone();
         let is_public = req.is_public.unwrap_or(false);
-        let (stop_tx, mut stop_rx) = watch::channel(false);
+        let (stop_tx, _stop_rx) = watch::channel(false);
         let mut tasks = Vec::new();
 
-        if is_public {
-            let app = self.clone();
-            let ad_base = LobbyAd {
-                campaign_id: String::new(),
-                room_id: room_id.clone(),
-                room_name: req
-                    .room_name
-                    .clone()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "Multiplayer game".into()),
-                host_name: req
-                    .host_name
-                    .clone()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| self.config.display_name.clone()),
-                starsector_version: req.starsector_version.clone().unwrap_or_default(),
-                mod_list_hash: req.mod_list_hash.clone().unwrap_or_default(),
-                has_password: password_hash.is_some(),
-                player_count: 1,
-                max_players: req.max_players.unwrap_or(4).clamp(2, 8),
-                node_addr: addr.clone(),
-                timestamp: now_ms(),
-                closed: false,
-                short_code: room_code.clone(),
-                pvp_enabled: req.pvp_enabled.unwrap_or(true),
-                shared_radar: req.shared_radar.unwrap_or(true),
-                shared_surveys: req.shared_surveys.unwrap_or(true),
-                loot_split: req.loot_split.unwrap_or(true),
-            };
-            tasks.push(tokio::spawn(async move {
-                loop {
-                    let mut ad = ad_base.clone();
-                    ad.node_addr = app.endpoint.addr();
-                    ad.timestamp = now_ms();
-                    ad.player_count =
-                        1 + app.host_stats.active_tunnels.load(Ordering::SeqCst) as u32;
-                    app.broadcast_ad(ad).await;
-                    tokio::select! {
-                        _ = tokio::time::sleep(lobby::HEARTBEAT) => {}
-                        _ = stop_rx.changed() => break,
-                    }
-                    if *stop_rx.borrow() {
-                        break;
-                    }
-                }
-                let mut bye = ad_base.clone();
-                bye.timestamp = now_ms();
-                bye.closed = true;
-                app.broadcast_ad(bye).await;
-            }));
-        }
-
-        // Publish the host address under the short code so guests can find it,
-        // and keep refreshing it (and follow address changes) while hosting.
-        // The first publish happens right away in the background, so starting a
-        // host session never waits on the DHT.
-        if let Some(dht) = self.dht.clone() {
-            let code = room_code.clone();
-            let app = self.clone();
-            let mut stop_rx = stop_tx.subscribe();
-            tasks.push(tokio::spawn(async move {
-                let mut warned = false;
-                loop {
-                    if *stop_rx.borrow() {
-                        break;
-                    }
-                    let current = app.endpoint.addr();
-                    let published = tokio::select! {
-                        r = tokio::time::timeout(
-                            Duration::from_secs(20),
-                            dht.publish_room(&code, &current, false),
-                        ) => r.unwrap_or(false),
-                        _ = stop_rx.changed() => break,
-                    };
-                    if !published && !warned {
-                        warned = true;
-                        tracing::warn!("could not share the room code online yet; retrying");
-                    }
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_secs(120)) => {}
-                        _ = stop_rx.changed() => break,
-                    }
-                }
-                // Mark the room closed so the code stops resolving.
-                let current = app.endpoint.addr();
-                let _ = tokio::time::timeout(
-                    Duration::from_secs(5),
-                    dht.publish_room(&code, &current, true),
-                )
-                .await;
-            }));
-        }
+        let hold = req.hold_publish;
+        self.host_stats
+            .published
+            .store(!hold, std::sync::atomic::Ordering::SeqCst);
+        let publish_tasks = if hold {
+            tracing::info!("host room {room_code} prepared but held unpublished (New Game flow)");
+            Vec::new()
+        } else {
+            self.spawn_publish_tasks(&req, &room_code, &room_id, is_public, password_hash.is_some(), &stop_tx)
+                .await
+        };
+        tasks.extend(publish_tasks);
 
         let mut session = self.session.lock().await;
         if session.joined.is_some() {
@@ -717,11 +642,18 @@ impl App {
             is_public,
             stop: stop_tx,
             tasks,
+            request: req.clone(),
+            has_password: password_hash.is_some(),
+            held: hold,
         });
         {
             let mut s = self.status.lock().await;
             s.state = State::Hosting;
-            s.message = "Waiting for a guest to join".into();
+            s.message = if hold {
+                "Room prepared, not published yet".into()
+            } else {
+                "Waiting for a guest to join".into()
+            };
             s.save_name = if save_name.is_empty() {
                 None
             } else {
@@ -738,7 +670,289 @@ impl App {
             is_public,
             save_name: req.save_name.unwrap_or_default(),
             local_game_port: self.config.game_port,
+            published: !hold,
         })
+    }
+
+    /// Starts lobby advertisement (public rooms) and online room-code publishing.
+    async fn spawn_publish_tasks(
+        self: &SharedApp,
+        req: &HostStartRequest,
+        room_code: &str,
+        room_id: &str,
+        is_public: bool,
+        has_password: bool,
+        stop_tx: &watch::Sender<bool>,
+    ) -> Vec<JoinHandle<()>> {
+        let room_code = room_code.to_string();
+        let room_id = room_id.to_string();
+        let mut stop_rx = stop_tx.subscribe();
+        let _ = &mut stop_rx;
+        let mut tasks: Vec<JoinHandle<()>> = Vec::new();
+        let addr = self.my_addr().await;
+    if is_public {
+        let app = self.clone();
+        let ad_base = LobbyAd {
+            campaign_id: String::new(),
+            room_id: room_id.clone(),
+            room_name: req
+                .room_name
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Multiplayer game".into()),
+            host_name: req
+                .host_name
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| self.config.display_name.clone()),
+            starsector_version: req.starsector_version.clone().unwrap_or_default(),
+            mod_list_hash: req.mod_list_hash.clone().unwrap_or_default(),
+            has_password,
+            player_count: 1,
+            max_players: req.max_players.unwrap_or(4).clamp(2, 8),
+            node_addr: addr.clone(),
+            timestamp: now_ms(),
+            closed: false,
+            short_code: room_code.clone(),
+            pvp_enabled: req.pvp_enabled.unwrap_or(true),
+            shared_radar: req.shared_radar.unwrap_or(true),
+            shared_surveys: req.shared_surveys.unwrap_or(true),
+            loot_split: req.loot_split.unwrap_or(true),
+        };
+        tasks.push(tokio::spawn(async move {
+            loop {
+                let mut ad = ad_base.clone();
+                ad.node_addr = app.endpoint.addr();
+                ad.timestamp = now_ms();
+                ad.player_count =
+                    1 + app.host_stats.active_tunnels.load(Ordering::SeqCst) as u32;
+                app.broadcast_ad(ad).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(lobby::HEARTBEAT) => {}
+                    _ = stop_rx.changed() => break,
+                }
+                if *stop_rx.borrow() {
+                    break;
+                }
+            }
+            let mut bye = ad_base.clone();
+            bye.timestamp = now_ms();
+            bye.closed = true;
+            app.broadcast_ad(bye).await;
+        }));
+    }
+
+    // Publish the host address under the short code so guests can find it,
+    // and keep refreshing it (and follow address changes) while hosting.
+    // The first publish happens right away in the background, so starting a
+    // host session never waits on the DHT.
+    if let Some(dht) = self.dht.clone() {
+        let code = room_code.clone();
+        let app = self.clone();
+        let mut stop_rx = stop_tx.subscribe();
+        tasks.push(tokio::spawn(async move {
+            let mut warned = false;
+            loop {
+                if *stop_rx.borrow() {
+                    break;
+                }
+                let current = app.endpoint.addr();
+                let published = tokio::select! {
+                    r = tokio::time::timeout(
+                        Duration::from_secs(20),
+                        dht.publish_room(&code, &current, false),
+                    ) => r.unwrap_or(false),
+                    _ = stop_rx.changed() => break,
+                };
+                if !published && !warned {
+                    warned = true;
+                    tracing::warn!("could not share the room code online yet; retrying");
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(120)) => {}
+                    _ = stop_rx.changed() => break,
+                }
+            }
+            // Mark the room closed so the code stops resolving.
+            let current = app.endpoint.addr();
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                dht.publish_room(&code, &current, true),
+            )
+            .await;
+        }));
+    }
+
+        tasks
+    }
+
+    /// 1.1.0: publishes a held room (Host New Game flow), optionally refreshing the shared save first.
+    pub async fn host_publish(self: &SharedApp, req: HostSaveRequest) -> Result<HostSaveResponse, String> {
+        let _ops = self.host_ops.lock().await;
+        let (room_code, room_id, is_public, held, request, has_password, stop_tx) = {
+            let session = self.session.lock().await;
+            let Some(h) = session.hosting.as_ref() else {
+                return Err("You are not hosting right now".into());
+            };
+            (
+                h.room_code.clone(),
+                h.room_id.clone(),
+                h.is_public,
+                h.held,
+                h.request.clone(),
+                h.has_password,
+                h.stop.clone(),
+            )
+        };
+        let refreshed = self.refresh_offer_save(req.save_name.clone()).await?;
+        if held {
+            let tasks = self
+                .spawn_publish_tasks(&request, &room_code, &room_id, is_public, has_password, &stop_tx)
+                .await;
+            let mut session = self.session.lock().await;
+            if let Some(h) = session.hosting.as_mut()
+                && h.room_code == room_code
+            {
+                h.tasks.extend(tasks);
+                h.held = false;
+            }
+            self.host_stats.published.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.status.lock().await.message = "Waiting for a guest to join".into();
+            tracing::info!("host room {room_code} published");
+        }
+        Ok(HostSaveResponse {
+            room_code: Some(room_code),
+            room_id: Some(room_id),
+            published: true,
+            ..refreshed
+        })
+    }
+
+    /// 1.1.0: refreshes `offer.save_zip` from the latest saved folder.
+    pub async fn host_refresh_save(&self, req: HostSaveRequest) -> Result<HostSaveResponse, String> {
+        let _ops = self.host_ops.lock().await;
+        let (room_code, held) = {
+            let session = self.session.lock().await;
+            let Some(h) = session.hosting.as_ref() else {
+                return Err("You are not hosting right now".into());
+            };
+            (h.room_code.clone(), h.held)
+        };
+        let mut r = self.refresh_offer_save(req.save_name).await?;
+        r.room_code = Some(room_code);
+        r.published = !held;
+        Ok(r)
+    }
+
+    async fn refresh_offer_save(&self, requested: Option<String>) -> Result<HostSaveResponse, String> {
+        let started = std::time::Instant::now();
+        let current = self
+            .host_offer
+            .lock()
+            .await
+            .as_ref()
+            .map(|o| o.save_name.clone())
+            .unwrap_or_default();
+        let mut name = requested.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or(current);
+        if name.is_empty() || !self.config.saves_dir.join(&name).is_dir() {
+            // Newest valid save (list_saves is newest first).
+            let saves_dir = self.config.saves_dir.clone();
+            let newest = tokio::task::spawn_blocking(move || {
+                saves::list_saves(&saves_dir).into_iter().find(|s| s.valid).map(|s| s.name)
+            })
+            .await
+            .ok()
+            .flatten();
+            match newest {
+                Some(n) => name = n,
+                None => {
+                    return Ok(HostSaveResponse {
+                        save_name: String::new(),
+                        has_save: false,
+                        compressed_bytes: 0,
+                        unpacked_bytes: 0,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        room_code: None,
+                        room_id: None,
+                        published: false,
+                    });
+                }
+            }
+        }
+        let saves_dir = self.config.saves_dir.clone();
+        let n = name.clone();
+        let packed = tokio::task::spawn_blocking(move || {
+            let unpacked: u64 = saves::SAVE_FILE_ALLOWLIST
+                .iter()
+                .filter_map(|f| std::fs::metadata(saves_dir.join(&n).join(f)).ok())
+                .map(|m| m.len())
+                .sum();
+            saves::zip_save(&saves_dir, &n).map(|z| (z, unpacked))
+        })
+        .await;
+        let (zip, unpacked) = match packed {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => {
+                tracing::warn!("could not refresh the shared save: {e:#}");
+                return Err("Could not read that save".into());
+            }
+            Err(e) => {
+                tracing::warn!("could not refresh the shared save: {e}");
+                return Err("Could not read that save".into());
+            }
+        };
+        let compressed = zip.len() as u64;
+        {
+            let mut offer = self.host_offer.lock().await;
+            let Some(o) = offer.as_mut() else {
+                return Err("You are not hosting right now".into());
+            };
+            o.save_name = name.clone();
+            o.save_zip = std::sync::Arc::new(zip);
+        }
+        self.status.lock().await.save_name = Some(name.clone());
+        let elapsed = started.elapsed();
+        crate::diag::save_sync_summary("refreshed", &name, compressed, Some(unpacked), elapsed);
+        Ok(HostSaveResponse {
+            save_name: name,
+            has_save: compressed > 0,
+            compressed_bytes: compressed,
+            unpacked_bytes: unpacked,
+            elapsed_ms: elapsed.as_millis() as u64,
+            room_code: None,
+            room_id: None,
+            published: false,
+        })
+    }
+
+    /// 1.1.0: riders waiting for the Host player's approval before downloading the save.
+    pub fn pending_rider_approvals(&self) -> Vec<tunnel::PendingRiderApproval> {
+        self.host_stats.rider_approvals.pending()
+    }
+
+    /// 1.1.0: records the Host player's allow/deny decision for a pending rider.
+    pub fn rider_approval_decision(&self, node_id: &str, allow: bool) -> bool {
+        let found = self.host_stats.rider_approvals.decide(node_id, allow);
+        tracing::info!(
+            "host rider approval decision: {} (pending request found: {found})",
+            if allow { "allow" } else { "deny" }
+        );
+        found
+    }
+
+    #[doc(hidden)]
+    pub fn host_published_for_test(&self) -> bool {
+        self.host_stats.published.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[doc(hidden)]
+    pub fn rider_approved_for_test(&self, node_id: &str) -> bool {
+        self.host_stats.rider_approvals.is_approved(node_id)
+    }
+
+    #[doc(hidden)]
+    pub async fn node_addr_code_for_test(&self) -> String {
+        lobby::encode_room_code(&self.my_addr().await)
     }
 
     pub async fn host_stop(&self) -> bool {
@@ -759,6 +973,8 @@ impl App {
             let _ = tokio::time::timeout(Duration::from_secs(3), t).await;
         }
         *self.host_offer.lock().await = None;
+        self.host_stats.rider_approvals.clear();
+        self.host_stats.published.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut s = self.status.lock().await;
         s.state = State::Idle;
         s.message = "Online".into();
@@ -904,7 +1120,15 @@ impl App {
         .fill_from_install(&self.config.saves_dir);
         let received = tokio::time::timeout(
             Duration::from_secs(600),
-            tunnel::request_save_with_profile(&conn, &password, &mods, Some(my_profile.clone()), ptx),
+            tunnel::request_save_full(
+                &conn,
+                &password,
+                &mods,
+                Some(my_profile.clone()),
+                req.rider_requested,
+                req.player_name.clone(),
+                ptx,
+            ),
         )
         .await;
         progress_task.abort();
@@ -1136,6 +1360,9 @@ pub struct HostStartRequest {
     pub game_version: Option<String>,
     /// 0.9.0: Multiplayer mod version. Read from mod_info.json when omitted.
     pub mod_version: Option<String>,
+    /// 1.1.0: prepare the room locally without publishing it to the lobby or sharing
+    /// the room code online (Host New Game flow). Publish later with /host/publish.
+    pub hold_publish: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1147,6 +1374,8 @@ pub struct HostStartResponse {
     pub is_public: bool,
     pub local_game_port: u16,
     pub save_name: String,
+    /// 1.1.0: false while the room is held unpublished.
+    pub published: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1161,6 +1390,39 @@ pub struct JoinRequest {
     pub game_version: Option<String>,
     /// 0.9.0: Multiplayer mod version. Read from mod_info.json when omitted.
     pub mod_version: Option<String>,
+    /// 1.1.0: ask the host for rider approval before the save is downloaded.
+    pub rider_requested: bool,
+    /// 1.1.0: name shown in the host's approval dialog.
+    pub player_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HostSaveRequest {
+    /// Save folder to share; when omitted the current hosted save (or the newest save) is used.
+    pub save_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RiderDecisionRequest {
+    pub node_id: String,
+    pub allow: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostSaveResponse {
+    pub save_name: String,
+    pub has_save: bool,
+    pub compressed_bytes: u64,
+    pub unpacked_bytes: u64,
+    pub elapsed_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room_id: Option<String>,
+    pub published: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -34,10 +34,15 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 fn make_save(saves: &Path, name: &str, marker: &str) {
     let d = saves.join(name);
-    std::fs::create_dir_all(d.join("sub")).unwrap();
-    std::fs::write(d.join("campaign.xml"), format!("<campaign>{marker}</campaign>")).unwrap();
-    std::fs::write(d.join("descriptor.xml"), "<descriptor/>").unwrap();
-    std::fs::write(d.join("sub").join("data.bin"), vec![marker.as_bytes()[0]; 200_000]).unwrap();
+    std::fs::create_dir_all(&d).unwrap();
+    // Real-style save: only campaign.xml, descriptor.xml and their .bak copies.
+    std::fs::write(
+        d.join("campaign.xml"),
+        format!(r#"<CampaignEngine cl="st" z="1"><seedString>{marker}</seedString><blob>{}</blob></CampaignEngine>"#, marker.repeat(200_000)),
+    )
+    .unwrap();
+    std::fs::write(d.join("descriptor.xml"), format!("<SaveGameData><characterName>{marker}</characterName></SaveGameData>")).unwrap();
+    std::fs::write(d.join("campaign.xml.bak"), format!(r#"<CampaignEngine cl="st"><seedString>{marker}</seedString></CampaignEngine>"#)).unwrap();
 }
 
 fn zip_with(entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -144,8 +149,8 @@ fn zip_and_safe_unzip_round_trip() {
         std::fs::read(src.join("save_Host_42/campaign.xml")).unwrap()
     );
     assert_eq!(
-        std::fs::read(dst.join("save_Host_42/sub/data.bin")).unwrap(),
-        std::fs::read(src.join("save_Host_42/sub/data.bin")).unwrap()
+        std::fs::read(dst.join("save_Host_42/campaign.xml.bak")).unwrap(),
+        std::fs::read(src.join("save_Host_42/campaign.xml.bak")).unwrap()
     );
     // No temporary folders left behind.
     let leftovers: Vec<_> = std::fs::read_dir(&dst)
@@ -603,7 +608,7 @@ async fn two_nodes_transfer_save_and_tunnel_tcp() {
         .unwrap();
     assert_eq!(joined.save_name, "save_Host_e2e");
     assert_eq!(joined.local_game_port, guest_local_port);
-    for f in ["campaign.xml", "descriptor.xml", "sub/data.bin"] {
+    for f in ["campaign.xml", "descriptor.xml", "campaign.xml.bak"] {
         assert_eq!(
             std::fs::read(guest_saves.join("save_Host_e2e").join(f)).unwrap(),
             std::fs::read(host_saves.join("save_Host_e2e").join(f)).unwrap(),

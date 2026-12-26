@@ -9,6 +9,7 @@
 
 pub mod app;
 pub mod bridge;
+pub mod diag;
 pub mod lobby;
 pub mod parity;
 pub mod ping;

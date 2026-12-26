@@ -213,6 +213,56 @@ impl MismatchInfo {
     }
 }
 
+
+/// One-line description of how a guest's mods and versions differ from the host's.
+pub fn describe_mismatch(host: &ModProfile, client: &ModProfile) -> String {
+    fn split(m: &str) -> (String, Option<String>) {
+        match m.split_once('@') {
+            Some((id, v)) => (id.trim().to_ascii_lowercase(), Some(v.trim().to_string())),
+            None => (m.trim().to_ascii_lowercase(), None),
+        }
+    }
+    let mut parts = Vec::new();
+    if let (Some(h), Some(c)) = (&host.enabled_mods, &client.enabled_mods) {
+        let hm: Vec<_> = h.iter().map(|m| split(m)).collect();
+        let cm: Vec<_> = c.iter().map(|m| split(m)).collect();
+        let missing: Vec<String> = hm.iter().filter(|(id, _)| !cm.iter().any(|(c, _)| c == id)).map(|(id, _)| id.clone()).collect();
+        let extra: Vec<String> = cm.iter().filter(|(id, _)| !hm.iter().any(|(h, _)| h == id)).map(|(id, _)| id.clone()).collect();
+        let mut versions = Vec::new();
+        for (id, hv) in &hm {
+            if let Some((_, cv)) = cm.iter().find(|(c, _)| c == id)
+                && let (Some(hv), Some(cv)) = (hv, cv)
+                && hv != cv
+            {
+                versions.push(format!("{id} host={hv} guest={cv}"));
+            }
+        }
+        if !missing.is_empty() {
+            parts.push(format!("guest missing [{}]", missing.join(", ")));
+        }
+        if !extra.is_empty() {
+            parts.push(format!("guest extra [{}]", extra.join(", ")));
+        }
+        if !versions.is_empty() {
+            parts.push(format!("version differs [{}]", versions.join(", ")));
+        }
+    }
+    if let (Some(h), Some(c)) = (&host.game_version, &client.game_version)
+        && h != c
+    {
+        parts.push(format!("Starsector host={h} guest={c}"));
+    }
+    if let (Some(h), Some(c)) = (&host.mod_version, &client.mod_version)
+        && h != c
+    {
+        parts.push(format!("Multiplayer mod host={h} guest={c}"));
+    }
+    if parts.is_empty() {
+        parts.push("mod list hash differs".into());
+    }
+    parts.join("; ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
