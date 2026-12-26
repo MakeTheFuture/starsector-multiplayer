@@ -196,6 +196,13 @@ public final class MultiplayerHotkeyListener implements CampaignInputListener {
         for (InputEventAPI e : events) {
             if (e == null || e.isConsumed()) continue;
             boolean isLeftMouse = (e.isMouseDownEvent() || e.isMouseUpEvent()) && e.getEventValue() == 0;
+            // Rider trade initiation: left-clicking an Own Fleet player's stand-in opens the partner menu
+            // directly, without moving the rider's fleet.
+            if (isLeftMouse && RiderTradeLockController.get().onRiderLeftClick(Global.getSector(), e.getX(), e.getY(),
+                    e.isMouseDownEvent())) {
+                e.consume();
+                continue;
+            }
             boolean isMoveKey = false;
             if (e.isKeyboardEvent()) {
                 int k = e.getEventValue();

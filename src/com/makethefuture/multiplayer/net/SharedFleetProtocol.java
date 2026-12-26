@@ -31,6 +31,8 @@ public final class SharedFleetProtocol {
     public static final String SHARED_FLEET_SYNC = "SHARED_FLEET_SYNC";
     /** Rider editor -> Host: edited shared fleet snapshot pushed back on close. */
     public static final String SHARED_FLEET_EDIT_PUSH = "SHARED_FLEET_EDIT_PUSH";
+    /** Rider -> Host: the rider's trade with an Own Fleet player started ("active"=1) or ended ("active"=0). */
+    public static final String RIDER_TRADE_HOLD = "RIDER_TRADE_HOLD";
 
     public static final String HOST_PEER_ID = "host";
 
@@ -39,7 +41,8 @@ public final class SharedFleetProtocol {
     public static boolean isSharedFleetMessage(String type) {
         return FLEET_EDIT_LOCK_REQ.equals(type) || FLEET_EDIT_LOCK_GRANT.equals(type)
                 || FLEET_EDIT_LOCK_DENY.equals(type) || FLEET_EDIT_LOCK_RELEASE.equals(type)
-                || SHARED_FLEET_SYNC.equals(type) || SHARED_FLEET_EDIT_PUSH.equals(type);
+                || SHARED_FLEET_SYNC.equals(type) || SHARED_FLEET_EDIT_PUSH.equals(type)
+                || RIDER_TRADE_HOLD.equals(type);
     }
 
     /** Player-facing notice shown to the Host while a rider holds the fleet edit lock. */
@@ -68,6 +71,47 @@ public final class SharedFleetProtocol {
     public static String hostSharedRightsNotice(String riderName) {
         String n = riderName == null || riderName.trim().isEmpty() ? "This player" : riderName.trim();
         return n + " now shares your fleet's credits, cargo, and fleet management.";
+    }
+
+    /** On-screen notice on the Host while a rider trades with an Own Fleet player. */
+    public static String riderTradeHoldNotice(String riderName, String partnerName) {
+        String r = riderName == null || riderName.trim().isEmpty() ? "Another player" : riderName.trim();
+        String p = partnerName == null || partnerName.trim().isEmpty() ? "another player" : partnerName.trim();
+        return r + " is trading with " + p + " \u2014 holding fleet position.";
+    }
+
+    /**
+     * Fleet chat summary of a trade a rider completed with an Own Fleet player.
+     * localResult is the rider's own "Trade complete. You gave X and received Y." result.
+     */
+    public static String riderTradeChatSummary(String riderName, String partnerName, String localResult) {
+        String r = riderName == null || riderName.trim().isEmpty() ? "A player riding in the fleet" : riderName.trim();
+        String p = partnerName == null || partnerName.trim().isEmpty() ? "another player" : partnerName.trim();
+        String ex = localResult == null ? "" : localResult.trim();
+        if (ex.startsWith("Trade complete.")) ex = ex.substring("Trade complete.".length()).trim();
+        ex = ex.replace("You gave ", r + " gave ").replace("You received ", r + " received ");
+        if (ex.startsWith("You ")) ex = r + ex.substring("You".length());
+        String out = r + " traded with " + p + " using the shared fleet.";
+        if (!ex.isEmpty()) out += " " + ex;
+        return out;
+    }
+
+    /** Pure: a trade may start only when the single-editor lock is free or held by the local player. */
+    public static boolean tradeAllowedByLock(String holderPeerId, String me) {
+        if (holderPeerId == null || holderPeerId.trim().isEmpty()) return true;
+        return me != null && holderPeerId.trim().equals(me.trim());
+    }
+
+    /**
+     * Pure: may a rider left-click this stand-in fleet to open the partner menu?
+     * Only Own Fleet players' stand-ins qualify: never a rider (riders have no stand-in) and never the
+     * Host the rider rides with (they share one fleet, so there is nothing to trade).
+     */
+    public static boolean riderMayOpenPartnerMenu(String targetPeerId, String targetRiderOf, String hostPeerId) {
+        if (targetPeerId == null || targetPeerId.trim().isEmpty()) return false;
+        if (targetRiderOf != null && !targetRiderOf.trim().isEmpty()) return false;
+        String host = hostPeerId == null || hostPeerId.trim().isEmpty() ? HOST_PEER_ID : hostPeerId.trim();
+        return !targetPeerId.trim().equals(host);
     }
 
     // ------------------------------------------------------------------ lock

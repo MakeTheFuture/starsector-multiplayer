@@ -122,6 +122,13 @@ public final class SharedFleetMirrorController {
 
     private final List<MultiplayerMessage> inbox = new ArrayList<MultiplayerMessage>();
 
+    /** True while the local player has the partner menu open or a trade pending/active: the lock is kept for it. */
+    private boolean tradeLockWanted = false;
+    /** Rider: the Host refused the trade lock request. */
+    private boolean tradeLockDenied = false;
+    /** Rider: a trade lock request is waiting for the Host's answer. */
+    private boolean tradeLockPending = false;
+
     public synchronized boolean localHoldsLock() { return localHoldsLock; }
     public EditLock lock() { return lock; }
 
@@ -134,7 +141,101 @@ public final class SharedFleetMirrorController {
         lockRequested = false;
         deniedWhileOpen = false;
         managedTabWasOpen = false;
+        tradeLockWanted = false;
+        tradeLockDenied = false;
+        tradeLockPending = false;
         inbox.clear();
+    }
+
+    // ------------------------------------------------------------------ trade lock (rider trade initiation)
+
+    public synchronized boolean isTradeLockWanted() { return tradeLockWanted; }
+
+    /** True when the shared fleet exists locally: the Host with at least one rider, or a local rider. */
+    public boolean sharedFleetActive(MultiplayerSession session) {
+        if (session == null) return false;
+        if (session.isHostSide()) return session.isLinked() && hasRiders(session);
+        return session.isLinked() && RiderFleetController.get().isLocalRider();
+    }
+
+    /**
+     * Asks for the single-editor lock on behalf of a trade (partner menu / trade session).
+     * Returns 1 when the local player holds it, 0 while a rider waits for the Host, -1 when refused.
+     */
+    public int requestTradeLock(SectorAPI sector) {
+        MultiplayerSession session = MultiplayerSession.get();
+        if (!sharedFleetActive(session)) return 1;
+        boolean host = session.isHostSide();
+        if (host) {
+            synchronized (this) { tradeLockWanted = true; }
+            if (lock.request(SharedFleetProtocol.HOST_PEER_ID, session.myDisplayName())) {
+                synchronized (this) { localHoldsLock = true; }
+                return 1;
+            }
+            synchronized (this) { tradeLockWanted = false; }
+            return -1;
+        }
+        synchronized (this) {
+            tradeLockWanted = true;
+            if (localHoldsLock) return 1;
+            if (tradeLockDenied) return -1;
+            if (tradeLockPending) return 0;
+            tradeLockPending = true;
+        }
+        String me = session.getMyPeerId();
+        session.send(new MultiplayerMessage(SharedFleetProtocol.FLEET_EDIT_LOCK_REQ)
+                .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me));
+        log.info("Multiplayer: shared fleet lock requested for trade | peer=" + me);
+        return 0;
+    }
+
+    /** Name of the player currently holding the lock, for the refusal notice. */
+    public String tradeLockHolderName(MultiplayerSession session) {
+        if (session != null && session.isHostSide()) return lock.holderName();
+        return tradeLockHolderNameSeen;
+    }
+    private volatile String tradeLockHolderNameSeen = "";
+
+    /**
+     * Trade / partner menu finished: stop keeping the lock for the trade. When no managed screen is open,
+     * a rider pushes the (possibly traded) shared fleet back to the Host and releases the lock; the Host
+     * releases its own lock and rebroadcasts.
+     */
+    public void endTradeLock(SectorAPI sector, boolean pushRiderChanges) {
+        MultiplayerSession session = MultiplayerSession.get();
+        boolean wanted;
+        synchronized (this) {
+            wanted = tradeLockWanted;
+            tradeLockWanted = false;
+            tradeLockDenied = false;
+            tradeLockPending = false;
+        }
+        if (!wanted || sector == null || !sharedFleetActive(session)) return;
+        if (managedTabOpen(sector)) return; // the open Fleet/Cargo screen keeps the lock until it closes
+        boolean host = session.isHostSide();
+        boolean holds;
+        synchronized (this) { holds = localHoldsLock; }
+        if (host) {
+            if (holds && lock.release(SharedFleetProtocol.HOST_PEER_ID)) {
+                log.info("Multiplayer: shared fleet lock released after trade | holder=host");
+                broadcastSnapshot(sector, session, true);
+            }
+            synchronized (this) { localHoldsLock = false; }
+            return;
+        }
+        String me = session.getMyPeerId();
+        if (holds && pushRiderChanges && sector.getPlayerFleet() != null) {
+            Snapshot edited = capture(sector.getPlayerFleet(), 0L);
+            session.send(new MultiplayerMessage(SharedFleetProtocol.SHARED_FLEET_EDIT_PUSH)
+                    .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me)
+                    .put("snap", SharedFleetProtocol.encodeSnapshot(edited)));
+            log.info("Multiplayer: rider trade result pushed to Host | peer=" + me + " ships=" + edited.shipCount()
+                    + " credits=" + edited.credits);
+        }
+        session.send(new MultiplayerMessage(SharedFleetProtocol.FLEET_EDIT_LOCK_RELEASE)
+                .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me));
+        synchronized (this) { localHoldsLock = false; }
+        if (holds) log.info("Multiplayer: shared fleet lock released after trade | peer=" + me);
     }
 
     /** Host side: release the lock if its holder disconnected. */
@@ -143,6 +244,7 @@ public final class SharedFleetMirrorController {
             log.info("Multiplayer: shared fleet lock auto-released | holder=" + peerId + " reason=disconnect");
             synchronized (this) { lastHostEncoded = ""; }
         }
+        RiderTradeLockController.get().onPeerDisconnected(peerId);
     }
 
     // ------------------------------------------------------------------ capture / apply
@@ -677,6 +779,9 @@ public final class SharedFleetMirrorController {
             boolean denied;
             synchronized (this) { holds = localHoldsLock; denied = deniedWhileOpen; deniedWhileOpen = false; lockRequested = false; }
             if (!active) return;
+            boolean tradeWants;
+            synchronized (this) { tradeWants = tradeLockWanted; }
+            if (tradeWants) return; // partner menu / trade still uses the lock; endTradeLock releases it
             if (host) {
                 if (holds && lock.release(me)) {
                     synchronized (this) { localHoldsLock = false; }
@@ -721,6 +826,10 @@ public final class SharedFleetMirrorController {
     private void handle(SectorAPI sector, MultiplayerSession session, MultiplayerMessage m, boolean host, boolean rider) {
         String type = m.type;
         String from = m.get("peer", "").trim();
+        if (host && SharedFleetProtocol.RIDER_TRADE_HOLD.equals(type)) {
+            RiderTradeLockController.get().onRiderTradeHold(session, m);
+            return;
+        }
         if (host) {
             if (SharedFleetProtocol.FLEET_EDIT_LOCK_REQ.equals(type)) {
                 if (from.isEmpty()) return;
@@ -762,16 +871,23 @@ public final class SharedFleetMirrorController {
                 log.info("Multiplayer: rider mirror applied | seq=" + s.seq + " ships=" + s.shipCount()
                         + " officers=" + s.officers.size() + " credits=" + s.credits);
             } else if (SharedFleetProtocol.FLEET_EDIT_LOCK_GRANT.equals(type)) {
-                synchronized (this) { localHoldsLock = true; lockRequested = false; deniedWhileOpen = false; }
+                synchronized (this) { localHoldsLock = true; lockRequested = false; deniedWhileOpen = false; tradeLockPending = false; }
                 log.info("Multiplayer: shared fleet lock granted to local rider");
-                if (!managedTabOpen(sector)) {
+                boolean tradeWants;
+                synchronized (this) { tradeWants = tradeLockWanted; }
+                if (!managedTabOpen(sector) && !tradeWants) {
                     // Screen already closed: push nothing, release.
                     session.send(new MultiplayerMessage(SharedFleetProtocol.FLEET_EDIT_LOCK_RELEASE)
                             .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", session.getMyPeerId()));
                     synchronized (this) { localHoldsLock = false; }
                 }
             } else if (SharedFleetProtocol.FLEET_EDIT_LOCK_DENY.equals(type)) {
-                synchronized (this) { localHoldsLock = false; lockRequested = false; deniedWhileOpen = managedTabOpen(sector); }
+                synchronized (this) {
+                    localHoldsLock = false; lockRequested = false; deniedWhileOpen = managedTabOpen(sector);
+                    if (tradeLockPending || tradeLockWanted) tradeLockDenied = true;
+                    tradeLockPending = false;
+                }
+                tradeLockHolderNameSeen = m.get("holder", "");
                 notice(sector, SharedFleetProtocol.lockedByNotice(m.get("holder", "")));
                 log.info("Multiplayer: shared fleet lock denied to local rider | holder=" + m.get("holder", ""));
             }
