@@ -948,7 +948,8 @@ public final class MultiplayerHudPanel {
                     rp.id, isRider ? rp.riderOf : ""), rp.supplies, rp.supplyDays));
         }
         // Names are already unique: the Host assigns each player a canonical name on join.
-        return nestRidersUnderParents(applySharedPoolToRiderRows(rows, session));
+        rows = applySharedPoolToRiderRows(rows, session);
+        return nestRidersUnderParents(rows);
     }
 
     private static String formatPlayerStatusTag(boolean inBattle, boolean following, boolean speedingUp, boolean active2x, boolean paused) {
