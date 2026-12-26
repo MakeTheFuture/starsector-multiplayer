@@ -37,7 +37,9 @@ import com.fs.starfarer.api.util.Misc;
  *
  * Host side:
  *  - Assigns a real FleetMemberAPI inside the Host's fleet to each joining rider peer and tags it
- *    with "$mp_riderOwner=<peerId>" on both the ship variant and fleet memory (persisted in saves).
+ *    with "$mp_riderOwner=<ownerKey>" on both the ship variant and fleet memory (persisted in saves).
+ *    The ownerKey is the rider's stable nodeId (see RiderProtocol.ownerKeyFor), so it survives a
+ *    disconnect and reconnect that assigns a new sequential peerId.
  *  - Applies validated RIDER_REFIT updates from the owning rider guest onto the real FleetMemberAPI.
  *  - Suppresses duplicate Host deployment of active rider ships during live co-op battles and
  *    writes post-battle hull, CR, destruction/disabled state, and refits back onto the real ship.
@@ -61,6 +63,11 @@ public final class RiderFleetController {
 
     /** Host side: connected rider peerId -> assigned FleetMemberAPI id inside Host's fleet. */
     private final Map<String, String> hostRiderShips = new LinkedHashMap<String, String>();
+    /**
+     * Host side: departed rider peerId -> stable owner key, kept from the disconnect event until the
+     * Host answers the disconnect prompt (the PeerConn and its nodeId are gone by then).
+     */
+    private final Map<String, String> departedRiderOwnerKeys = new LinkedHashMap<String, String>();
     /** Host side: pending disconnect prompts awaiting a free campaign UI moment. */
     private final List<ResourceBreakdown> pendingDisconnectPrompts = new ArrayList<ResourceBreakdown>();
     private RiderDisconnectDialogPlugin activeDisconnectDialog = null;
@@ -169,6 +176,7 @@ public final class RiderFleetController {
         localRiderHullId = "";
         localAssignmentApplied = false;
         hostRiderShips.clear();
+        departedRiderOwnerKeys.clear();
         activeDisconnectDialog = null;
     }
 
@@ -178,17 +186,34 @@ public final class RiderFleetController {
     }
 
     public void beforeSave() {
-        // Host's real FleetMemberAPI keeps its "$mp_riderOwner=<peerId>" tag in the save.
+        // Host's real FleetMemberAPI keeps its "$mp_riderOwner=<ownerKey>" tag in the save.
     }
 
     public void afterSave() {}
 
     // ------------------------------------------------------------------ tagging helpers
 
-    /** Tags a real FleetMemberAPI inside the Host's fleet with "$mp_riderOwner=<peerId>". */
-    public static void tagRiderOwner(CampaignFleetAPI hostFleet, FleetMemberAPI member, String peerId) {
-        if (member == null || peerId == null || peerId.trim().isEmpty()) return;
-        String cleanPeer = peerId.trim();
+    /**
+     * Host side: stable owner key for a connected rider peer (nodeId when known, else the peerId).
+     * Live session routing (hostRiderShips, messages) keeps using the peerId.
+     */
+    private static String ownerKeyForPeer(MultiplayerSession session, String peerId) {
+        String nodeId = session == null ? "" : session.getPeerNodeId(peerId);
+        return RiderProtocol.ownerKeyFor(nodeId, peerId);
+    }
+
+    /** Host side: stable owner key for a connected rider peer snapshot. */
+    private static String ownerKeyForPeer(MultiplayerSession session, MultiplayerSession.RemotePeer rp) {
+        if (rp == null) return "";
+        String nodeId = rp.nodeId == null ? "" : rp.nodeId.trim();
+        if (nodeId.isEmpty()) return ownerKeyForPeer(session, rp.id);
+        return RiderProtocol.ownerKeyFor(nodeId, rp.id);
+    }
+
+    /** Tags a real FleetMemberAPI inside the Host's fleet with "$mp_riderOwner=<ownerKey>". */
+    public static void tagRiderOwner(CampaignFleetAPI hostFleet, FleetMemberAPI member, String ownerKey) {
+        if (member == null || ownerKey == null || ownerKey.trim().isEmpty()) return;
+        String cleanPeer = ownerKey.trim();
         String tag = RiderProtocol.ownerTagFor(cleanPeer);
         try {
             ShipVariantAPI v = member.getVariant();
@@ -235,7 +260,7 @@ public final class RiderFleetController {
         for (String t : toRemove) v.removeTag(t);
     }
 
-    /** Reads the "$mp_riderOwner=<peerId>" tag from a FleetMemberAPI (or fleet memory backup). */
+    /** Reads the "$mp_riderOwner=<ownerKey>" tag from a FleetMemberAPI (or fleet memory backup). */
     public static String getRiderOwner(CampaignFleetAPI hostFleet, FleetMemberAPI member) {
         if (member == null) return "";
         try {
@@ -256,8 +281,11 @@ public final class RiderFleetController {
         return "";
     }
 
-    /** Finds a rider FleetMemberAPI in the Host's fleet by shipId or owner peerId. */
-    public static FleetMemberAPI findRiderMember(CampaignFleetAPI hostFleet, String shipId, String peerId) {
+    /**
+     * Finds a rider FleetMemberAPI in the Host's fleet by shipId or owner key.
+     * ownerKey is the stable owner key written by tagRiderOwner (nodeId when known, else peerId).
+     */
+    public static FleetMemberAPI findRiderMember(CampaignFleetAPI hostFleet, String shipId, String ownerKey) {
         if (hostFleet == null || hostFleet.getFleetData() == null) return null;
         List<FleetMemberAPI> members = hostFleet.getFleetData().getMembersListCopy();
         if (shipId != null && !shipId.isEmpty()) {
@@ -265,9 +293,9 @@ public final class RiderFleetController {
                 if (m != null && shipId.equals(m.getId())) return m;
             }
         }
-        if (peerId != null && !peerId.isEmpty()) {
+        if (ownerKey != null && !ownerKey.isEmpty()) {
             for (FleetMemberAPI m : members) {
-                if (m != null && peerId.equals(getRiderOwner(hostFleet, m))) return m;
+                if (m != null && ownerKey.equals(getRiderOwner(hostFleet, m))) return m;
             }
         }
         return null;
@@ -307,7 +335,8 @@ public final class RiderFleetController {
                 synchronized (this) {
                     existingId = hostRiderShips.get(rp.id);
                 }
-                if (existingId == null || existingId.isEmpty() || findRiderMember(hostFleet, existingId, rp.id) == null) {
+                if (existingId == null || existingId.isEmpty()
+                        || findRiderMember(hostFleet, existingId, ownerKeyForPeer(session, rp)) == null) {
                     assignRiderShipOnHost(sector, session, hostFleet, rp);
                 }
             }
@@ -322,7 +351,15 @@ public final class RiderFleetController {
                 String mapped = hostRiderShips.remove(dr.peerId);
                 if ((shipId == null || shipId.isEmpty()) && mapped != null) shipId = mapped;
             }
-            FleetMemberAPI member = findRiderMember(hostFleet, shipId, dr.peerId);
+            String ownerKey = dr.ownerKey();
+            synchronized (this) {
+                if (dr.peerId != null && !dr.peerId.isEmpty()) departedRiderOwnerKeys.put(dr.peerId, ownerKey);
+            }
+            FleetMemberAPI member = findRiderMember(hostFleet, shipId, ownerKey);
+            if (member == null && !ownerKey.equals(dr.peerId)) {
+                // Saves written before owner keys used nodeId tagged the ship with the session peerId.
+                member = findRiderMember(hostFleet, shipId, dr.peerId);
+            }
             if (member != null) {
                 ResourceBreakdown b = buildResourceBreakdown(hostFleet, member, dr.peerId, dr.name);
                 synchronized (this) {
@@ -347,7 +384,8 @@ public final class RiderFleetController {
                         if (!pendingDisconnectPrompts.isEmpty()) pendingDisconnectPrompts.remove(0);
                     }
                     // Make sure the ship is still in the Host's fleet before showing the dialog.
-                    if (findRiderMember(hostFleet, next.shipId, next.ownerPeerId) != null) {
+                    if (findRiderMember(hostFleet, next.shipId, departedOwnerKey(next.ownerPeerId)) != null
+                            || findRiderMember(hostFleet, next.shipId, next.ownerPeerId) != null) {
                         activeDisconnectDialog = new RiderDisconnectDialogPlugin(next);
                         ui.showInteractionDialog(activeDisconnectDialog, hostFleet);
                     }
@@ -362,8 +400,9 @@ public final class RiderFleetController {
             List<FleetMemberAPI> members = hostFleet.getFleetData().getMembersListCopy();
             if (members == null || members.isEmpty()) return;
 
-            // Check if a ship in the save is already tagged for this peer.
-            FleetMemberAPI chosen = findRiderMember(hostFleet, rp.riderShipId, rp.id);
+            // Check if a ship in the save is already tagged for this rider (stable owner key).
+            String ownerKey = ownerKeyForPeer(session, rp);
+            FleetMemberAPI chosen = findRiderMember(hostFleet, rp.riderShipId, ownerKey);
             if (chosen == null || chosen.isFlagship()) {
                 List<ShipCandidate> candidates = new ArrayList<ShipCandidate>();
                 for (FleetMemberAPI m : members) {
@@ -407,7 +446,7 @@ public final class RiderFleetController {
             }
             if (chosen == null) return;
 
-            tagRiderOwner(hostFleet, chosen, rp.id);
+            tagRiderOwner(hostFleet, chosen, ownerKey);
             synchronized (this) {
                 hostRiderShips.put(rp.id, chosen.getId());
             }
@@ -434,6 +473,13 @@ public final class RiderFleetController {
         } catch (RuntimeException e) {
             log.warn("Multiplayer: failed to assign rider ship for " + rp.id, e);
         }
+    }
+
+    /** Host side: owner key recorded when this rider peer disconnected, or the peerId itself if none. */
+    private synchronized String departedOwnerKey(String peerId) {
+        if (peerId == null) return "";
+        String k = departedRiderOwnerKeys.get(peerId);
+        return k == null || k.isEmpty() ? peerId : k;
     }
 
     /** Computes fuel/supply breakdown for a rider ship inside the Host's fleet. */
@@ -475,9 +521,14 @@ public final class RiderFleetController {
         if (sector == null || choice == null) return false;
         CampaignFleetAPI hostFleet = sector.getPlayerFleet();
         if (hostFleet == null) return false;
-        FleetMemberAPI member = findRiderMember(hostFleet, shipId, ownerPeerId);
+        String ownerKey = departedOwnerKey(ownerPeerId);
+        FleetMemberAPI member = findRiderMember(hostFleet, shipId, ownerKey);
+        if (member == null) member = findRiderMember(hostFleet, shipId, ownerPeerId);
         synchronized (this) {
-            if (ownerPeerId != null) hostRiderShips.remove(ownerPeerId);
+            if (ownerPeerId != null) {
+                hostRiderShips.remove(ownerPeerId);
+                departedRiderOwnerKeys.remove(ownerPeerId);
+            }
             for (int i = pendingDisconnectPrompts.size() - 1; i >= 0; i--) {
                 ResourceBreakdown b = pendingDisconnectPrompts.get(i);
                 if ((shipId != null && shipId.equals(b.shipId))
@@ -489,6 +540,7 @@ public final class RiderFleetController {
         if (member == null) return false;
 
         String name = member.getShipName() == null ? "Rider Ship" : member.getShipName();
+        // Existing behavior: every choice (Keep, Keep & Mothball, Remove) clears the ownership tag.
         clearRiderOwner(hostFleet, member);
 
         CampaignUIAPI ui = sector.getCampaignUI();
@@ -806,7 +858,8 @@ public final class RiderFleetController {
             log.warn("Multiplayer: blocked unauthorized rider refit from " + refit.riderPeerId + " for ship " + refit.shipId);
             return false;
         }
-        FleetMemberAPI target = findRiderMember(hostFleet, refit.shipId, refit.riderPeerId);
+        String ownerKey = ownerKeyForPeer(MultiplayerSession.get(), refit.riderPeerId);
+        FleetMemberAPI target = findRiderMember(hostFleet, refit.shipId, ownerKey);
         if (target == null) return false;
 
         try {
@@ -818,7 +871,8 @@ public final class RiderFleetController {
             if (refit.shipName != null && !refit.shipName.trim().isEmpty()) {
                 target.setShipName(refit.shipName.trim());
             }
-            tagRiderOwner(hostFleet, target, refit.riderPeerId);
+            // Refit replaces the variant, so re-tag with the stable owner key.
+            tagRiderOwner(hostFleet, target, ownerKey);
             target.updateStats();
             return true;
         } catch (RuntimeException e) {
@@ -836,7 +890,8 @@ public final class RiderFleetController {
         if (!assignedId.isEmpty() && !RiderProtocol.canGuestModifyShip(true, assignedId, res.shipId)) {
             return false;
         }
-        FleetMemberAPI target = findRiderMember(hostFleet, res.shipId, res.riderPeerId);
+        FleetMemberAPI target = findRiderMember(hostFleet, res.shipId,
+                ownerKeyForPeer(MultiplayerSession.get(), res.riderPeerId));
         if (target == null) return false;
 
         try {

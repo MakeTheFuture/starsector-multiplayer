@@ -176,10 +176,20 @@ public final class MultiplayerSession {
         public final String peerId;
         public final String name;
         public final String shipId;
+        /** Stable nodeId of the departed rider ("" if unknown), captured before the PeerConn is dropped. */
+        public final String nodeId;
         public DisconnectedRider(String peerId, String name, String shipId) {
+            this(peerId, name, shipId, "");
+        }
+        public DisconnectedRider(String peerId, String name, String shipId, String nodeId) {
             this.peerId = peerId == null ? "" : peerId;
             this.name = (name == null || name.trim().isEmpty()) ? "Co-Pilot" : name.trim();
             this.shipId = shipId == null ? "" : shipId;
+            this.nodeId = nodeId == null ? "" : nodeId.trim();
+        }
+        /** Owner key used in persisted rider ownership tags for this departed rider. */
+        public String ownerKey() {
+            return com.makethefuture.multiplayer.net.RiderProtocol.ownerKeyFor(nodeId, peerId);
         }
     }
     private volatile String sessionLobbyName = "";
@@ -257,6 +267,12 @@ public final class MultiplayerSession {
         public final boolean distress;
         public final String riderOf;
         public final String riderShipId;
+        /**
+         * Stable identity of this player (iroh nodeId exchanged in HELLO), or "" if unknown.
+         * Unlike {@link #id} (sequential per connection), this survives disconnect/reconnect.
+         * Populated on the Host from PeerConn.nodeId; "" on joiner-side roster snapshots.
+         */
+        public final String nodeId;
         /** Milestone H: supplies carried and days of supplies left (-1 = unknown). */
         public final float supplies;
         public final float supplyDays;
@@ -303,6 +319,14 @@ public final class MultiplayerSession {
                           long credits, int ships, int colonies, int pingMs, String locationId, float x, float y,
                           float fuelRatio, float supplyRatio, boolean distress,
                           String riderOf, String riderShipId, float supplies, float supplyDays) {
+            this(id, name, status, lastState, quality, credits, ships, colonies, pingMs, locationId, x, y,
+                    fuelRatio, supplyRatio, distress, riderOf, riderShipId, supplies, supplyDays, "");
+        }
+
+        public RemotePeer(String id, String name, String status, MultiplayerMessage lastState, ConnectionQuality quality,
+                          long credits, int ships, int colonies, int pingMs, String locationId, float x, float y,
+                          float fuelRatio, float supplyRatio, boolean distress,
+                          String riderOf, String riderShipId, float supplies, float supplyDays, String nodeId) {
             this.id = id == null ? "" : id;
             this.name = (name == null || name.trim().isEmpty()) ? "Player" : name.trim();
             this.status = status == null ? "" : status;
@@ -322,6 +346,7 @@ public final class MultiplayerSession {
             this.riderShipId = riderShipId == null ? "" : riderShipId;
             this.supplies = supplies;
             this.supplyDays = supplyDays;
+            this.nodeId = nodeId == null ? "" : nodeId.trim();
         }
     }
 
@@ -507,7 +532,8 @@ public final class MultiplayerSession {
                 if (p.transport != null && p.transport.isOpen() && p.greeted) {
                     out.add(new RemotePeer(p.id, p.displayName(), p.status, p.lastState, p.quality,
                             p.credits, p.ships, p.colonies, p.quality.getPingMs(), p.loc, p.x, p.y,
-                            p.fuelRatio, p.supplyRatio, p.distress, p.riderOf, p.riderShipId, p.supplies, p.supplyDays));
+                            p.fuelRatio, p.supplyRatio, p.distress, p.riderOf, p.riderShipId, p.supplies, p.supplyDays,
+                            p.nodeId));
                 }
             }
         } else if (state == State.LINKED && hostLink != null && hostLink.isOpen()) {
@@ -529,6 +555,20 @@ public final class MultiplayerSession {
         }
         RemotePeer rp = joinerRemotePeers.get(peerId);
         return rp == null || rp.riderOf == null ? "" : rp.riderOf;
+    }
+
+    /**
+     * Returns the stable nodeId of a remote peer (from HELLO), or "" if unknown or disconnected.
+     * Host side reads PeerConn.nodeId; joiner side reads the RemotePeer snapshot (usually "").
+     */
+    public synchronized String getPeerNodeId(String peerId) {
+        if (peerId == null || peerId.isEmpty()) return "";
+        if (isHostSide()) {
+            PeerConn p = peers.get(peerId);
+            return p == null || p.nodeId == null ? "" : p.nodeId.trim();
+        }
+        RemotePeer rp = joinerRemotePeers.get(peerId);
+        return rp == null || rp.nodeId == null ? "" : rp.nodeId;
     }
 
     /** Returns the assigned rider ship id for a remote peer, or "". */
@@ -1609,7 +1649,7 @@ public final class MultiplayerSession {
         if (removed == null) return;
         if (removed.greeted && com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(removed.riderOf)) {
             synchronized (disconnectedRiders) {
-                disconnectedRiders.add(new DisconnectedRider(removed.id, removed.displayName(), removed.riderShipId));
+                disconnectedRiders.add(new DisconnectedRider(removed.id, removed.displayName(), removed.riderShipId, removed.nodeId));
             }
         }
         peerHulls.remove(peerId);

@@ -108,6 +108,17 @@ public final class RiderProtocol {
         return pid;
     }
 
+    /**
+     * Stable owner key for persisted rider ownership tags: the player's cryptographic nodeId
+     * (exchanged in HELLO, unchanged across reconnects) when known, otherwise the session peerId
+     * (e.g. local loopback tests without a Helper nodeId).
+     */
+    public static String ownerKeyFor(String nodeId, String fallbackPeerId) {
+        String n = nodeId == null ? "" : nodeId.trim();
+        if (!n.isEmpty()) return n;
+        return fallbackPeerId == null ? "" : fallbackPeerId.trim();
+    }
+
     /** Builds the persisted variant tag for a rider-owned ship. */
     public static String ownerTagFor(String peerId) {
         String p = peerId == null ? "" : peerId.trim();
