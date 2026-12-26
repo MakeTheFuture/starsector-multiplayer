@@ -146,6 +146,7 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
             }
             partnerRegistry.advance(session.getRemotePeers());
             if (!linked) RiderFleetController.get().advance(partnerRegistry);
+            if (!linked) SharedFleetMirrorController.get().advance(Global.getSector());
             npcMirror.advance();
             try {
                 OrbitAndClockSyncController.get().advance(sector, session, localBlocked);
@@ -235,6 +236,7 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
                 MapPingController.get().advance(sector, session, now);
                 MultiplayerLootSplitController.get().advance(sector, session, now);
                 RiderFleetController.get().advance(partnerRegistry);
+                SharedFleetMirrorController.get().advance(sector);
             } catch (RuntimeException e) {
                 log.warn("Multiplayer: faction standing sync error", e);
             }

@@ -53,7 +53,8 @@ public final class RiderProtocol {
                 || RIDER_COMBAT_RESULT.equals(type)
                 || RIDER_REJOIN_CHECK.equals(type)
                 || RIDER_REJOIN_STATUS.equals(type)
-                || RIDER_REJOIN_CHOICE.equals(type);
+                || RIDER_REJOIN_CHOICE.equals(type)
+                || SharedFleetProtocol.isSharedFleetMessage(type);
     }
 
     /** True when the peer is riding inside another player's fleet. */

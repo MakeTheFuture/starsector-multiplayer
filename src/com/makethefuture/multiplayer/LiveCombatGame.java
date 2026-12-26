@@ -570,6 +570,7 @@ public final class LiveCombatGame {
                 af.enemyId = activeEnemyFleetId;
                 session.send(CombatProtocol.endMessage(c.getBattleId(), af));
             }
+            SharedFleetMirrorController.get().restoreMirroredShipsAfterRiderBattle(sector);
             if (RiderFleetController.get().isLocalRider()) {
                 RiderFleetController.get().sendPostBattleResult(sector, finishedBattleId);
             }
@@ -904,6 +905,7 @@ public final class LiveCombatGame {
                     + " opponentPeer=" + (lc.getPvpOpponentPeerId().isEmpty() ? "-" : lc.getPvpOpponentPeerId())
                     + " cbMapSynced=" + lc.hasSyncedMap()
                     + " opponent=" + foe.getNameWithFaction());
+            SharedFleetMirrorController.get().stashMirroredShipsForRiderBattle(sector);
             BattleCreationContext ctx = new BattleCreationContext(me, FleetGoal.ATTACK, foe, FleetGoal.ATTACK);
             // Launch from inside a lightweight interaction dialog. Vanilla CampaignState.prepare only finishes a
             // campaign battle (CombatEngine.destroyInstance(), clearing the saved "campaign battle result",
@@ -1171,7 +1173,7 @@ public final class LiveCombatGame {
             if (sector == null || sector.getPlayerFleet() == null || sector.getPlayerFleet().getFleetData() == null) return;
             List<FleetMemberAPI> mine = new ArrayList<FleetMemberAPI>();
             for (FleetMemberAPI m : sector.getPlayerFleet().getFleetData().getMembersListCopy()) {
-                if (m != null && !m.isFighterWing()) mine.add(m);
+                if (m != null && !m.isFighterWing() && RiderFleetController.get().isLocalRiderCombatShip(m)) mine.add(m);
             }
             if (mine.isEmpty()) return;
             lastSentLocalRosterBattleId = bid;

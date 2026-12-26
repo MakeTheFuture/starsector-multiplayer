@@ -72,6 +72,7 @@ public final class LiveBattleDialogPlugin implements InteractionDialogPlugin {
         } catch (RuntimeException e) {
             log.warn("Multiplayer: could not apply own battle losses", e);
         }
+        SharedFleetMirrorController.get().restoreMirroredShipsAfterRiderBattle(Global.getSector());
         if (dialog != null) dialog.dismiss();
     }
 
