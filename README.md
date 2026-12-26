@@ -29,6 +29,7 @@ Browse public games, join a private room with a code, or connect directly on you
 
 ## One Sector, shared
 
+- **Mixed lobbies — play your way together:** in the same room, some players can fly their own independent fleets while others ride aboard the Host's fleet as co-pilots.
 - **Fly together:** see every other player's fleet moving in real time, right-click a teammate's fleet in open space to follow them across star systems and hyperspace, and spot them on the sector map. When the lead fleet turns **Sustained Burn** on or off, every following fleet matches it automatically.
 - **Same world:** NPC fleets, derelicts, stations, markets, colonies, surveys, contacts and missions stay in step for everyone.
 - **Shared time:** hold Shift to ask for 2x speed, or press Space to ask for a pause. It happens once everyone agrees.
