@@ -70,6 +70,13 @@ public final class RiderFleetController {
      * Host answers the disconnect prompt (the PeerConn and its nodeId are gone by then).
      */
     private final Map<String, String> departedRiderOwnerKeys = new LinkedHashMap<String, String>();
+    /**
+     * Host side: rider peerId -> remembered-ship status captured before this connection's ship assignment,
+     * so the RIDER_REJOIN_STATUS answer describes the ship remembered from earlier visits, not the ship
+     * the silent assignment just handed out.
+     */
+    private final Map<String, RememberedShipStatus> rejoinSnapshots = new LinkedHashMap<String, RememberedShipStatus>();
+    private final Map<String, String> rejoinSnapshotOwners = new LinkedHashMap<String, String>();
     /** Host side: pending disconnect prompts awaiting a free campaign UI moment. */
     private final List<ResourceBreakdown> pendingDisconnectPrompts = new ArrayList<ResourceBreakdown>();
     private RiderDisconnectDialogPlugin activeDisconnectDialog = null;
@@ -367,8 +374,10 @@ public final class RiderFleetController {
     /**
      * Host side: status of the ship remembered for a returning rider's stable owner key.
      * ALIVE (with live ship id/name/hull) when the remembered ship is still in the Host fleet, is not
-     * the Host flagship, and is not piloted by another active connected rider; DESTROYED or REMOVED
-     * (with saved name/hull) when it is gone or recorded destroyed/removed; NONE when there is no history.
+     * the Host flagship, and is not piloted by another active connected rider; UNAVAILABLE (with live
+     * ship details) when it is in the fleet but is the Host flagship or piloted by another rider;
+     * DESTROYED or REMOVED (with saved name/hull) when it is gone or recorded destroyed/removed;
+     * NONE when there is no history.
      */
     public synchronized RememberedShipStatus checkRememberedShipOnHost(CampaignFleetAPI hostFleet, String ownerKey) {
         if (hostFleet == null || ownerKey == null || ownerKey.trim().isEmpty()) return new RememberedShipStatus();
@@ -455,6 +464,30 @@ public final class RiderFleetController {
     private void advanceHost(SectorAPI sector, MultiplayerSession session) {
         CampaignFleetAPI hostFleet = sector.getPlayerFleet();
         if (hostFleet == null) return;
+
+        // 0. Capture each rider peer's remembered-ship status before any ship is assigned to it.
+        if (session.isLinked()) {
+            java.util.Set<String> liveRiderPeers = new LinkedHashSet<String>();
+            for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
+                if (rp == null || !RiderProtocol.isRiderPeer(rp.riderOf)) continue;
+                liveRiderPeers.add(rp.id);
+                boolean known;
+                synchronized (this) { known = rejoinSnapshots.containsKey(rp.id); }
+                if (!known) {
+                    String key = ownerKeyForPeer(session, rp);
+                    RememberedShipStatus snap = checkRememberedShipOnHost(hostFleet, key);
+                    synchronized (this) {
+                        rejoinSnapshots.put(rp.id, snap);
+                        rejoinSnapshotOwners.put(rp.id, key);
+                    }
+                    log.info("Multiplayer: rider rejoin snapshot " + rp.id + " owner=" + key + " -> " + snap);
+                }
+            }
+            synchronized (this) {
+                rejoinSnapshots.keySet().retainAll(liveRiderPeers);
+                rejoinSnapshotOwners.keySet().retainAll(liveRiderPeers);
+            }
+        }
 
         // 1. Assign a real ship in Host's fleet to any newly linked rider peer.
         if (session.isLinked()) {
@@ -942,7 +975,43 @@ public final class RiderFleetController {
             if (session.isHostSide()) {
                 applyCombatResultOnHost(sector, RiderCombatResult.fromMessage(m));
             }
+        } else if (RiderProtocol.RIDER_REJOIN_CHECK.equals(m.type)) {
+            if (session.isHostSide()) {
+                answerRejoinCheckOnHost(sector, session, RiderProtocol.RiderRejoinCheck.fromMessage(m));
+            }
         }
+    }
+
+    /**
+     * Host side: answers a rider guest's RIDER_REJOIN_CHECK with RIDER_REJOIN_STATUS for the ship
+     * remembered under that guest's stable owner key (nodeId from HELLO, else its peerId).
+     */
+    private void answerRejoinCheckOnHost(SectorAPI sector, MultiplayerSession session, RiderProtocol.RiderRejoinCheck chk) {
+        if (chk == null || session == null) return;
+        String peerId = chk.riderPeerId == null ? "" : chk.riderPeerId.trim();
+        if (peerId.isEmpty()) return;
+        CampaignFleetAPI hostFleet = sector == null ? null : sector.getPlayerFleet();
+        String ownerKey = ownerKeyForPeer(session, peerId);
+        if (ownerKey.isEmpty()) ownerKey = peerId;
+        RememberedShipStatus st;
+        synchronized (this) {
+            st = rejoinSnapshots.get(peerId);
+        }
+        if (st == null) {
+            // No snapshot yet (check arrived before the first Host campaign tick): nothing has been
+            // assigned to this connection yet, so the live history is the remembered state.
+            st = checkRememberedShipOnHost(hostFleet, ownerKey);
+            synchronized (this) {
+                rejoinSnapshots.put(peerId, st);
+                rejoinSnapshotOwners.put(peerId, ownerKey);
+            }
+        }
+        RiderProtocol.RiderRejoinStatus reply = new RiderProtocol.RiderRejoinStatus();
+        reply.riderPeerId = peerId;
+        reply.ownerKey = ownerKey;
+        reply.ship = st;
+        session.send(reply.toMessage(peerId));
+        log.info("Multiplayer: RIDER_REJOIN_CHECK from " + peerId + " owner=" + ownerKey + " -> RIDER_REJOIN_STATUS " + st);
     }
 
     private void applyAssignmentOnGuest(SectorAPI sector, RiderAssignment a) {

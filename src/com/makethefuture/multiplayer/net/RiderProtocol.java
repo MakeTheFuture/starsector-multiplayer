@@ -50,7 +50,9 @@ public final class RiderProtocol {
     public static boolean isRiderMessage(String type) {
         return RIDER_ASSIGN.equals(type)
                 || RIDER_REFIT.equals(type)
-                || RIDER_COMBAT_RESULT.equals(type);
+                || RIDER_COMBAT_RESULT.equals(type)
+                || RIDER_REJOIN_CHECK.equals(type)
+                || RIDER_REJOIN_STATUS.equals(type);
     }
 
     /** True when the peer is riding inside another player's fleet. */
@@ -435,6 +437,13 @@ public final class RiderProtocol {
     public static final String REMEMBERED_DESTROYED = "DESTROYED";
     public static final String REMEMBERED_REMOVED = "REMOVED";
     public static final String REMEMBERED_NONE = "NONE";
+    /** Remembered ship is still in the Host fleet but is the Host flagship or piloted by another connected rider. */
+    public static final String REMEMBERED_UNAVAILABLE = "UNAVAILABLE";
+
+    /** Guest -> Host, sent right after HELLO_ACK by a rider guest: asks for the status of its remembered ship. */
+    public static final String RIDER_REJOIN_CHECK = "RIDER_REJOIN_CHECK";
+    /** Host -> Guest: status of the guest's remembered ship (ALIVE, DESTROYED, REMOVED, UNAVAILABLE, NONE). */
+    public static final String RIDER_REJOIN_STATUS = "RIDER_REJOIN_STATUS";
 
     /**
      * Remembered rider ship for one stable owner key (nodeId when known, else peerId), persisted in
@@ -461,6 +470,7 @@ public final class RiderProtocol {
         public boolean isDestroyed() { return REMEMBERED_DESTROYED.equals(status); }
         public boolean isRemoved() { return REMEMBERED_REMOVED.equals(status); }
         public boolean isNone() { return REMEMBERED_NONE.equals(status); }
+        public boolean isUnavailable() { return REMEMBERED_UNAVAILABLE.equals(status); }
 
         /** Returns a copy with the given status, keeping shipId, shipName, and hullId. */
         public RememberedShipStatus withStatus(String newStatus) {
@@ -501,7 +511,8 @@ public final class RiderProtocol {
     public static String normalizeStatus(String status) {
         if (status == null) return REMEMBERED_NONE;
         String s = status.trim().toUpperCase(Locale.ROOT);
-        if (REMEMBERED_ALIVE.equals(s) || REMEMBERED_DESTROYED.equals(s) || REMEMBERED_REMOVED.equals(s)) return s;
+        if (REMEMBERED_ALIVE.equals(s) || REMEMBERED_DESTROYED.equals(s) || REMEMBERED_REMOVED.equals(s)
+                || REMEMBERED_UNAVAILABLE.equals(s)) return s;
         return REMEMBERED_NONE;
     }
 
@@ -528,14 +539,65 @@ public final class RiderProtocol {
         if (saved.isDestroyed() || saved.isRemoved()) {
             return saved.withStatus(saved.status);
         }
-        if (foundInFleet && available) {
-            return new RememberedShipStatus(REMEMBERED_ALIVE,
+        if (foundInFleet) {
+            RememberedShipStatus live = new RememberedShipStatus(available ? REMEMBERED_ALIVE : REMEMBERED_UNAVAILABLE,
                     liveShipId == null || liveShipId.isEmpty() ? saved.shipId : liveShipId,
                     liveShipName == null ? saved.shipName : liveShipName,
                     liveHullId == null || liveHullId.isEmpty() ? saved.hullId : liveHullId);
+            return live;
         }
-        // Recorded alive but gone from the fleet (destroyed, sold, or scrapped while away),
-        // or present but not available to this rider: not rejoinable.
+        // Recorded alive but gone from the fleet (destroyed, sold, or scrapped while away): not rejoinable.
         return saved.withStatus(REMEMBERED_DESTROYED);
+    }
+
+    /** Guest -> Host rejoin check payload. ownerKey is informational; the Host uses the nodeId from HELLO. */
+    public static final class RiderRejoinCheck {
+        public String riderPeerId = "";
+        public String ownerKey = "";
+
+        public MultiplayerMessage toMessage() {
+            MultiplayerMessage m = new MultiplayerMessage(RIDER_REJOIN_CHECK);
+            if (riderPeerId != null && !riderPeerId.isEmpty()) m.put("peer", riderPeerId);
+            m.put("owner", ownerKey == null ? "" : ownerKey);
+            return m;
+        }
+
+        public static RiderRejoinCheck fromMessage(MultiplayerMessage m) {
+            RiderRejoinCheck c = new RiderRejoinCheck();
+            if (m == null) return c;
+            c.riderPeerId = m.get("peer", m.get("from", ""));
+            c.ownerKey = m.get("owner", "");
+            return c;
+        }
+    }
+
+    /** Host -> Guest rejoin status payload. */
+    public static final class RiderRejoinStatus {
+        public String riderPeerId = "";
+        public String ownerKey = "";
+        public RememberedShipStatus ship = new RememberedShipStatus();
+
+        public MultiplayerMessage toMessage(String toPeerId) {
+            MultiplayerMessage m = new MultiplayerMessage(RIDER_REJOIN_STATUS);
+            if (toPeerId != null && !toPeerId.isEmpty()) m.put("to", toPeerId);
+            m.put("peer", riderPeerId == null ? "" : riderPeerId);
+            m.put("owner", ownerKey == null ? "" : ownerKey);
+            RememberedShipStatus s = ship == null ? new RememberedShipStatus() : ship;
+            m.put("status", normalizeStatus(s.status));
+            m.put(KEY_RIDER_SHIP_ID, s.shipId == null ? "" : s.shipId);
+            m.put("name", s.shipName == null ? "" : s.shipName);
+            m.put("hull", s.hullId == null ? "" : s.hullId);
+            return m;
+        }
+
+        public static RiderRejoinStatus fromMessage(MultiplayerMessage m) {
+            RiderRejoinStatus r = new RiderRejoinStatus();
+            if (m == null) return r;
+            r.riderPeerId = m.get("peer", "");
+            r.ownerKey = m.get("owner", "");
+            r.ship = new RememberedShipStatus(m.get("status", ""), m.get(KEY_RIDER_SHIP_ID, ""),
+                    m.get("name", ""), m.get("hull", ""));
+            return r;
+        }
     }
 }

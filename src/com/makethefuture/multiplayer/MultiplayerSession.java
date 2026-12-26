@@ -169,6 +169,9 @@ public final class MultiplayerSession {
     private final List<MultiplayerMessage> radarQueue = new ArrayList<MultiplayerMessage>();
     private final List<MultiplayerMessage> qolQueue = new ArrayList<MultiplayerMessage>();
     private final List<MultiplayerMessage> riderQueue = new ArrayList<MultiplayerMessage>();
+    /** Guest side: latest remembered-ship status received from the Host in RIDER_REJOIN_STATUS (NONE until received). */
+    private volatile com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus riderRejoinStatus =
+            new com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus();
     private final List<DisconnectedRider> disconnectedRiders = new ArrayList<DisconnectedRider>();
 
     /** Host-side record of a rider peer who just disconnected, used to trigger the Host disconnect dialog. */
@@ -1836,6 +1839,7 @@ public final class MultiplayerSession {
             setState(State.LINKED);
             WorldDriftChecksumController.get().noteGraceWindow("room-join");
             logSessionHeader("guest", getLocalPeerId());
+            sendRiderRejoinCheckLocked();
             passwordRejectReported = false;
             joinFailureReported = false;
             lastPingSentMs = now;
@@ -2065,8 +2069,42 @@ public final class MultiplayerSession {
         } else if (SharedMissionProtocol.isMissionMessage(type)) {
             enqueueBounded(missionQueue, m, 200);
         } else if (com.makethefuture.multiplayer.net.RiderProtocol.isRiderMessage(type)) {
+            if (com.makethefuture.multiplayer.net.RiderProtocol.RIDER_REJOIN_STATUS.equals(type)) {
+                com.makethefuture.multiplayer.net.RiderProtocol.RiderRejoinStatus st =
+                        com.makethefuture.multiplayer.net.RiderProtocol.RiderRejoinStatus.fromMessage(m);
+                String me = myPeerId == null ? "" : myPeerId;
+                if (st.riderPeerId.isEmpty() || me.isEmpty() || st.riderPeerId.equals(me)) {
+                    riderRejoinStatus = st.ship;
+                    log.info("Multiplayer: RIDER_REJOIN_STATUS stored owner=" + st.ownerKey + " -> " + st.ship);
+                }
+            }
             synchronized (riderQueue) { enqueueBounded(riderQueue, m, 128); }
         }
+    }
+
+    /** Guest side: after HELLO_ACK, a rider guest asks the Host for the status of its remembered ship. */
+    private void sendRiderRejoinCheckLocked() {
+        riderRejoinStatus = new com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus();
+        if (isHostSide() || hostLink == null || !hostLink.isOpen()) return;
+        if (!com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equalsIgnoreCase(MultiplayerConfig.get().guestStartChoice)) return;
+        com.makethefuture.multiplayer.net.RiderProtocol.RiderRejoinCheck chk =
+                new com.makethefuture.multiplayer.net.RiderProtocol.RiderRejoinCheck();
+        chk.riderPeerId = myPeerId == null ? "" : myPeerId;
+        chk.ownerKey = com.makethefuture.multiplayer.net.RiderProtocol.ownerKeyFor(
+                MultiplayerHelperClient.getLocalNodeId(), chk.riderPeerId);
+        hostLink.send(chk.toMessage());
+        log.info("Multiplayer: RIDER_REJOIN_CHECK sent peer=" + chk.riderPeerId + " owner=" + chk.ownerKey);
+    }
+
+    /** Guest side: latest remembered-ship status from the Host (NONE until RIDER_REJOIN_STATUS arrives). */
+    public com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus getRiderRejoinStatus() {
+        com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus s = riderRejoinStatus;
+        return s == null ? new com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus() : s;
+    }
+
+    /** Stores a remembered-ship status received from the Host. */
+    public void setRiderRejoinStatus(com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus s) {
+        riderRejoinStatus = s == null ? new com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus() : s;
     }
 
     private void applyRosterOnJoinerLocked(List<MultiplayerProtocol.PeerSummary> entries) {
