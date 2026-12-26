@@ -147,6 +147,13 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
             partnerRegistry.advance(session.getRemotePeers());
             if (!linked) RiderFleetController.get().advance(partnerRegistry);
             if (!linked) SharedFleetMirrorController.get().advance(Global.getSector());
+            if (!linked) {
+                try {
+                    FleetWarningPopupController.get().advance(sector, session);
+                } catch (RuntimeException e) {
+                    log.warn("Multiplayer: fleet warning pop-up error", e);
+                }
+            }
             npcMirror.advance();
             try {
                 OrbitAndClockSyncController.get().advance(sector, session, localBlocked);
@@ -238,6 +245,11 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
                 RiderFleetController.get().advance(partnerRegistry);
                 SharedFleetMirrorController.get().advance(sector);
                 RiderTradeLockController.get().advance(sector);
+                try {
+                    FleetWarningPopupController.get().advance(sector, session);
+                } catch (RuntimeException e) {
+                    log.warn("Multiplayer: fleet warning pop-up error", e);
+                }
             } catch (RuntimeException e) {
                 log.warn("Multiplayer: faction standing sync error", e);
             }
@@ -461,6 +473,7 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
         if (!cfg.isKeepUnpausedWhileLinked()) return;
         CampaignUIAPI ui = sector.getCampaignUI();
         boolean dialog = ui != null && ui.isShowingDialog();
+        if (dialog && FleetWarningPopupController.get().isWarningPopupOpenOnly(sector)) dialog = false;
         boolean menu = ui != null && ui.isShowingMenu();
         boolean combat = Global.getSettings().getCurrentState() == GameState.COMBAT;
         if (!CampaignSpeedAndPauseController.get().isSharedPaused()

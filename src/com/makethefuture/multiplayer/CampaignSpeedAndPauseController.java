@@ -170,7 +170,9 @@ public final class CampaignSpeedAndPauseController {
         return localShiftHeld;
     }
 
-    public synchronized boolean isLocalPauseVoted() { return localPauseVote; }
+    public synchronized boolean isLocalPauseVoted() {
+        return localPauseVote || FleetWarningPopupController.get().isPopupPauseVote();
+    }
     public synchronized boolean isSharedPaused() { return sharedPaused; }
     public synchronized boolean isSpeedUpActive() { return speedUpActive; }
     public synchronized int getSpeedUpCount() { return lastSpeedUpCount; }
@@ -463,6 +465,8 @@ public final class CampaignSpeedAndPauseController {
     private boolean isHardBlocked(SectorAPI sector) {
         try {
             if (Global.getSettings().getCurrentState() == GameState.COMBAT) return true;
+            // An open fleet warning pop-up votes to pause instead of blocking shared pause.
+            if (FleetWarningPopupController.get().isWarningPopupOpenOnly(sector)) return false;
             CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
             if (ui == null) return false;
             return ui.isShowingDialog() || ui.getCurrentInteractionDialog() != null
