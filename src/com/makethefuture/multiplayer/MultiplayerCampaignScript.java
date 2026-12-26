@@ -237,6 +237,7 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
                 MultiplayerLootSplitController.get().advance(sector, session, now);
                 RiderFleetController.get().advance(partnerRegistry);
                 SharedFleetMirrorController.get().advance(sector);
+                RiderTradeLockController.get().advance(sector);
             } catch (RuntimeException e) {
                 log.warn("Multiplayer: faction standing sync error", e);
             }

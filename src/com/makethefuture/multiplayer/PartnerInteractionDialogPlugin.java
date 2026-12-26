@@ -161,6 +161,11 @@ public final class PartnerInteractionDialogPlugin implements InteractionDialogPl
             // the picture is optional
         }
         if (autoOpenTrade && dialog != null && dialog.getInteractionTarget() instanceof CampaignFleetAPI) {
+            if (!RiderTradeLockController.get().allowTradeStart(peerDisplayName())) {
+                PartnerTradeController.get().declineTradeInvite(sender());
+                dialog.dismiss();
+                return;
+            }
             PartnerTradeController.get().acceptTradeInvite();
             CampaignFleetAPI pf = (CampaignFleetAPI) dialog.getInteractionTarget();
             if (NativeTradeSession.open(dialog, pf, PartnerFleetController.peerIdOf(pf), peerDisplayName(),
@@ -495,6 +500,11 @@ public final class PartnerInteractionDialogPlugin implements InteractionDialogPl
             if (OPT_TRADE.equals(id) && tr.getPhase() == PartnerTradeController.Phase.IDLE && isTargetPartnerBusy()) {
                 text().addPara(peerDisplayName() + " is currently busy (in combat, docked, or in a menu). Try again once they are back in open flight.",
                         Misc.getHighlightColor());
+                return;
+            }
+            if (!RiderTradeLockController.get().allowTradeStart(peerDisplayName())) {
+                if (OPT_OPEN_TRADE_INVITE.equals(id)) tr.declineTradeInvite(sender());
+                showMain();
                 return;
             }
             if (OPT_OPEN_TRADE_INVITE.equals(id)) {
