@@ -179,10 +179,11 @@ public final class PlayerGoods implements PartnerTradeController.FleetAccess {
         } catch (RuntimeException ignored) {}
 
         if (cap != null && !cap.isDefault() && !isPlayerFlagship) {
-            // Unassign non-player officer back to the sender's officer pool
+            // Unassign non-player officer back to the sender's officer pool.
+            // A rider officer captain is cap-exempt and unpaid, so it is never returned to the pool.
             try {
                 ship.setCaptain(null);
-                if (fd.getOfficerData(cap) == null) {
+                if (fd.getOfficerData(cap) == null && !RiderOfficerController.isRiderOfficer(cap)) {
                     fd.addOfficer(cap);
                 }
             } catch (RuntimeException ignored) {}

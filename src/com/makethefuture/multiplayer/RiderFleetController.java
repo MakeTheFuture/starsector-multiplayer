@@ -203,6 +203,7 @@ public final class RiderFleetController {
 
     public synchronized void reset() {
         onDisconnect();
+        RiderOfficerController.get().reset();
         pendingDisconnectPrompts.clear();
     }
 
@@ -463,6 +464,7 @@ public final class RiderFleetController {
         for (MultiplayerMessage m : msgs) {
             handleMessage(sector, session, m);
         }
+        RiderOfficerController.get().advance(msgs);
 
         if (session.isHostSide()) {
             advanceHost(sector, session);
@@ -540,6 +542,7 @@ public final class RiderFleetController {
             synchronized (this) {
                 if (dr.peerId != null && !dr.peerId.isEmpty()) departedRiderOwnerKeys.put(dr.peerId, ownerKey);
             }
+            RiderOfficerController.get().onRiderDisconnectedOnHost(sector, dr.peerId, shipId);
             FleetMemberAPI member = findRiderMember(hostFleet, shipId, ownerKey);
             if (member == null && !ownerKey.equals(dr.peerId)) {
                 // Saves written before owner keys used nodeId tagged the ship with the session peerId.
@@ -993,6 +996,8 @@ public final class RiderFleetController {
                 }
             }
         }
+        // Disconnect choice (Keep / Keep & Mothball / Remove): make sure no rider officer captain remains.
+        RiderOfficerController.get().onRiderDisconnectedOnHost(sector, ownerPeerId, shipId);
         if (member == null) return false;
 
         String name = member.getShipName() == null ? "Rider Ship" : member.getShipName();
