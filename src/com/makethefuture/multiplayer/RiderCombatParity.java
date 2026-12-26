@@ -53,6 +53,8 @@ public final class RiderCombatParity {
     private final Map<String, String> pilotByShip = new LinkedHashMap<String, String>();
     private final List<MultiplayerMessage> pilotInbox = new ArrayList<MultiplayerMessage>();
     private final List<MultiplayerMessage> ordersInbox = new ArrayList<MultiplayerMessage>();
+    private final List<MultiplayerMessage> reinforcementInbox = new ArrayList<MultiplayerMessage>();
+    private final Set<String> seenReinforcementRequests = new LinkedHashSet<String>();
     /** Peers that announced which ship they pilot (their default no longer applies to other ships). */
     private final Set<String> announcedPilots = new LinkedHashSet<String>();
     /** Defaults seeded from session data: shipKey -> peer. */
@@ -82,6 +84,8 @@ public final class RiderCombatParity {
         pilotByShip.clear();
         pilotInbox.clear();
         ordersInbox.clear();
+        reinforcementInbox.clear();
+        seenReinforcementRequests.clear();
         announcedPilots.clear();
         defaultPilotByShip.clear();
         riderOrderSeqSeen.clear();
@@ -146,6 +150,56 @@ public final class RiderCombatParity {
         return "";
     }
 
+    /**
+     * Pure: ally flag for a side-0 mirrored ship. Riders see Host shared-fleet ships as their own fleet
+     * (ally=false); Own-Fleet co-op partners' ships remain allies (ally=true).
+     */
+    public static boolean mirroredShipAllyFlag(boolean localIsRider, int localSide, boolean hostFleetShip) {
+        if (localSide != 0) return false;
+        if (localIsRider && hostFleetShip) return false;
+        return true;
+    }
+
+    public static final String CB_REINF_REQ = "CB_REINF_REQ";
+
+    /**
+     * Pure: true when a rider's own ship should be moved to the bottom deployment edge. Only during the
+     * opening seconds of the battle, only before the rider has flown the ship, and only when the ship sits
+     * well away from the bottom edge (e.g. snapped onto the Host's already-deployed position).
+     */
+    public static boolean shouldMoveRiderToBottomEdge(boolean localIsRider, boolean alreadyPlaced, float battleSeconds,
+                                                      float shipY, float bottomEdgeY, float shipSpeed) {
+        if (!localIsRider || alreadyPlaced) return false;
+        if (battleSeconds < 0f || battleSeconds > 6f) return false;
+        if (shipSpeed > 25f) return false;
+        return shipY > bottomEdgeY + 900f;
+    }
+
+    /** Pure: Host accepts a reinforcement request only from a rider of this Host, in a live co-op battle. */
+    public static boolean hostAcceptsReinforcementRequest(boolean localIsHost, boolean pvp, boolean inLiveBattle,
+                                                          boolean senderIsRider) {
+        return localIsHost && !pvp && inLiveBattle && senderIsRider;
+    }
+
+    /**
+     * Pure: index of the next reserve ship the Host may deploy for a rider request, or -1.
+     * Skips fighter wings, ships already deployed/requested, rider-piloted ships, and ships whose DP cost
+     * does not fit in the Host's remaining authoritative deployment points.
+     */
+    public static int pickReinforcementIndex(java.util.List<String> reserveIds, java.util.List<Float> reserveDp,
+                                             java.util.Set<String> excludedIds, float remainingDp) {
+        if (reserveIds == null) return -1;
+        for (int i = 0; i < reserveIds.size(); i++) {
+            String id = reserveIds.get(i);
+            if (id == null || id.isEmpty()) continue;
+            if (excludedIds != null && excludedIds.contains(id)) continue;
+            float dp = reserveDp != null && i < reserveDp.size() && reserveDp.get(i) != null ? reserveDp.get(i).floatValue() : 0f;
+            if (dp > remainingDp + 0.01f) continue;
+            return i;
+        }
+        return -1;
+    }
+
     /** Pure: recipients of a Shared Loot Split, with riders removed (they share the Host wallet). */
     public static List<String> lootSplitRecipientsExcludingRiders(Collection<String> recipients,
                                                                  Collection<String> riderPeers) {
@@ -201,14 +255,31 @@ public final class RiderCombatParity {
     // ------------------------------------------------------------------ network inbox
 
     public static boolean isParityMessage(String type) {
-        return CB_PILOT.equals(type) || CB_ORDERS.equals(type);
+        return CB_PILOT.equals(type) || CB_ORDERS.equals(type) || CB_REINF_REQ.equals(type);
     }
 
     public synchronized void onMessage(MultiplayerMessage m) {
         if (m == null) return;
         String id = m.get("id", "");
         if (!battleId.isEmpty() && !id.isEmpty() && !id.equals(battleId)) return;
-        if (CB_PILOT.equals(m.type)) pilotInbox.add(m); else ordersInbox.add(m);
+        if (CB_REINF_REQ.equals(m.type)) {
+            if (reinforcementInbox.size() < 32) reinforcementInbox.add(m);
+            return;
+        }
+        if (CB_PILOT.equals(m.type)) pilotInbox.add(m); else if (CB_ORDERS.equals(m.type)) ordersInbox.add(m);
+    }
+
+    /** Host side: drains rider reinforcement requests, dropping duplicates (same sender + seq). */
+    public synchronized List<MultiplayerMessage> drainReinforcementRequests() {
+        List<MultiplayerMessage> out = new ArrayList<MultiplayerMessage>();
+        for (MultiplayerMessage m : reinforcementInbox) {
+            String k = m.get("from", "") + "#" + m.get("seq", "");
+            if (!seenReinforcementRequests.add(k)) continue;
+            out.add(m);
+        }
+        reinforcementInbox.clear();
+        if (seenReinforcementRequests.size() > 512) seenReinforcementRequests.clear();
+        return out;
     }
 
     private synchronized List<MultiplayerMessage> drainPilotInbox() {

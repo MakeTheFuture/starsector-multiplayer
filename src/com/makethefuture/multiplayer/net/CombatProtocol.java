@@ -187,6 +187,18 @@ public final class CombatProtocol {
         public float peakTime = -1f;
         /** 0.10.1: turret weapon angles encoded as weaponIndex:deg~... (world-space degrees). */
         public String weaponAngles = "";
+        /** 1.1.0: exact directional armor grid (lossless run-length float bits), main ship. */
+        public String armorGrid = "";
+        /** 1.1.0: arbitrary-length hex bitset of firing weapons (no 30-weapon cap). */
+        public String firingBits = "";
+        /** 1.1.0: hex bitset of EMP/permanently disabled weapons. */
+        public String disabledWeapons = "";
+        /** 1.1.0: hex bitset of disabled (flamed-out) engines. */
+        public String disabledEngines = "";
+        /** 1.1.0: ship system charges (-1 = no system / unset). */
+        public int systemAmmo = -1;
+        public float systemCooldown = -1f;
+        public float systemReload = -1f;
 
         public boolean has(int f) { return (flags & f) != 0; }
         public void set(int f, boolean on) { if (on) flags |= f; else flags &= ~f; }
@@ -200,6 +212,9 @@ public final class CombatProtocol {
             s.cr = cr; s.ammo = ammo; s.hullOrWing = hullOrWing; s.modules = modules;
             s.peakTime = peakTime;
             s.weaponAngles = weaponAngles;
+            s.armorGrid = armorGrid; s.firingBits = firingBits;
+            s.disabledWeapons = disabledWeapons; s.disabledEngines = disabledEngines;
+            s.systemAmmo = systemAmmo; s.systemCooldown = systemCooldown; s.systemReload = systemReload;
             return s;
         }
     }
@@ -226,7 +241,14 @@ public final class CombatProtocol {
               .append(',').append(esc(s.hullOrWing))
               .append(',').append(esc(s.modules))
               .append(',').append(num(s.peakTime))
-              .append(',').append(esc(s.weaponAngles));
+              .append(',').append(esc(s.weaponAngles))
+              .append(',').append(esc(s.armorGrid))
+              .append(',').append(esc(s.firingBits))
+              .append(',').append(esc(s.disabledWeapons))
+              .append(',').append(esc(s.disabledEngines))
+              .append(',').append(s.systemAmmo)
+              .append(',').append(num(s.systemCooldown))
+              .append(',').append(num(s.systemReload));
         }
         return sb.toString();
     }
@@ -262,6 +284,15 @@ public final class CombatProtocol {
             if (p.size() >= 22) s.modules = un(p.get(21));
             if (p.size() >= 23) s.peakTime = flt(p.get(22), -1f);
             if (p.size() >= 24) s.weaponAngles = un(p.get(23));
+            if (p.size() >= 25) s.armorGrid = un(p.get(24));
+            if (p.size() >= 26) s.firingBits = un(p.get(25));
+            if (p.size() >= 27) s.disabledWeapons = un(p.get(26));
+            if (p.size() >= 28) s.disabledEngines = un(p.get(27));
+            if (p.size() >= 29) {
+                try { s.systemAmmo = Integer.parseInt(p.get(28).trim()); } catch (NumberFormatException ignored) {}
+            }
+            if (p.size() >= 30) s.systemCooldown = flt(p.get(29), -1f);
+            if (p.size() >= 31) s.systemReload = flt(p.get(30), -1f);
             out.add(s);
             if (out.size() >= MAX_SHIPS_PER_MESSAGE) break;
         }

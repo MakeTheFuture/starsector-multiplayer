@@ -85,7 +85,10 @@ public final class PvpFleetStrengthOverlay extends BaseEveryFrameCombatPlugin {
                         + " shown=" + show
                         + " enabled=" + enabled);
             }
-            if (!show) return;
+            if (!show) {
+                removeLabelPanels();
+                return;
+            }
             try {
                 if (engine.getCombatUI() != null && engine.getCombatUI().isShowingDeploymentDialog()) return;
             } catch (RuntimeException ignored) {}
@@ -100,7 +103,71 @@ public final class PvpFleetStrengthOverlay extends BaseEveryFrameCombatPlugin {
             int n = Math.max(1, snap.bars.size());
             PvpFleetStrength.Layout lay = PvpFleetStrength.layout(sw, sh, n, slider.pipFromLeft);
             draw(lay, snap, slider, viewport == null ? 1f : viewport.getAlphaMult());
+            updateLabelPanels(lay);
         } catch (RuntimeException ignored) {}
+    }
+
+    // 1.1.0: plain-English labels above the bars and the slider, plus a mouseover explanation line.
+    private com.fs.starfarer.api.ui.CustomPanelAPI barsLabelPanel;
+    private com.fs.starfarer.api.ui.CustomPanelAPI sliderLabelPanel;
+    private com.fs.starfarer.api.ui.CustomPanelAPI tooltipPanel;
+    private com.fs.starfarer.api.campaign.CustomUIPanelPlugin tooltipPlugin;
+    private String tooltipText = null;
+
+    private com.fs.starfarer.api.ui.CustomPanelAPI makeLabelPanel(float[] b, String text, boolean rightAlign) {
+        com.fs.starfarer.api.ui.CustomPanelAPI panel = Global.getSettings().createCustom(b[2], b[3], null);
+        com.fs.starfarer.api.ui.TooltipMakerAPI t = panel.createUIElement(b[2], b[3], false);
+        com.fs.starfarer.api.ui.LabelAPI l = t.addPara(text, new Color(220, 226, 232), 0f);
+        l.setAlignment(rightAlign ? com.fs.starfarer.api.ui.Alignment.RMID : com.fs.starfarer.api.ui.Alignment.LMID);
+        panel.addUIElement(t).inBL(0f, 0f);
+        panel.getPosition().inBL(b[0], b[1]);
+        Global.getSettings().getScreenPanel().addComponent(panel);
+        return panel;
+    }
+
+    private void updateLabelPanels(PvpFleetStrength.Layout lay) {
+        try {
+            if (Global.getSettings().getScreenPanel() == null || lay.barsLabel == null) return;
+            if (barsLabelPanel == null) barsLabelPanel = makeLabelPanel(lay.barsLabel, PvpFleetStrength.BARS_LABEL, true);
+            if (sliderLabelPanel == null) sliderLabelPanel = makeLabelPanel(lay.sliderLabel, PvpFleetStrength.SLIDER_LABEL, true);
+            int hover = -1;
+            if (org.lwjgl.input.Mouse.isCreated()) {
+                float mx = org.lwjgl.input.Mouse.getX();
+                float my = org.lwjgl.input.Mouse.getY();
+                hover = PvpFleetStrength.hoverTarget(lay, mx, my);
+            }
+            String want = hover >= 0 ? PvpFleetStrength.BARS_TOOLTIP : (hover == -2 ? PvpFleetStrength.SLIDER_TOOLTIP : null);
+            if (want == null) {
+                if (tooltipPanel != null) {
+                    Global.getSettings().getScreenPanel().removeComponent(tooltipPanel);
+                    tooltipPanel = null;
+                    tooltipText = null;
+                }
+                return;
+            }
+            if (tooltipPanel != null && want.equals(tooltipText)) return;
+            if (tooltipPanel != null) Global.getSettings().getScreenPanel().removeComponent(tooltipPanel);
+            float tw = 300f;
+            float th = 64f;
+            float tx = Math.max(4f, lay.x + lay.w - tw);
+            float ty = lay.barsLabel[1] + lay.barsLabel[3] + 6f;
+            tooltipPanel = makeLabelPanel(new float[] { tx, ty, tw, th }, want, true);
+            tooltipText = want;
+        } catch (RuntimeException ignored) {}
+    }
+
+    private void removeLabelPanels() {
+        try {
+            com.fs.starfarer.api.ui.UIPanelAPI screen = Global.getSettings().getScreenPanel();
+            if (screen == null) return;
+            if (barsLabelPanel != null) screen.removeComponent(barsLabelPanel);
+            if (sliderLabelPanel != null) screen.removeComponent(sliderLabelPanel);
+            if (tooltipPanel != null) screen.removeComponent(tooltipPanel);
+        } catch (RuntimeException ignored) {}
+        barsLabelPanel = null;
+        sliderLabelPanel = null;
+        tooltipPanel = null;
+        tooltipText = null;
     }
 
     private PvpFleetStrength.Snapshot collect(LiveCombatController c) {

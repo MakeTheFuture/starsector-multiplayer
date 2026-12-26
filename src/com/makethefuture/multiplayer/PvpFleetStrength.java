@@ -210,47 +210,48 @@ public final class PvpFleetStrength {
         public float tickX;
         public float pipX;
         public boolean shifted;
+        public float[] barsLabel;
+        public float[] sliderLabel;
     }
 
+    public static final float LABEL_H = 14f;
+    public static final float CONCEDE_GAP = 8f;
+    public static final String BARS_LABEL = "Ships in battle";
+    public static final String SLIDER_LABEL = "Fleet strength left";
+    public static final String BARS_TOOLTIP = "Each bar shows how many of that player's ships are fighting right now. A bar drops when one of their ships is destroyed, disabled, or retreats.";
+    public static final String SLIDER_TOOLTIP = "Compares both sides' remaining fleets, including ships not yet deployed. The marker sits in the middle when both sides are even.";
+
     /**
-     * Bottom-edge layout in UI coordinates (origin bottom-left).
-     * Bars stack upward; the slider is docked directly below them.
-     * The unit stays clear of the bottom-left ship HUD, the bottom-centre FPS readout,
-     * and the bottom-right Concede button.
+     * 1.1.0 layout in UI coordinates (origin bottom-left): the bars and the balance-of-forces slider sit
+     * directly above the bottom-right Concede button, at roughly the Concede button's width.
+     * Order from the top: bars label, bars (stacked upward), slider label, slider.
      */
     public static Layout layout(float screenW, float screenH, int playerCount, float pipFromLeft) {
         int n = Math.max(1, playerCount);
         Layout L = new Layout();
+        float[] cb = LiveCombatPlugin.computeConcedeButtonBounds(screenW, screenH);
         float barH = 6f;
         float barGap = 3f;
         float sliderH = 7f;
         float dockGap = 4f;
         float barsH = n * barH + (n - 1) * barGap;
-        L.h = barsH + dockGap + sliderH;
-
-        float leftLimit = LEFT_HUD_RIGHT + SIDE_MARGIN;
-        float rightLimit = Math.max(leftLimit + 80f, screenW - CONCEDE_RESERVE);
-        float avail = Math.max(80f, rightLimit - leftLimit);
-        L.w = Math.min(300f, avail);
-        L.x = (screenW - L.w) * 0.5f;
+        L.w = cb[2];
+        L.x = cb[0];
         L.shifted = false;
-        if (L.x < leftLimit) {
-            L.x = leftLimit;
-            L.shifted = true;
-        }
-        if (L.x + L.w > rightLimit) {
-            L.x = Math.max(leftLimit, rightLimit - L.w);
-            L.shifted = true;
-        }
-        L.y = FPS_TOP + BOTTOM_GAP;
-
-        L.slider = new float[] { L.x, L.y, L.w, sliderH };
+        float sliderY = cb[1] + cb[3] + CONCEDE_GAP;
+        L.slider = new float[] { L.x, sliderY, L.w, sliderH };
+        float sliderLabelY = sliderY + sliderH + dockGap;
+        L.sliderLabel = new float[] { L.x, sliderLabelY, L.w, LABEL_H };
+        float barsBottom = sliderLabelY + LABEL_H + dockGap;
         L.bars = new float[n][4];
-        float top = L.y + sliderH + dockGap + barsH;
         for (int i = 0; i < n; i++) {
-            float by = top - (i + 1) * barH - i * barGap;
+            float by = barsBottom + (n - 1 - i) * (barH + barGap);
             L.bars[i] = new float[] { L.x, by, L.w, barH };
         }
+        float barsLabelY = barsBottom + barsH + 2f;
+        L.barsLabel = new float[] { L.x, barsLabelY, L.w, LABEL_H };
+        L.y = sliderY;
+        L.h = (barsLabelY + LABEL_H) - sliderY;
         L.tickX = L.x + L.w * 0.5f;
         float pip = pipFromLeft;
         if (Float.isNaN(pip) || Float.isInfinite(pip)) pip = 0.5f;
@@ -258,6 +259,26 @@ public final class PvpFleetStrength {
         if (pip > 1f) pip = 1f;
         L.pipX = L.x + pip * L.w;
         return L;
+    }
+
+    /** Pure: index of the bar under the mouse, -2 for the slider, -1 when outside. */
+    public static int hoverTarget(Layout L, float mx, float my) {
+        if (L == null) return -1;
+        if (L.bars != null) {
+            for (int i = 0; i < L.bars.length; i++) {
+                float[] b = L.bars[i];
+                if (mx >= b[0] && mx <= b[0] + b[2] && my >= b[1] - 2f && my <= b[1] + b[3] + 2f) return i;
+            }
+        }
+        if (L.barsLabel != null && inside(L.barsLabel, mx, my)) return 0;
+        if (L.slider != null && mx >= L.slider[0] && mx <= L.slider[0] + L.slider[2]
+                && my >= L.slider[1] - 3f && my <= L.slider[1] + L.slider[3] + 3f) return -2;
+        if (L.sliderLabel != null && inside(L.sliderLabel, mx, my)) return -2;
+        return -1;
+    }
+
+    private static boolean inside(float[] b, float mx, float my) {
+        return mx >= b[0] && mx <= b[0] + b[2] && my >= b[1] && my <= b[1] + b[3];
     }
 
     public static boolean overlaps(float[] a, float[] b) {

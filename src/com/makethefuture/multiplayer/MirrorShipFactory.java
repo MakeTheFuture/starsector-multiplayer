@@ -26,6 +26,7 @@ import com.fs.starfarer.api.combat.ShipAPI;
 import com.fs.starfarer.api.combat.ShipCommand;
 import com.fs.starfarer.api.combat.ShipHullSpecAPI;
 import com.fs.starfarer.api.combat.ShipSystemAPI;
+import com.fs.starfarer.api.combat.ShipEngineControllerAPI.ShipEngineAPI;
 import com.fs.starfarer.api.combat.ShipVariantAPI;
 import com.fs.starfarer.api.combat.WeaponAPI;
 import com.fs.starfarer.api.combat.WeaponGroupAPI;
@@ -92,6 +93,16 @@ public final class MirrorShipFactory {
         public final float hull;
         public final float armor;
         public final int flags;
+        /** 1.1.0 child-module fidelity: flux fractions (-1 = not synced). */
+        public float hardFlux = -1f;
+        public float softFlux = -1f;
+        /** Child turret angles encoded as weaponIndex:deg/weaponIndex:deg (world degrees). */
+        public String weaponAngles = "";
+        public String firingBits = "";
+        public String disabledWeapons = "";
+        public String disabledEngines = "";
+        /** Exact directional armor grid of this child module. */
+        public String armorGrid = "";
 
         public ModuleStateData(String slotOrIdx, float hull, float armor, int flags) {
             this.slotOrIdx = slotOrIdx == null ? "" : slotOrIdx;
@@ -135,6 +146,14 @@ public final class MirrorShipFactory {
         void setAngularVelocity(float angVel);
         void setHitpoints(float hp);
         void applyArmorFraction(float armorFraction);
+        /** 1.1.0: apply the exact directional armor grid; false when no grid was sent. */
+        default boolean applyArmorGrid(String armorGrid) { return false; }
+        default void applyWeaponFiringBits(String firingBits, int firingMask, int firingGroupsMask) {
+            applyWeaponFiring(firingMask, firingGroupsMask);
+        }
+        default void applyDisabledWeapons(String disabledBits) {}
+        default void applyDisabledEngines(String disabledBits) {}
+        default void applySystemCharges(int ammo, float cooldownRemaining, float reloadProgress) {}
         void setFlux(float hardFlux, float currFlux);
         void setRetreating(boolean retreating);
         void applyShield(boolean on, float shieldFacing);
@@ -256,7 +275,19 @@ public final class MirrorShipFactory {
                 float h = Float.parseFloat(p[1].trim());
                 float a = Float.parseFloat(p[2].trim());
                 int fl = Integer.parseInt(p[3].trim());
-                out.add(new ModuleStateData(key, clamp01(h), clamp01(a), fl));
+                ModuleStateData md = new ModuleStateData(key, clamp01(h), clamp01(a), fl);
+                if (p.length >= 6) {
+                    try {
+                        md.hardFlux = Float.parseFloat(p[4].trim());
+                        md.softFlux = Float.parseFloat(p[5].trim());
+                    } catch (NumberFormatException ignored) {}
+                }
+                if (p.length >= 7) md.weaponAngles = p[6].trim().replace('/', '~').replace('@', ':');
+                if (p.length >= 8) md.firingBits = p[7].trim();
+                if (p.length >= 9) md.disabledWeapons = p[8].trim();
+                if (p.length >= 10) md.disabledEngines = p[9].trim();
+                if (p.length >= 11) md.armorGrid = p[10].trim();
+                out.add(md);
             } catch (NumberFormatException ignored) {}
         }
         return out;
@@ -333,7 +364,9 @@ public final class MirrorShipFactory {
             if (Math.abs(ship.getHitpoints() - wantHp) > 1f) ship.setHitpoints(wantHp);
         }
 
-        ship.applyArmorFraction(clamp01(st.armor));
+        // 1.1.0: exact directional armor grid. Never smear a ship-wide average across cells: when no grid
+        // was sent, leave the local armor grid untouched instead of overwriting directional damage.
+        ship.applyArmorGrid(st.armorGrid);
 
         if (st.cr >= 0f) {
             ship.setCurrentCR(clamp01(st.cr));
@@ -380,7 +413,10 @@ public final class MirrorShipFactory {
             }
         }
 
-        ship.applyWeaponFiring(st.firing, st.firingGroups);
+        ship.applyWeaponFiringBits(st.firingBits, st.firing, st.firingGroups);
+        ship.applyDisabledWeapons(st.disabledWeapons);
+        ship.applyDisabledEngines(st.disabledEngines);
+        ship.applySystemCharges(st.systemAmmo, st.systemCooldown, st.systemReload);
 
         // Multi-module child ship states (stations, dreadnoughts, modded multi-module capitals).
         if (st.modules != null && !st.modules.isEmpty()) {
@@ -522,6 +558,8 @@ public final class MirrorShipFactory {
         float max = s.getMaxHitpoints();
         st.hull = max > 0f ? clamp01(s.getHitpoints() / max) : 0f;
         st.armor = captureArmorFraction(s);
+        st.armorGrid = captureArmorGrid(s);
+        captureSystemCharges(s, st);
         try { st.cr = clamp01(s.getCurrentCR()); } catch (RuntimeException ignored) { st.cr = -1f; }
         try {
             float mf = s.getFluxTracker().getMaxFlux();
@@ -566,6 +604,9 @@ public final class MirrorShipFactory {
             if (aim != null) { st.aimX = aim.x; st.aimY = aim.y; }
         } catch (RuntimeException ignored) {}
         st.firing = firing;
+        st.firingBits = captureFiringBits(s);
+        st.disabledWeapons = captureDisabledWeaponBits(s);
+        st.disabledEngines = captureDisabledEngineBits(s);
         st.ammo = ammoSb.toString();
         st.weaponAngles = angleSb.toString();
         int firingGroups = 0;
@@ -634,6 +675,24 @@ public final class MirrorShipFactory {
                 if (m.getShield() != null && m.getShield().isOn()) mf |= CombatProtocol.F_SHIELD;
                 if (sb.length() > 0) sb.append('~');
                 sb.append(id).append(':').append(round2(mh)).append(':').append(round2(ma)).append(':').append(mf);
+                // 1.1.0: child flux, turret angles, firing, EMP-disabled weapons/engines, directional armor grid.
+                float hard = -1f, soft = -1f;
+                try {
+                    float mfm = m.getFluxTracker().getMaxFlux();
+                    if (mfm > 0f) {
+                        hard = clamp01(m.getFluxTracker().getHardFlux() / mfm);
+                        soft = clamp01((m.getFluxTracker().getCurrFlux() - m.getFluxTracker().getHardFlux()) / mfm);
+                    } else {
+                        hard = 0f; soft = 0f;
+                    }
+                } catch (RuntimeException ignored) {}
+                String angles = captureWeaponAngles(m).replace('~', '/').replace(':', '@');
+                sb.append(':').append(hard < 0f ? "-1" : round2(hard)).append(':').append(soft < 0f ? "-1" : round2(soft))
+                  .append(':').append(angles)
+                  .append(':').append(captureFiringBits(m))
+                  .append(':').append(captureDisabledWeaponBits(m))
+                  .append(':').append(captureDisabledEngineBits(m))
+                  .append(':').append(captureArmorGrid(m));
             }
             return sb.toString();
         } catch (RuntimeException ignored) {
@@ -1043,7 +1102,39 @@ public final class MirrorShipFactory {
             @Override public void setAngularVelocity(float angVel) { s.setAngularVelocity(angVel); }
             @Override public void setHitpoints(float hp) { s.setHitpoints(hp); }
             @Override public void applyArmorFraction(float armorFraction) {
-                applyArmorFractionToShip(s, armorFraction);
+                // 1.1.0: intentionally does not smear an average across the grid (Vanilla Combat Parity Rule).
+            }
+            @Override public boolean applyArmorGrid(String armorGrid) {
+                return applyArmorGridToShip(s, armorGrid);
+            }
+            @Override public void applyWeaponFiringBits(String firingBits, int firingMask, int firingGroupsMask) {
+                if (firingBits != null && !firingBits.isEmpty()) {
+                    try {
+                        List<WeaponAPI> ws = s.getAllWeapons();
+                        if (ws != null) {
+                            for (int wi = 0; wi < ws.size(); wi++) {
+                                if (bitAt(firingBits, wi)) {
+                                    WeaponAPI w = ws.get(wi);
+                                    if (w != null) w.setForceFireOneFrame(true);
+                                }
+                            }
+                        }
+                    } catch (RuntimeException ignored) {}
+                    return;
+                }
+                if (firingBits != null && firingMask == 0 && firingGroupsMask != 0) {
+                    applyWeaponFiring(0, firingGroupsMask);
+                    return;
+                }
+                if (firingBits == null || firingBits.isEmpty()) {
+                    // Empty bitset means nothing is firing (or a legacy sender): fall back to the legacy masks.
+                    applyWeaponFiring(firingMask, firingGroupsMask);
+                }
+            }
+            @Override public void applyDisabledWeapons(String disabledBits) { applyDisabledWeaponsToShip(s, disabledBits); }
+            @Override public void applyDisabledEngines(String disabledBits) { applyDisabledEnginesToShip(s, disabledBits); }
+            @Override public void applySystemCharges(int ammo, float cooldownRemaining, float reloadProgress) {
+                applySystemChargesToShip(s, ammo, cooldownRemaining, reloadProgress);
             }
             @Override public void setFlux(float hardFlux, float currFlux) {
                 try {
@@ -1203,7 +1294,8 @@ public final class MirrorShipFactory {
                         float want = CombatProtocol.hullToSet(maxH, mod.hull);
                         if (Math.abs(target.getHitpoints() - want) > 1f) target.setHitpoints(want);
                     }
-                    applyArmorFractionToShip(target, mod.armor);
+                    applyArmorGridToShip(target, mod.armorGrid);
+                    applyChildFidelity(target, mod);
                     if (target.getShield() != null) {
                         boolean sh = (mod.flags & CombatProtocol.F_SHIELD) != 0;
                         if (sh && target.getShield().isOff()) target.getShield().toggleOn();
@@ -1353,6 +1445,304 @@ public final class MirrorShipFactory {
             }
             s.syncWithArmorGridState();
         } catch (RuntimeException ignored) {}
+    }
+
+
+    // ------------------------------------------------------------------ 1.1.0 combat fidelity codecs
+
+    /** Max armor grid dimension accepted from the network (defensive bound against malicious sizes). */
+    public static final int MAX_ARMOR_GRID_DIM = 128;
+
+    /**
+     * Lossless directional armor grid encoding: "WxH_" + runs "count_hexbits" joined by "_", where hexbits is
+     * the exact IEEE-754 bit pattern of the cell armor value. Cell order is x-major (grid[x][y]).
+     */
+    public static String encodeArmorGrid(float[][] g) {
+        if (g == null || g.length == 0 || g.length > MAX_ARMOR_GRID_DIM) return "";
+        int w = g.length;
+        int h = 0;
+        for (float[] col : g) if (col != null) h = Math.max(h, col.length);
+        if (h == 0 || h > MAX_ARMOR_GRID_DIM) return "";
+        StringBuilder sb = new StringBuilder();
+        sb.append(w).append('x').append(h);
+        int runBits = 0;
+        int runLen = 0;
+        boolean have = false;
+        for (int x = 0; x < w; x++) {
+            for (int y = 0; y < h; y++) {
+                float v = (g[x] != null && y < g[x].length) ? g[x][y] : 0f;
+                int bits = Float.floatToRawIntBits(v);
+                if (have && bits == runBits) {
+                    runLen++;
+                } else {
+                    if (have) sb.append('_').append(runLen).append('_').append(Integer.toHexString(runBits));
+                    runBits = bits;
+                    runLen = 1;
+                    have = true;
+                }
+            }
+        }
+        if (have) sb.append('_').append(runLen).append('_').append(Integer.toHexString(runBits));
+        return sb.toString();
+    }
+
+    /** Decodes {@link #encodeArmorGrid}. Returns null for empty/malformed input. */
+    public static float[][] decodeArmorGrid(String raw) {
+        if (raw == null || raw.isEmpty()) return null;
+        try {
+            String[] parts = raw.split("_", -1);
+            if (parts.length < 3) return null;
+            int xi = parts[0].indexOf('x');
+            if (xi <= 0) return null;
+            int w = Integer.parseInt(parts[0].substring(0, xi));
+            int h = Integer.parseInt(parts[0].substring(xi + 1));
+            if (w <= 0 || h <= 0 || w > MAX_ARMOR_GRID_DIM || h > MAX_ARMOR_GRID_DIM) return null;
+            float[][] g = new float[w][h];
+            int idx = 0;
+            int total = w * h;
+            for (int i = 1; i + 1 < parts.length; i += 2) {
+                int count = Integer.parseInt(parts[i]);
+                int bits = (int) Long.parseLong(parts[i + 1], 16);
+                if (count <= 0) return null;
+                float v = Float.intBitsToFloat(bits);
+                for (int k = 0; k < count; k++) {
+                    if (idx >= total) return null;
+                    g[idx / h][idx % h] = v;
+                    idx++;
+                }
+            }
+            if (idx != total) return null;
+            return g;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Hex bitset: bit i set when bits[i] is true. Trailing zero nibbles are trimmed. */
+    public static String encodeBits(boolean[] bits) {
+        if (bits == null || bits.length == 0) return "";
+        int nibbles = (bits.length + 3) / 4;
+        char[] out = new char[nibbles];
+        boolean any = false;
+        for (int n = 0; n < nibbles; n++) {
+            int v = 0;
+            for (int b = 0; b < 4; b++) {
+                int i = n * 4 + b;
+                if (i < bits.length && bits[i]) v |= (1 << b);
+            }
+            if (v != 0) any = true;
+            out[n] = Character.forDigit(v, 16);
+        }
+        if (!any) return "";
+        int end = nibbles;
+        while (end > 1 && out[end - 1] == '0') end--;
+        return new String(out, 0, end);
+    }
+
+    public static boolean bitAt(String hex, int i) {
+        if (hex == null || i < 0) return false;
+        int n = i / 4;
+        if (n >= hex.length()) return false;
+        int v = Character.digit(hex.charAt(n), 16);
+        if (v < 0) return false;
+        return (v & (1 << (i % 4))) != 0;
+    }
+
+    public static String captureArmorGrid(ShipAPI s) {
+        try {
+            ArmorGridAPI ag = s == null ? null : s.getArmorGrid();
+            if (ag == null) return "";
+            return encodeArmorGrid(ag.getGrid());
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    /** Writes every synced cell exactly; returns true when a grid was applied. */
+    public static boolean applyArmorGridToShip(ShipAPI s, String raw) {
+        float[][] want = decodeArmorGrid(raw);
+        if (want == null || s == null) return false;
+        try {
+            ArmorGridAPI ag = s.getArmorGrid();
+            if (ag == null) return false;
+            float[][] g = ag.getGrid();
+            if (g == null) return false;
+            boolean changed = false;
+            for (int x = 0; x < g.length && x < want.length; x++) {
+                if (g[x] == null || want[x] == null) continue;
+                for (int y = 0; y < g[x].length && y < want[x].length; y++) {
+                    float v = want[x][y];
+                    if (Float.isNaN(v) || Float.isInfinite(v)) continue;
+                    if (v < 0f) v = 0f;
+                    if (g[x][y] != v) {
+                        ag.setArmorValue(x, y, v);
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) s.syncWithArmorGridState();
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    static String captureFiringBits(ShipAPI s) {
+        try {
+            List<WeaponAPI> ws = s.getAllWeapons();
+            if (ws == null) return "";
+            boolean[] b = new boolean[ws.size()];
+            for (int i = 0; i < ws.size(); i++) b[i] = ws.get(i) != null && ws.get(i).isFiring();
+            return encodeBits(b);
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    static String captureDisabledWeaponBits(ShipAPI s) {
+        try {
+            List<WeaponAPI> ws = s.getAllWeapons();
+            if (ws == null) return "";
+            boolean[] b = new boolean[ws.size()];
+            for (int i = 0; i < ws.size(); i++) {
+                WeaponAPI w = ws.get(i);
+                b[i] = w != null && (w.isDisabled() || w.isPermanentlyDisabled());
+            }
+            return encodeBits(b);
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    static String captureDisabledEngineBits(ShipAPI s) {
+        try {
+            if (s.getEngineController() == null) return "";
+            List<ShipEngineAPI> es = s.getEngineController().getShipEngines();
+            if (es == null) return "";
+            boolean[] b = new boolean[es.size()];
+            for (int i = 0; i < es.size(); i++) {
+                ShipEngineAPI e = es.get(i);
+                b[i] = e != null && (e.isDisabled() || e.isPermanentlyDisabled());
+            }
+            return encodeBits(b);
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    static String captureWeaponAngles(ShipAPI s) {
+        StringBuilder angleSb = new StringBuilder();
+        try {
+            List<WeaponAPI> ws = s.getAllWeapons();
+            if (ws == null) return "";
+            for (int i = 0; i < ws.size(); i++) {
+                WeaponAPI w = ws.get(i);
+                if (w == null) continue;
+                if (!w.isDecorative() && w.getArc() > 0f) {
+                    int deg = Math.round(CombatProtocol.normalizeAngle(w.getCurrAngle())) % 360;
+                    if (angleSb.length() > 0) angleSb.append('~');
+                    angleSb.append(i).append(':').append(deg);
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        return angleSb.toString();
+    }
+
+    static void captureSystemCharges(ShipAPI s, ShipState st) {
+        try {
+            ShipSystemAPI sys = s.getSystem();
+            if (sys == null) return;
+            st.systemAmmo = sys.getAmmo();
+            st.systemCooldown = sys.getCooldownRemaining();
+            st.systemReload = sys.getAmmoReloadProgress();
+        } catch (RuntimeException ignored) {}
+    }
+
+    static void applyDisabledWeaponsToShip(ShipAPI s, String bits) {
+        if (s == null || bits == null) return;
+        try {
+            List<WeaponAPI> ws = s.getAllWeapons();
+            if (ws == null) return;
+            for (int i = 0; i < ws.size(); i++) {
+                WeaponAPI w = ws.get(i);
+                if (w == null) continue;
+                boolean want = bitAt(bits, i);
+                boolean cur = w.isDisabled() || w.isPermanentlyDisabled();
+                if (want && !cur) w.disable(true);
+                else if (!want && cur && !w.isPermanentlyDisabled()) w.repair();
+            }
+        } catch (RuntimeException ignored) {}
+    }
+
+    static void applyDisabledEnginesToShip(ShipAPI s, String bits) {
+        if (s == null || bits == null) return;
+        try {
+            if (s.getEngineController() == null) return;
+            List<ShipEngineAPI> es = s.getEngineController().getShipEngines();
+            if (es == null) return;
+            for (int i = 0; i < es.size(); i++) {
+                ShipEngineAPI e = es.get(i);
+                if (e == null) continue;
+                boolean want = bitAt(bits, i);
+                boolean cur = e.isDisabled() || e.isPermanentlyDisabled();
+                if (want && !cur) e.disable(true);
+                else if (!want && cur && !e.isPermanentlyDisabled()) e.repair();
+            }
+        } catch (RuntimeException ignored) {}
+    }
+
+    static void applySystemChargesToShip(ShipAPI s, int ammo, float cooldown, float reload) {
+        if (s == null) return;
+        try {
+            ShipSystemAPI sys = s.getSystem();
+            if (sys == null) return;
+            if (ammo >= 0 && sys.getAmmo() != ammo) sys.setAmmo(ammo);
+            if (cooldown >= 0f && !Float.isNaN(cooldown) && Math.abs(sys.getCooldownRemaining() - cooldown) > 0.05f) {
+                sys.setCooldownRemaining(cooldown);
+            }
+            if (reload >= 0f && !Float.isNaN(reload) && Math.abs(sys.getAmmoReloadProgress() - reload) > 0.01f) {
+                sys.setAmmoReloadProgress(reload);
+            }
+        } catch (RuntimeException ignored) {}
+    }
+
+
+    /** 1.1.0: child-module flux, turret angles, firing state, and EMP-disabled weapons/engines. */
+    static void applyChildFidelity(ShipAPI target, ModuleStateData mod) {
+        if (target == null || mod == null) return;
+        try {
+            if (mod.hardFlux >= 0f && mod.softFlux >= 0f && target.getFluxTracker() != null) {
+                float mf = target.getFluxTracker().getMaxFlux();
+                if (mf > 0f) {
+                    float hard = clamp01(mod.hardFlux) * mf;
+                    float curr = Math.min(mf, (clamp01(mod.hardFlux) + clamp01(mod.softFlux)) * mf);
+                    if (Math.abs(target.getFluxTracker().getHardFlux() - hard) > 1f) target.getFluxTracker().setHardFlux(hard);
+                    if (Math.abs(target.getFluxTracker().getCurrFlux() - curr) > 1f) target.getFluxTracker().setCurrFlux(curr);
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        try {
+            List<WeaponAPI> ws = target.getAllWeapons();
+            if (ws != null) {
+                if (mod.weaponAngles != null && !mod.weaponAngles.isEmpty()) {
+                    for (Map.Entry<Integer, Float> e : parseWeaponAngles(mod.weaponAngles).entrySet()) {
+                        int idx = e.getKey().intValue();
+                        if (idx < 0 || idx >= ws.size()) continue;
+                        WeaponAPI w = ws.get(idx);
+                        if (w != null && !w.isDecorative()) {
+                            w.setSuspendAutomaticTurning(true);
+                            w.setCurrAngle(e.getValue().floatValue());
+                        }
+                    }
+                }
+                for (int i = 0; i < ws.size(); i++) {
+                    WeaponAPI w = ws.get(i);
+                    if (w != null && bitAt(mod.firingBits, i)) w.setForceFireOneFrame(true);
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        applyDisabledWeaponsToShip(target, mod.disabledWeapons);
+        applyDisabledEnginesToShip(target, mod.disabledEngines);
     }
 
     private static String cleanToken(String s) {
