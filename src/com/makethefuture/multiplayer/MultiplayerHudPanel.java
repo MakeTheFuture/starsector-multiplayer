@@ -59,7 +59,8 @@ public final class MultiplayerHudPanel {
     public static final float RIDER_INDENT = 8f;
     public static final float MARGIN_RIGHT = 8f;
     /** Top-right corner margin matching MARGIN_RIGHT so the Players panel stays tucked in the corner. */
-    public static final float MARGIN_TOP = 8f;
+    /** Clears Starsector's top-center status ('Game paused') and top-right version/FPS strip at 100%/125%/150% scaling. */
+    public static final float MARGIN_TOP = 38f;
     /** Bottom edge of the top status banner band, measured from the top of the screen. */
     public static final float TOP_BANNER_BOTTOM = 76f;
     /** Starsector hyperspace units per light-year (Misc.getUnitsPerLightYear()). */

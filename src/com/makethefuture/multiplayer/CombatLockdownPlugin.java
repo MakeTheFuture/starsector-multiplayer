@@ -119,9 +119,12 @@ public class CombatLockdownPlugin extends BaseEveryFrameCombatPlugin {
                     for (InputEventAPI e : events) {
                         if (e == null || e.isConsumed() || !e.isKeyboardEvent() || !e.isKeyDownEvent()) continue;
                         if (e.getEventValue() == Keyboard.KEY_SPACE) {
+                            // Read event data BEFORE consume(): Starsector throws RuntimeException if
+                            // any getter (including isRepeat()) is called on a consumed InputEvent.
+                            boolean repeat = e.isRepeat();
                             e.consume();
                             // 1.1.0 Time-Control Matrix: co-op combat pauses for anyone; PvP needs everyone.
-                            if (!e.isRepeat()) {
+                            if (!repeat) {
                                 CombatPauseController.get().onSpacePressed(session, LiveCombatController.get(),
                                         System.currentTimeMillis());
                             }
