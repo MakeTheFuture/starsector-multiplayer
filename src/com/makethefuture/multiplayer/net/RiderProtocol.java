@@ -1,6 +1,7 @@
 package com.makethefuture.multiplayer.net;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -34,6 +35,13 @@ public final class RiderProtocol {
     public static final String RIDER_REFIT = "RIDER_REFIT";
     /** Guest -> Host: reports post-battle hull, CR, destruction/disabled state, and refit for the rider ship. */
     public static final String RIDER_COMBAT_RESULT = "RIDER_COMBAT_RESULT";
+    /** Guest -> Host: rider character (C) personal combat skills, portrait, name, personality, and level. */
+    public static final String RIDER_OFFICER_SYNC = "RIDER_OFFICER_SYNC";
+
+    /** Memory flag on a Host-side PersonAPI marking it as a rider's officer captain (value: owner nodeId/peerId). */
+    public static final String MEM_RIDER_OFFICER_NODE = "$mp_rider_officer_node";
+    /** Person id prefix for Host-side rider officer captains. */
+    public static final String RIDER_OFFICER_ID_PREFIX = "mp_rider_officer_";
 
     /** Optional hull-size preferences in the Join Game menu (zero hardcoded vanilla hull IDs). */
     public static final String PREF_AUTO = "";
@@ -54,6 +62,7 @@ public final class RiderProtocol {
                 || RIDER_REJOIN_CHECK.equals(type)
                 || RIDER_REJOIN_STATUS.equals(type)
                 || RIDER_REJOIN_CHOICE.equals(type)
+                || RIDER_OFFICER_SYNC.equals(type)
                 || SharedFleetProtocol.isSharedFleetMessage(type);
     }
 
@@ -650,6 +659,121 @@ public final class RiderProtocol {
             r.ownerKey = m.get("owner", "");
             r.ship = new RememberedShipStatus(m.get("status", ""), m.get(KEY_RIDER_SHIP_ID, ""),
                     m.get("name", ""), m.get("hull", ""));
+            return r;
+        }
+    }
+
+    /**
+     * Personal combat skills are exactly the skills vanilla marks as combat-officer skills
+     * (SkillSpecAPI.isCombatOfficerSkill(), the "combat officer" column of skill_data.csv).
+     * Fleet-wide admiral/campaign skills are never combat-officer skills, so they never reach a rider officer.
+     * Unknown skills (no spec) are excluded.
+     */
+    public static boolean isPersonalCombatSkill(boolean specKnown, boolean combatOfficerSkill, float level) {
+        return specKnown && combatOfficerSkill && level > 0f;
+    }
+
+    /** Encodes skillId=level pairs separated by '~'. */
+    public static String encodeSkillLevels(Map<String, Float> skills) {
+        if (skills == null || skills.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, Float> e : skills.entrySet()) {
+            if (e.getKey() == null || e.getKey().trim().isEmpty() || e.getValue() == null) continue;
+            if (sb.length() > 0) sb.append('~');
+            sb.append(e.getKey().trim().replace('~', '_').replace('=', '_'));
+            sb.append('=').append(e.getValue().floatValue());
+        }
+        return sb.toString();
+    }
+
+    public static Map<String, Float> decodeSkillLevels(String encoded) {
+        Map<String, Float> out = new LinkedHashMap<String, Float>();
+        if (encoded == null || encoded.trim().isEmpty()) return out;
+        for (String part : encoded.split("~")) {
+            int eq = part.indexOf('=');
+            if (eq <= 0) continue;
+            String id = part.substring(0, eq).trim();
+            if (id.isEmpty()) continue;
+            try {
+                float lvl = Float.parseFloat(part.substring(eq + 1).trim());
+                if (lvl > 0f) out.put(id, Float.valueOf(Math.min(2f, lvl)));
+            } catch (NumberFormatException ignored) {}
+        }
+        return out;
+    }
+
+    /** Stable PersonAPI id for a rider officer captain. */
+    public static String riderOfficerPersonId(String ownerKey) {
+        String k = ownerKey == null ? "" : ownerKey.trim();
+        return RIDER_OFFICER_ID_PREFIX + k.replaceAll("[^A-Za-z0-9_\\-]", "_");
+    }
+
+    /** True when a person id or memory flag identifies a rider officer captain. */
+    public static boolean isRiderOfficerIdentity(String personId, String memoryNode) {
+        if (memoryNode != null && !memoryNode.trim().isEmpty()) return true;
+        return personId != null && personId.startsWith(RIDER_OFFICER_ID_PREFIX);
+    }
+
+    /**
+     * Cap and salary invariant: vanilla counts officers and charges officer payroll only from
+     * FleetDataAPI.getOfficersCopy(). A rider officer assigned with setCaptain only is absent from that list.
+     */
+    public static boolean riderOfficerExemptFromCapAndSalary(boolean assignedWithSetCaptainOnly, boolean presentInOfficerPool) {
+        return assignedWithSetCaptainOnly && !presentInOfficerPool;
+    }
+
+    /** Pool-leak sweep: officer-pool entries that are tagged rider officers and must be removed. */
+    public static List<String> riderOfficersLeakedIntoPool(List<String> poolPersonIds, Set<String> taggedRiderOfficerIds) {
+        List<String> out = new ArrayList<String>();
+        if (poolPersonIds == null || taggedRiderOfficerIds == null) return out;
+        for (String id : poolPersonIds) {
+            if (id != null && (taggedRiderOfficerIds.contains(id) || id.startsWith(RIDER_OFFICER_ID_PREFIX))) out.add(id);
+        }
+        return out;
+    }
+
+    /** Disconnect cleanup applies to every Host choice: Keep, Keep & Mothball, and Remove. */
+    public static boolean shouldUnassignRiderOfficerOnDisconnect(String disconnectChoice) {
+        return true;
+    }
+
+    /** Guest -> Host rider officer character payload. */
+    public static final class RiderOfficerSync {
+        public String riderPeerId = "";
+        public String nodeId = "";
+        public String displayName = "";
+        public String portraitId = "";
+        public String personality = "";
+        public int level = 1;
+        public Map<String, Float> combatSkills = new LinkedHashMap<String, Float>();
+
+        public String fingerprint() {
+            return displayName + "|" + portraitId + "|" + personality + "|" + level + "|" + encodeSkillLevels(combatSkills);
+        }
+
+        public MultiplayerMessage toMessage(String toPeerId) {
+            MultiplayerMessage m = new MultiplayerMessage(RIDER_OFFICER_SYNC);
+            if (toPeerId != null && !toPeerId.isEmpty()) m.put("to", toPeerId);
+            m.put("peer", riderPeerId == null ? "" : riderPeerId);
+            m.put("node", nodeId == null ? "" : nodeId);
+            m.put("name", displayName == null ? "" : displayName);
+            m.put("portrait", portraitId == null ? "" : portraitId);
+            m.put("pers", personality == null ? "" : personality);
+            m.put("lvl", Math.max(0, level));
+            m.put("skills", encodeSkillLevels(combatSkills));
+            return m;
+        }
+
+        public static RiderOfficerSync fromMessage(MultiplayerMessage m) {
+            RiderOfficerSync r = new RiderOfficerSync();
+            if (m == null) return r;
+            r.riderPeerId = m.get("peer", m.get("from", ""));
+            r.nodeId = m.get("node", "");
+            r.displayName = m.get("name", "");
+            r.portraitId = m.get("portrait", "");
+            r.personality = m.get("pers", "");
+            r.level = Math.max(0, m.getInt("lvl", 1));
+            r.combatSkills = decodeSkillLevels(m.get("skills", ""));
             return r;
         }
     }
