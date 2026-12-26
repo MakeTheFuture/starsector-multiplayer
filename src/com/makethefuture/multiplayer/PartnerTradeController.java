@@ -891,7 +891,7 @@ public final class PartnerTradeController {
 
     // ------------------------------------------------------------------ descriptions
 
-    /** Plain description of goods, e.g. "5,000 credits, 20 supplies and 1 ship". */
+    /** Plain description of goods, e.g. "5,000 credits, 20 supplies and ISS Midnight (Wolf-class)". */
     public static String describe(Bundle b) {
         if (b == null || b.isEmpty()) return "";
         List<String> parts = new ArrayList<String>();
@@ -909,8 +909,9 @@ public final class PartnerTradeController {
         if (itemEntries.size() > shown) {
             parts.add((itemEntries.size() - shown) + " more item types");
         }
-        int ships = b.shipCount();
-        if (ships > 0) parts.add(ships == 1 ? "1 ship" : ships + " ships");
+        for (Entry e : b.entries) {
+            if (e.kind == 's') parts.add(ShipTradeLabel.format(e));
+        }
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < parts.size(); i++) {
             if (i > 0) sb.append(i == parts.size() - 1 ? " and " : ", ");
