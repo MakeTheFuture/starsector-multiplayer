@@ -24,6 +24,7 @@ import com.makethefuture.multiplayer.net.TradeProtocol.ShipDesign;
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.campaign.CampaignFleetAPI;
 import com.fs.starfarer.api.campaign.CampaignUIAPI;
+import com.fs.starfarer.api.campaign.InteractionDialogAPI;
 import com.fs.starfarer.api.campaign.CargoAPI;
 import com.fs.starfarer.api.campaign.LocationAPI;
 import com.fs.starfarer.api.campaign.rules.MemoryAPI;
@@ -122,6 +123,16 @@ public final class RiderFleetController {
 
     public synchronized boolean isLocalAssignmentApplied() {
         return localAssignmentApplied;
+    }
+
+    /** Host side: peer ids currently held while a returning rider chooses how to rejoin. */
+    public synchronized java.util.Map<String, Long> getRejoinChoiceHolds() {
+        return new LinkedHashMap<String, Long>(rejoinChoiceHolds);
+    }
+
+    /** Configured hold timeout in milliseconds (180 seconds). */
+    public static long getRejoinChoiceTimeoutMs() {
+        return REJOIN_CHOICE_TIMEOUT_MS;
     }
 
     /** Host side: returns a snapshot map of shipId -> ownerPeerId for all active rider ships. */
@@ -468,8 +479,13 @@ public final class RiderFleetController {
             advanceHost(sector, session);
         } else if (session.isLinked()) {
             advanceGuest(sector, session, partnerRegistry);
-        } else if (localRiderActive) {
-            onDisconnect();
+        } else {
+            if (localRiderActive) onDisconnect();
+            // Guest campaign ticks do not run while unlinked, so clear the once-per-connection
+            // rejoin choice here. Otherwise a later reconnect never offers the choice again.
+            rejoinChoiceOffered = false;
+            activeRejoinChoiceDialog = null;
+            rejoinChoiceWasLinked = false;
         }
     }
 
@@ -1121,7 +1137,20 @@ public final class RiderFleetController {
         RememberedShipStatus st = session.getRiderRejoinStatus();
         if (!RiderRejoinChoiceDialogPlugin.shouldOffer(st)) return;
         CampaignUIAPI ui = sector.getCampaignUI();
-        if (ui == null || ui.isShowingDialog() || ui.isShowingMenu() || sector.getPlayerFleet() == null) return;
+        if (ui == null || ui.isShowingMenu() || sector.getPlayerFleet() == null) return;
+        // Vanilla help pop-ups (for example the over-capacity cargo warning) set isShowingDialog()
+        // without opening an interaction dialog. Those must not block the returning-rider choice.
+        // An interaction dialog does block it, except the guest fleet setup dialog, which a rider
+        // should not be kept behind.
+        InteractionDialogAPI open = ui.getCurrentInteractionDialog();
+        if (open != null) {
+            if (open.getPlugin() instanceof GuestFleetSetupDialogPlugin) {
+                open.dismiss();
+                if (ui.getCurrentInteractionDialog() != null) return;
+            } else {
+                return;
+            }
+        }
         RiderRejoinChoiceDialogPlugin d = new RiderRejoinChoiceDialogPlugin(st);
         if (ui.showInteractionDialog(d, sector.getPlayerFleet())) {
             activeRejoinChoiceDialog = d;
