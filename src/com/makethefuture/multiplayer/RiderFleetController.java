@@ -480,7 +480,11 @@ public final class RiderFleetController {
         } else if (session.isLinked()) {
             advanceGuest(sector, session, partnerRegistry);
         } else {
-            if (localRiderActive) onDisconnect();
+            if (localRiderActive) {
+                onDisconnect();
+            } else {
+                releaseRiderNoEngaging("session not linked");
+            }
             // Guest campaign ticks do not run while unlinked, so clear the once-per-connection
             // rejoin choice here. Otherwise a later reconnect never offers the choice again.
             rejoinChoiceOffered = false;
@@ -1059,7 +1063,11 @@ public final class RiderFleetController {
     }
 
     private void advanceGuest(SectorAPI sector, MultiplayerSession session, PartnerFleetRegistry partnerRegistry) {
-        if (!isLocalRider()) return;
+        if (!isLocalRider()) {
+            // Switched back to Own Fleet while still linked: stop refreshing so the last timer expires.
+            releaseRiderNoEngaging("guest is not riding");
+            return;
+        }
         CampaignFleetAPI pf = sector.getPlayerFleet();
         if (pf == null) return;
 
@@ -1161,7 +1169,63 @@ public final class RiderFleetController {
         }
     }
 
+    /**
+     * Seconds passed to vanilla setNoEngaging(float) on every rider tick. Vanilla turns this into a
+     * fade-in timer, so canBeEngaged() stays false for about this long after the last refresh.
+     * Short on purpose: if a refresh is ever missed the protection still bridges many frames, and once the
+     * rider leaves, the timer runs out within about a second.
+     */
+    static final float RIDER_NO_ENGAGING_REFRESH_SECONDS = 1.0f;
+
+    /** True between the first refresh while riding and the release on disembark / disconnect. */
+    private boolean riderNoEngagingHeld = false;
+    private boolean riderNoEngagingRefreshFailed = false;
+
+    /**
+     * Guest side: keep vanilla's no-engagement timer topped up on the rider's hidden local fleet so
+     * BaseLocation combat initiation (which skips any fleet whose canBeEngaged() is false)
+     * cannot start an encounter between an NPC patrol and the rider's shell.
+     * setNoEngaging(float) is public on CampaignFleetAPI, so no reflection is needed.
+     * Logs only on the transition into the protected state.
+     */
+    boolean refreshRiderNoEngaging(CampaignFleetAPI pf) {
+        if (pf == null) return false;
+        try {
+            pf.setNoEngaging(RIDER_NO_ENGAGING_REFRESH_SECONDS);
+        } catch (RuntimeException e) {
+            if (!riderNoEngagingRefreshFailed) {
+                riderNoEngagingRefreshFailed = true;
+                log.warn("Multiplayer: rider no-engaging refresh failed: " + e);
+            }
+            return false;
+        }
+        if (!riderNoEngagingHeld) {
+            riderNoEngagingHeld = true;
+            log.info("Multiplayer: rider fleet engagement guard on (refreshing setNoEngaging "
+                    + RIDER_NO_ENGAGING_REFRESH_SECONDS + "s while riding)");
+        }
+        return true;
+    }
+
+    /**
+     * Guest side: stop holding the timer. Vanilla has no public clear, and setNoEngaging(0) still
+     * restarts the visual pulse, so the last refresh (1s) is simply left to expire on its own.
+     * Logs only on the transition out of the protected state.
+     */
+    void releaseRiderNoEngaging(String reason) {
+        if (!riderNoEngagingHeld) return;
+        riderNoEngagingHeld = false;
+        riderNoEngagingRefreshFailed = false;
+        log.info("Multiplayer: rider fleet engagement guard off (" + reason + "), last "
+                + RIDER_NO_ENGAGING_REFRESH_SECONDS + "s refresh expires on its own");
+    }
+
+    synchronized boolean isRiderNoEngagingHeld() {
+        return riderNoEngagingHeld;
+    }
+
     private void applyLocalRiderModifiers(CampaignFleetAPI pf) {
+        refreshRiderNoEngaging(pf);
         try {
             pf.setHidden(true);
             pf.setTransponderOn(false);
@@ -1186,6 +1250,7 @@ public final class RiderFleetController {
     }
 
     private void clearLocalRiderModifiers(SectorAPI sector) {
+        releaseRiderNoEngaging("no longer riding");
         try {
             CampaignFleetAPI pf = sector == null ? null : sector.getPlayerFleet();
             if (pf == null) return;
