@@ -732,6 +732,19 @@ public final class MultiplayerSession {
     public boolean wasInCampaignSession() { return inCampaignSession; }
     public void markInCampaignActive() { inCampaignSession = true; }
 
+    /**
+     * Rider recovery: the Host is gone and this player continues alone. Stops retrying the old Host so
+     * a later Host restart cannot silently pull the player back into riding.
+     */
+    public synchronized void stopReconnectingAfterHostLoss() {
+        wanted = false;
+        shutdownAll(null);
+        clearRoster();
+        stopListening();
+        setState(State.OFF);
+        nextRetryMs = Long.MAX_VALUE;
+    }
+
     /** Called immediately when the player exits back to the main menu from a campaign. */
     public void leaveToMainMenu() {
         if (!inCampaignSession) return;
@@ -2168,6 +2181,19 @@ public final class MultiplayerSession {
 
     private void onJoinerLinkLost(long now, String reason) {
         boolean wasLinked = state == State.LINKED;
+        if (wasLinked) {
+            try {
+                java.util.List<RiderHostDisconnectController.Candidate> snap =
+                        new java.util.ArrayList<RiderHostDisconnectController.Candidate>();
+                for (RemotePeer rp : joinerRemotePeers.values()) {
+                    if (rp == null) continue;
+                    snap.add(new RiderHostDisconnectController.Candidate(rp.id,
+                            com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(rp.riderOf)));
+                }
+                RiderHostDisconnectController.get().onHostLinkLost(now, reason, myPeerId,
+                        RiderFleetController.get().wasRidingBeforeLinkLoss(), snap);
+            } catch (RuntimeException ignored) {}
+        }
         shutdownAll(null);
         partnerFleetQueue.clear();
         npcQueue.clear();

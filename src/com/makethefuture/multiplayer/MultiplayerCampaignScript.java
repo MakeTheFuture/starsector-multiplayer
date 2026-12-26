@@ -105,6 +105,11 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
                 session.setLocalBlockingState(localBlocked, localBlocked ? "host_ui_blocked" : "host_open_flight");
             }
             session.advance();
+            try {
+                RiderHostDisconnectController.get().advance(sector);
+            } catch (RuntimeException e) {
+                log.warn("Multiplayer: host disconnect recovery error", e);
+            }
 
             boolean linked = session.isLinked();
             if (wasLinked && !linked) {
