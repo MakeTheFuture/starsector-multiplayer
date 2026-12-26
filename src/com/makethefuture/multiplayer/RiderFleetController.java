@@ -213,6 +213,7 @@ public final class RiderFleetController {
     }
 
     public synchronized void reset() {
+        SharedFleetMirrorController.get().reset();
         onDisconnect();
         pendingDisconnectPrompts.clear();
     }
@@ -558,6 +559,7 @@ public final class RiderFleetController {
                 String mapped = hostRiderShips.remove(dr.peerId);
                 if ((shipId == null || shipId.isEmpty()) && mapped != null) shipId = mapped;
             }
+            SharedFleetMirrorController.get().onPeerDisconnected(dr.peerId);
             String ownerKey = dr.ownerKey();
             synchronized (this) {
                 if (dr.peerId != null && !dr.peerId.isEmpty()) departedRiderOwnerKeys.put(dr.peerId, ownerKey);
@@ -864,8 +866,10 @@ public final class RiderFleetController {
 
         CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
         if (ui != null) {
-            MultiplayerChatUI.recordSystemNotice(rp.name + " is riding in your fleet aboard " + assign.shipName + ".");
-            ui.addMessage("Multiplayer: " + rp.name + " is riding in your fleet aboard " + assign.shipName + ".",
+            MultiplayerChatUI.recordSystemNotice(rp.name + " is riding in your fleet aboard " + assign.shipName + ". "
+                        + com.makethefuture.multiplayer.net.SharedFleetProtocol.hostSharedRightsNotice(rp.name));
+            ui.addMessage("Multiplayer: " + rp.name + " is riding in your fleet aboard " + assign.shipName + ". "
+                        + com.makethefuture.multiplayer.net.SharedFleetProtocol.hostSharedRightsNotice(rp.name),
                     Misc.getPositiveHighlightColor());
         }
     }
@@ -944,8 +948,10 @@ public final class RiderFleetController {
 
             CampaignUIAPI ui = sector.getCampaignUI();
             if (ui != null) {
-                MultiplayerChatUI.recordSystemNotice(rp.name + " is riding in your fleet aboard " + assign.shipName + ".");
-                ui.addMessage("Multiplayer: " + rp.name + " is riding in your fleet aboard " + assign.shipName + ".",
+                MultiplayerChatUI.recordSystemNotice(rp.name + " is riding in your fleet aboard " + assign.shipName + ". "
+                        + com.makethefuture.multiplayer.net.SharedFleetProtocol.hostSharedRightsNotice(rp.name));
+                ui.addMessage("Multiplayer: " + rp.name + " is riding in your fleet aboard " + assign.shipName + ". "
+                        + com.makethefuture.multiplayer.net.SharedFleetProtocol.hostSharedRightsNotice(rp.name),
                         Misc.getPositiveHighlightColor());
             }
         } catch (RuntimeException e) {
@@ -1226,6 +1232,21 @@ public final class RiderFleetController {
         return riderNoEngagingHeld;
     }
 
+    /** Re-applies hidden/zero-upkeep rider modifiers after the shared fleet mirror replaced ships. */
+    public void reapplyRiderModifiers() {
+        if (!isLocalRider()) return;
+        SectorAPI sector = Global.getSector();
+        if (sector != null && sector.getPlayerFleet() != null) applyLocalRiderModifiers(sector.getPlayerFleet());
+    }
+
+    /** Combat scope: for a local rider only the assigned rider ship counts as the rider's own ship. */
+    public boolean isLocalRiderCombatShip(FleetMemberAPI m) {
+        if (!isLocalRider()) return true;
+        String assigned = getLocalRiderShipId();
+        if (assigned.isEmpty() || m == null) return true;
+        return assigned.equals(m.getId());
+    }
+
     private void applyLocalRiderModifiers(CampaignFleetAPI pf) {
         refreshRiderNoEngaging(pf);
         try {
@@ -1315,19 +1336,14 @@ public final class RiderFleetController {
             if (myShipId.isEmpty()) return;
             List<FleetMemberAPI> members = pf.getFleetData().getMembersListCopy();
             FleetMemberAPI riderShip = null;
-            List<FleetMemberAPI> extras = new ArrayList<FleetMemberAPI>();
             for (FleetMemberAPI m : members) {
                 if (m == null || m.isFighterWing()) continue;
                 if (RiderProtocol.canGuestModifyShip(true, myShipId, m.getId())) {
                     riderShip = m;
-                } else {
-                    extras.add(m);
                 }
             }
-            // Enforce single-ship isolation: never allow non-rider ships to accumulate in the rider fleet.
-            for (FleetMemberAPI extra : extras) {
-                pf.getFleetData().removeFleetMember(extra);
-            }
+            // The rider's local fleet is a mirror of the Host's shared fleet, so other Host ships stay.
+            // Only the assigned rider ship is watched for refit changes.
             // If the rider ship was somehow sold/removed in a market UI, restore it from the last known fit.
             if (riderShip == null && !localRiderLastFit.isEmpty()) {
                 ShipDesign d = ShipDesign.decodeVariantField(localRiderLastFit, localRiderHullId, localRiderShipName);
@@ -1399,6 +1415,10 @@ public final class RiderFleetController {
         String to = m.get("to", "").trim();
         String me = session == null ? "" : session.localPeerId();
         if (!to.isEmpty() && !me.isEmpty() && !to.equals(me)) return;
+        if (com.makethefuture.multiplayer.net.SharedFleetProtocol.isSharedFleetMessage(m.type)) {
+            SharedFleetMirrorController.get().enqueue(m);
+            return;
+        }
         if (RiderProtocol.RIDER_ASSIGN.equals(m.type)) {
             if (!session.isHostSide()) {
                 RiderAssignment a = RiderAssignment.fromMessage(m);
@@ -1456,6 +1476,10 @@ public final class RiderFleetController {
         log.info("Multiplayer: RIDER_REJOIN_CHECK from " + peerId + " owner=" + ownerKey + " -> RIDER_REJOIN_STATUS " + st);
     }
 
+    private static boolean myShipIdEquals(FleetMemberAPI m, String id) {
+        return m.getId() != null && m.getId().equals(id);
+    }
+
     private void applyAssignmentOnGuest(SectorAPI sector, RiderAssignment a) {
         if (a == null || a.shipId.isEmpty()) return;
         CampaignFleetAPI pf = sector.getPlayerFleet();
@@ -1469,12 +1493,16 @@ public final class RiderFleetController {
             if (ship.getStatus() != null) ship.getStatus().setHullFraction(a.hullFrac);
             if (ship.getRepairTracker() != null) ship.getRepairTracker().setCR(a.cr);
 
-            // Replace Guest's local fleet with ONLY their single assigned rider ship.
+            // Mirrored playerFleet: keep the mirrored Host ships and make sure the assigned rider ship is present.
+            FleetMemberAPI present = null;
             for (FleetMemberAPI old : new ArrayList<FleetMemberAPI>(pf.getFleetData().getMembersListCopy())) {
-                pf.getFleetData().removeFleetMember(old);
+                if (old != null && myShipIdEquals(old, a.shipId)) present = old;
             }
-            pf.getFleetData().addFleetMember(ship);
-            ship.setFlagship(true);
+            if (present == null) {
+                pf.getFleetData().addFleetMember(ship);
+                present = ship;
+            }
+            present.setFlagship(true);
 
             synchronized (this) {
                 localRiderActive = true;

@@ -379,7 +379,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     private void rememberOwnShips() {
         try {
             for (FleetMemberAPI m : Global.getSector().getPlayerFleet().getFleetData().getMembersListCopy()) {
-                if (m != null && m.getId() != null) ownMemberIds.add(m.getId());
+                if (m != null && m.getId() != null && RiderFleetController.get().isLocalRiderCombatShip(m)) ownMemberIds.add(m.getId());
             }
         } catch (RuntimeException e) { /* ignore */ }
     }
@@ -544,6 +544,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             List<FleetMemberAPI> mine = new ArrayList<FleetMemberAPI>(raw.size());
             for (FleetMemberAPI m : raw) {
                 if (m == null) continue;
+                if (!RiderFleetController.get().isLocalRiderCombatShip(m)) continue;
                 if (m.getId() != null && suppressed.contains(m.getId())) continue;
                 mine.add(m);
             }

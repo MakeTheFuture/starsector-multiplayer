@@ -197,6 +197,35 @@ public final class MultiplayerHudPanel {
             this.supplyDays = src.supplyDays;
         }
 
+        private PlayerRow(PlayerRow src, PlayerRow pool) {
+            this.name = src.name;
+            this.statusTag = src.statusTag;
+            this.inBattle = src.inBattle;
+            this.following = src.following;
+            this.isLocal = src.isLocal;
+            this.isAuthority = src.isAuthority;
+            this.locationLine = src.locationLine;
+            this.distanceText = src.distanceText;
+            this.latencyLine = src.latencyLine;
+            this.level = src.level;
+            this.credits = pool.credits;
+            this.ships = pool.ships;
+            this.colonies = src.colonies;
+            this.peerId = src.peerId;
+            this.fuelRatio = pool.fuelRatio;
+            this.supplyRatio = pool.supplyRatio;
+            this.distress = src.distress;
+            this.riderOf = src.riderOf;
+            this.riderChild = src.riderChild;
+            this.supplies = pool.supplies;
+            this.supplyDays = pool.supplyDays;
+        }
+
+        /** Returns a copy of a rider row showing the shared pool values of the Host row. */
+        public static PlayerRow withSharedPool(PlayerRow r, PlayerRow host) {
+            return (r == null || host == null) ? r : new PlayerRow(r, host);
+        }
+
         private PlayerRow(PlayerRow src, float supplies, float supplyDays) {
             this.name = src.name;
             this.statusTag = src.statusTag;
@@ -919,7 +948,7 @@ public final class MultiplayerHudPanel {
                     rp.id, isRider ? rp.riderOf : ""), rp.supplies, rp.supplyDays));
         }
         // Names are already unique: the Host assigns each player a canonical name on join.
-        return nestRidersUnderParents(rows);
+        return nestRidersUnderParents(applySharedPoolToRiderRows(rows, session));
     }
 
     private static String formatPlayerStatusTag(boolean inBattle, boolean following, boolean speedingUp, boolean active2x, boolean paused) {
@@ -1003,6 +1032,29 @@ public final class MultiplayerHudPanel {
      * marking them as indented child rows. Riders whose parent is not listed stay at the top level.
      * Top-level order is otherwise preserved.
      */
+
+    /**
+     * Rider rows show the Host's shared credits, ship count, fuel, and supplies (shared fleet economy)
+     * instead of the rider's own reported values.
+     */
+    static List<PlayerRow> applySharedPoolToRiderRows(List<PlayerRow> rows, MultiplayerSession session) {
+        if (rows == null || rows.isEmpty()) return rows;
+        PlayerRow host = null;
+        for (PlayerRow r : rows) {
+            if (r != null && MultiplayerSession.HOST_PEER_ID.equals(r.peerId) && (r.riderOf == null || r.riderOf.isEmpty())) {
+                host = r;
+                break;
+            }
+        }
+        if (host == null) return rows;
+        List<PlayerRow> out = new ArrayList<PlayerRow>();
+        for (PlayerRow r : rows) {
+            boolean rider = r != null && r != host && r.riderOf != null && !r.riderOf.isEmpty();
+            out.add(rider ? PlayerRow.withSharedPool(r, host) : r);
+        }
+        return out;
+    }
+
     public static List<PlayerRow> nestRidersUnderParents(List<PlayerRow> rows) {
         if (rows == null) return rows;
         java.util.Set<String> ids = new java.util.HashSet<String>();
