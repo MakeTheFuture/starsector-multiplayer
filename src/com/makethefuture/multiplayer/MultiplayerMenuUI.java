@@ -1326,7 +1326,7 @@ public final class MultiplayerMenuUI {
                 ButtonAPI bFresh = styledButton(fb, "Fresh", BTN_FLEET_FRESH, btnW, 22f, 0f, "fresh".equals(joinFleetChoice), false);
                 ButtonAPI bImport = styledButton(fb, "Import", BTN_FLEET_IMPORT, btnW, 22f, 0f, "import".equals(joinFleetChoice), false);
                 ButtonAPI bClone = styledButton(fb, "Clone", BTN_FLEET_CLONE, btnW, 22f, 0f, "clone".equals(joinFleetChoice), false);
-                addHoverTooltip(fb, bFresh, "Start fresh with a light Wolf frigate, starter supplies, fuel, and credits.");
+                addHoverTooltip(fb, bFresh, "Start fresh with a " + StarterShipCatalog.defaultStarterDisplayName() + ", starter supplies, fuel, and credits.");
                 addHoverTooltip(fb, bImport, "Bring your own fleet, crew, and cargo from one of your local saves.");
                 addHoverTooltip(fb, bClone, "Start with a copy of the Host's current fleet.");
                 bImport.getPosition().rightOfMid(bFresh, 6f);
@@ -1335,7 +1335,7 @@ public final class MultiplayerMenuUI {
                 right.addCustom(fleetRow, 3f).getPosition().setSize(fw, 24f);
 
                 if ("fresh".equals(joinFleetChoice)) {
-                    right.addPara("Start with a small new fleet (Wolf frigate, supplies, fuel, credits).", Misc.getGrayColor(), 2f);
+                    right.addPara("Start with a small new fleet (" + StarterShipCatalog.defaultStarterDisplayName() + ", supplies, fuel, credits).", Misc.getGrayColor(), 2f);
                 } else if ("import".equals(joinFleetChoice)) {
                     List<MultiplayerHelperClient.Save> localSaves = selectableSaves(snap);
                     if (localSaves.isEmpty()) {
@@ -1465,11 +1465,14 @@ public final class MultiplayerMenuUI {
                 wMax, 22f, 0f, false, false);
         addHoverTooltip(tb, vis, "Public games appear in the Lobbies list. Private games can only be joined with your Room Code.");
         addHoverTooltip(tb, pvp, "PvP allows players to challenge each other to live fleet battles. PvE is cooperative only.");
-        addHoverTooltip(tb, maxBtn, "Maximum number of players allowed in this session (2 to 8).");
+        addHoverTooltip(tb, maxBtn, "Maximum number of players allowed in this session (2 to 8). Sessions above 4 players are experimental and untested.");
         pvp.getPosition().rightOfMid(vis, 6f);
         maxBtn.getPosition().rightOfMid(pvp, 6f);
         toggles.addUIElement(tb).inTL(0f, 0f);
         right.addCustom(toggles, 6f).getPosition().setSize(fw, 22f);
+        if (hostMaxPlayers > 4) {
+            right.addPara("Sessions above 4 players are experimental and untested.", Misc.getHighlightColor(), 4f);
+        }
 
         boolean hostRadar = MultiplayerConfig.get().hostSharedRadar;
         boolean hostSurveys = MultiplayerConfig.get().hostSharedSurveys;
@@ -1915,11 +1918,7 @@ public final class MultiplayerMenuUI {
             MultiplayerConfig.cycleChatHotkey();
             buildOverlayContents();
         } else if (BTN_MAX_PLAYERS.equals(buttonId)) {
-            if (hostMaxPlayers == 4) hostMaxPlayers = 6;
-            else if (hostMaxPlayers == 6) hostMaxPlayers = 8;
-            else if (hostMaxPlayers == 8) hostMaxPlayers = 2;
-            else if (hostMaxPlayers == 2) hostMaxPlayers = 3;
-            else hostMaxPlayers = 4;
+            hostMaxPlayers = (hostMaxPlayers >= 8 || hostMaxPlayers < 2) ? 2 : (hostMaxPlayers + 1);
             buildOverlayContents();
         } else if (BTN_JOIN_MODE_OWN.equals(buttonId)) {
             if (com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equals(joinFleetChoice)) {

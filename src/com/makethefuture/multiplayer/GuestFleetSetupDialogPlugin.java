@@ -103,7 +103,7 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
         options().clearOptions();
         text().addPara(OWN_FLEET);
         text().addPara(OWN_FLEET_SUMMARY + " How would you like to start?");
-        options().addOption(START_FRESH, OPT_FRESH, "Start with a small new fleet: one Wolf frigate, some supplies, fuel, crew and credits.");
+        options().addOption(START_FRESH, OPT_FRESH, "Start with a small new fleet: one " + StarterShipCatalog.defaultStarterDisplayName() + ", some supplies, fuel, crew and credits.");
         options().addOption(IMPORT, OPT_IMPORT, "Use the fleet, cargo and credits from one of your own saved games on this computer.");
         options().addOption(CLONE, OPT_CLONE, "Keep the Host's fleet as it is.");
         options().addOption(BACK, OPT_BACK, "Return to the Join Mode choice.");

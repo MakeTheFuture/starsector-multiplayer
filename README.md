@@ -71,6 +71,26 @@ The Player List in the top-right corner shows who is doing what and where, along
 ![In-game chat with session notices.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/09_ingame_chat.png)
 *In-game chat with session notices.*
 
+## Players HUD
+
+While you fly on the campaign map, the **Players** panel in the top-right corner lists everyone in the game. Its header simply reads `Players (N)`, with the number of players listed.
+
+Each row shows, from left to right: the player's name, their **Status**, their **Location**, their distance from your fleet, their credits (**$**), their **Supplies**, how many ships they have, and their **Ping**.
+
+- **Player colours:** each player gets their own colour for their name in the Players panel and in chat, so it is easy to tell at a glance who is who. The Host is sky blue. To turn this off, set `colorCodePlayers` to `false` in `saves/common/multiplayer_config.json`, or untick **Color-Code Players** in LunaLib's Mod Settings.
+- **`[Host]` badge:** the player hosting the room always has `[Host]` after their name.
+- **Green Location:** a green location means that player is looking after the star system or area they are in, keeping it running for everyone there. Other locations are shown in a pale blue-gray.
+- **Status:** shows what each player is doing, such as `Ready`, `Following`, `In Battle` or `Paused`. A player asking for 2x speed shows `>> Ready` (or `>> Follow` while following), and `>> 2x` once everyone is speeding up. Players riding in the Host's fleet show `Co-Pilot`.
+- **Alerts:** a red `SOS` in Status means that player has sent a distress call. An amber `FUEL` means their fuel is running low (below 20%).
+- **Credits:** shown in gold, shortened for large amounts, for example `48.5K` or `1.3M`.
+- **Supplies:** shows how many supplies a fleet carries and how many days they will last, for example `40 (18d)`. The colour tells you how long they will last: green for more than 60 days, yellow for 30 to 60, orange for 15 to 30, and red for less than 15. Gray means unknown.
+- **Ping:** your own row shows `You`. For other players, the ping is a calm blue when the connection is healthy, amber when they are connected through the relay, and red when the connection is slow (over 250 ms).
+- **Riders under the Host:** players who joined with **Ride in Host's Fleet** are listed indented under the Host's row, marked with `└`. If you are the Host, their distance reads `Aboard`.
+- **Click a teammate's name** to set a course to them. If they are in the same star system, the course leads to their fleet; if they are elsewhere, it leads to their star system or their spot in hyperspace. A short message confirms, for example `Course set to Alex in Corvus.`
+- **Red `×` (Host only):** the Host sees a small red `×` at the right end of every other player's row. Clicking it asks `Are you sure you want to kick ...?`, with an option to block that player from rejoining this session.
+- **Minimize:** click the small triangle in the panel's top-right corner to shrink it to a small square, and click the square to bring it back. Your choice is remembered the next time you play.
+- **When it hides:** the panel steps aside while a dialog, menu, main tab or battle is open, and comes back when you return to flying.
+
 ## The Multiplayer Helper
 
 The Multiplayer Helper is a small separate program that runs next to the game. Starsector's built-in mod security stops mods from reading or copying save files or connecting players over the internet without port forwarding, so the helper handles online lobbies, connections and save sharing for you. It comes ready to run for Windows and Linux (`x86_64`), with its full source included. Direct LAN play works without it.

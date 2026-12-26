@@ -363,10 +363,17 @@ is asked whether to keep or remove the ship.
   Multiplayer window with **Lobbies**, **Host** and
   **Advanced** tabs (Direct LAN address and Helper Port live under Advanced). The Room Code and Password fields match in
   width, and Lobby Browser headings are centered.
-- **Player List HUD (`MultiplayerHudPanel`):** top-right panel during open campaign flight with Player, Status, Location,
-  Distance, Credits, Supplies, Ships, Colonies and Ping, per-player status cues (following, trade, battle, market),
-  low-fuel and distress badges, a shared colony summary, click-to-navigate on teammate names, and a persisted
-  minimize triangle. It hides while a dialog, menu, core tab or battle is open. `PING`/`PONG` are answered on the socket
+- **Player List HUD (`MultiplayerHudPanel`):** top-right panel during open campaign flight. The summary line above the
+  column headings reads `Players (N)`. Columns, left to right: Player, Status, Location, Distance (dotted-line icon),
+  Credits (gold `$`), Supplies, Ships (ship icon) and Ping (hidden when the connection latency readout is off).
+  The room host's name carries a `[Host]` badge. Riders are listed as indented child rows (`└`) under the row of the
+  player whose fleet they ride in, with `Co-Pilot` in Status, and `Aboard` in Distance on the Host's own screen.
+  A green `Location` marks a player currently holding region authority for their own region. Status shows activity cues
+  (`Ready`, `Following`, `In Battle`, `Paused`, `>> Ready`, `>> Follow`, `>> 2x`), a red `SOS` distress badge and an
+  amber `FUEL` badge below 20% fuel. Supplies show count and days left, coloured by days remaining. Clicking a
+  teammate's name lays in a course to them. The Host sees a red `×` kick button on every other player's row, which
+  opens a confirmation with a block-rejoin option. A persisted minimize triangle collapses the panel to a compact
+  square. It hides while a dialog, menu, core tab or battle is open. `PING`/`PONG` are answered on the socket
   reader thread so latency is not inflated by frame time.
 - **Follow chains (`FollowTopology`, `FollowLinesRenderer`):** follow relationships between all players form chains.
   Loops are refused, and a chain stays together when vanilla clears the move destination on arrival. Follow lines are

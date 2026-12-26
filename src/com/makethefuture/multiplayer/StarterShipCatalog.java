@@ -293,4 +293,56 @@ public final class StarterShipCatalog {
         log.info("Multiplayer: fresh-start ship " + chosen + " (" + count + " starter option(s) found in rules.csv)");
         return chosen;
     }
+
+    /** Shown when the starter ship's name cannot be resolved (outside a live game, or missing hull data). */
+    public static final String FALLBACK_DISPLAY_NAME = "Wolf-class frigate";
+
+    /**
+     * Player-facing name of the fresh-start ship, in vanilla's own style ("Wolf-class frigate",
+     * "Apogee-class cruiser", "Wayfarer-class combat freighter"). Does not log, so UI rebuilds can call it.
+     * Falls back to FALLBACK_DISPLAY_NAME when the name cannot be resolved. Never throws.
+     */
+    public static String defaultStarterDisplayName() {
+        try {
+            List<StarterShip> valid = discover();
+            String variantId = valid.isEmpty() ? FALLBACK_VARIANT : valid.get(0).flagshipVariantId();
+            String name = displayNameForVariant(variantId);
+            if (name == null && !FALLBACK_VARIANT.equals(variantId)) name = displayNameForVariant(FALLBACK_VARIANT);
+            return name == null ? FALLBACK_DISPLAY_NAME : name;
+        } catch (Throwable t) {
+            return FALLBACK_DISPLAY_NAME;
+        }
+    }
+
+    /** Hull name plus "-class" and the lower-case designation (or hull size); null if unavailable. */
+    static String displayNameForVariant(String variantId) {
+        try {
+            SettingsAPI s = Global.getSettings();
+            if (s == null || variantId == null || variantId.isEmpty()) return null;
+            com.fs.starfarer.api.combat.ShipVariantAPI v = s.getVariant(variantId);
+            if (v == null || v.getHullSpec() == null) return null;
+            com.fs.starfarer.api.combat.ShipHullSpecAPI hull = v.getHullSpec();
+            String hullName = hull.getHullName();
+            if (hullName == null || hullName.trim().isEmpty()) return null;
+            hullName = hullName.trim();
+            String kind = hull.getDesignation();
+            if (kind == null || kind.trim().isEmpty()) kind = hullSizeWord(hull.getHullSize());
+            String base = hullName.toLowerCase(java.util.Locale.ROOT).endsWith("-class") ? hullName : hullName + "-class";
+            if (kind == null || kind.trim().isEmpty()) return base;
+            return base + " " + kind.trim().toLowerCase(java.util.Locale.ROOT);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String hullSizeWord(com.fs.starfarer.api.combat.ShipAPI.HullSize size) {
+        if (size == null) return "";
+        switch (size) {
+            case FRIGATE: return "frigate";
+            case DESTROYER: return "destroyer";
+            case CRUISER: return "cruiser";
+            case CAPITAL_SHIP: return "capital ship";
+            default: return "";
+        }
+    }
 }

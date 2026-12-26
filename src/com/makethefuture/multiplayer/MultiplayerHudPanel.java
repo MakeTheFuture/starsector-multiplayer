@@ -1130,7 +1130,7 @@ public final class MultiplayerHudPanel {
 
     /** Pure: hover tooltip for the top summary line, or null when the pointer is not over it. */
     public static String hitTestSummaryTooltip(float localTopY) {
-        return localTopY >= 0f && localTopY < HEADER_HEIGHT ? "Players in this game and shared colonies" : null;
+        return localTopY >= 0f && localTopY < HEADER_HEIGHT ? "Players in this game" : null;
     }
 
     public static String compactLocation(String locLine) {
