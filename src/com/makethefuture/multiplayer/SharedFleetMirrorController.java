@@ -854,6 +854,8 @@ public final class SharedFleetMirrorController {
                 }
                 Snapshot s = SharedFleetProtocol.decodeSnapshot(m.get("snap", ""));
                 apply(sector.getPlayerFleet(), s, false);
+                // Shelved Host ships are never part of a rider's edit: put back any that the edit removed or moved.
+                RiderFleetController.get().protectShelvedShipsOnHost(sector.getPlayerFleet());
                 log.info("Multiplayer: shared fleet edit applied on Host | from=" + from + " ships=" + s.shipCount()
                         + " credits=" + s.credits);
                 lock.release(from);
