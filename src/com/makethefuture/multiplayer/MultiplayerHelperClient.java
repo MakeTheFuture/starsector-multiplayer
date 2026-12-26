@@ -842,7 +842,7 @@ public final class MultiplayerHelperClient {
 
     public static int discoverAndClaimPort(int preferredPort) {
         if (portOverride > 0) return portOverride;
-        if (explicitPortPinned && preferredPort >= 1024 && preferredPort <= 65535) {
+        if ((explicitPortPinned || preferredPort != DEFAULT_PORT) && preferredPort >= 1024 && preferredPort <= 65535) {
             if (tryClaimPort(preferredPort)) {
                 setConfiguredPortInternal(preferredPort);
                 ensureClaimHeartbeatStarted();

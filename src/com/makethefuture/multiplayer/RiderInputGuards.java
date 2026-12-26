@@ -2,7 +2,9 @@ package com.makethefuture.multiplayer;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import org.apache.log4j.Logger;
 import com.fs.starfarer.api.Global;
@@ -47,6 +49,7 @@ public final class RiderInputGuards {
 
     private static boolean guardsActiveLogged = false;
     private static boolean hadCourseLogged = false;
+    private static final Set<String> loggedSuppressedAbilities = new HashSet<String>();
     private static long lastAbilityBlockLogMs = 0L;
     private static long lastAbilityBarClickLogMs = 0L;
     private static long lastMapClickLogMs = 0L;
@@ -226,14 +229,24 @@ public final class RiderInputGuards {
 
     /** Rider tick: switch off any local ability that became active on the rider's local fleet. */
     public static void suppressRiderAbilities(SectorAPI sector) {
-        if (sector == null || !isLocalRider()) return;
+        if (sector == null || !isLocalRider()) {
+            loggedSuppressedAbilities.clear();
+            return;
+        }
         try {
             CampaignFleetAPI pf = sector.getPlayerFleet();
             if (pf == null || pf.getAbilities() == null) return;
             for (AbilityPlugin a : new ArrayList<AbilityPlugin>(pf.getAbilities().values())) {
-                if (a != null && a.isActiveOrInProgress()) {
+                if (a == null) continue;
+                String id = String.valueOf(a.getId());
+                if (a.isActiveOrInProgress()) {
                     a.deactivate();
-                    log.info("Multiplayer: deactivated rider local ability " + a.getId());
+                    // Log once per activation, not every frame while the ability is still winding down.
+                    if (loggedSuppressedAbilities.add(id)) {
+                        log.info("Multiplayer: deactivated rider local ability " + id);
+                    }
+                } else {
+                    loggedSuppressedAbilities.remove(id);
                 }
             }
         } catch (RuntimeException ignored) {}

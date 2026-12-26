@@ -61,6 +61,7 @@ public class MultiplayerModPlugin extends BaseModPlugin {
         sector.getListenerManager().removeListenerOfClass(MultiplayerHotkeyListener.class);
         sector.getListenerManager().addListener(new MultiplayerHotkeyListener(), true);
 
+        MultiplayerHelperClient.setDefaultPortFromConfig(MultiplayerConfig.get().helperPort);
         MultiplayerSession.get().onCampaignLoaded();
         // Clicks on shown Commander NPC fleets open the normal encounter, unless that fleet is busy.
         MultiplayerCampaignPlugin.register(sector);

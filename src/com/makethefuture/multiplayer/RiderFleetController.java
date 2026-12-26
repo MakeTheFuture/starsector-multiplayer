@@ -549,12 +549,14 @@ public final class RiderFleetController {
                 }
                 if (existingId == null || existingId.isEmpty()
                         || findRiderMember(hostFleet, existingId, ownerKeyForPeer(session, rp)) == null) {
-                    if (holdForRejoinChoiceOnHost(sector, session, hostFleet, rp)) continue;
                     boolean waiting;
                     synchronized (this) {
                         waiting = pendingJoinRequests.containsKey(rp.id) || declinedJoinPeers.contains(rp.id);
                     }
+                    // The rider already chose and the Host is deciding (or declined): do not restart the
+                    // rejoin hold, which would otherwise stay behind after the ship is assigned.
                     if (waiting) continue;
+                    if (holdForRejoinChoiceOnHost(sector, session, hostFleet, rp)) continue;
                     // First-time rider: ask the Host before assigning a ship.
                     queueJoinApprovalOnHost(session, hostFleet, rp, RiderProtocol.JOIN_REQUEST_FIRST, "", false);
                 }
@@ -606,7 +608,10 @@ public final class RiderFleetController {
             }
             if (next != null) {
                 CampaignUIAPI ui = sector.getCampaignUI();
-                if (ui != null && !ui.isShowingDialog() && !ui.isShowingMenu() && !sector.isInNewGameAdvance()) {
+                // Vanilla help pop-ups (for example a low-CR fleet warning) set isShowingDialog() without
+                // opening an interaction dialog. Those must not block the rider disconnect prompt.
+                if (ui != null && ui.getCurrentInteractionDialog() == null && !ui.isShowingMenu()
+                        && !sector.isInNewGameAdvance()) {
                     synchronized (this) {
                         if (!pendingDisconnectPrompts.isEmpty()) pendingDisconnectPrompts.remove(0);
                     }
@@ -732,6 +737,7 @@ public final class RiderFleetController {
         String choice = RiderProtocol.normalizeRejoinChoice(c == null ? "" : c.choice);
         String ownerKey = ownerKeyForPeer(session, rp);
         boolean approvedExecution = approvedRejoinExecutions.remove(rp.id);
+        synchronized (this) { rejoinChoiceHolds.remove(rp.id); }
         if (!approvedExecution) {
             queueJoinApprovalOnHost(session, hostFleet, rp, choice, c == null ? "" : c.ships, true);
             return;
@@ -1191,7 +1197,10 @@ public final class RiderFleetController {
         // should not be kept behind.
         InteractionDialogAPI open = ui.getCurrentInteractionDialog();
         if (open != null) {
-            if (open.getPlugin() instanceof GuestFleetSetupDialogPlugin) {
+            if (open.getPlugin() instanceof GuestFleetSetupDialogPlugin
+                    || open.getPlugin() instanceof FleetWarningPopupController.WarningDialogPlugin) {
+                // A fleet warning dialog left open (for example across a disconnect) must not keep the
+                // returning rider from choosing a ship; the Host hold would otherwise time out.
                 open.dismiss();
                 if (ui.getCurrentInteractionDialog() != null) return;
             } else {
@@ -1219,6 +1228,8 @@ public final class RiderFleetController {
     /** True between the first refresh while riding and the release on disembark / disconnect. */
     private boolean riderNoEngagingHeld = false;
     private boolean riderNoEngagingRefreshFailed = false;
+    private boolean riderTransponderSaved = false;
+    private boolean riderTransponderWasOn = false;
 
     /**
      * Guest side: keep vanilla's no-engagement timer topped up on the rider's hidden local fleet so
@@ -1281,12 +1292,19 @@ public final class RiderFleetController {
     private void applyLocalRiderModifiers(CampaignFleetAPI pf) {
         refreshRiderNoEngaging(pf);
         try {
+            if (!riderTransponderSaved) {
+                riderTransponderWasOn = pf.isTransponderOn();
+                riderTransponderSaved = true;
+            }
             pf.setHidden(true);
             pf.setTransponderOn(false);
             pf.setNoAutoDespawn(true);
             if (pf.getMemoryWithoutUpdate() != null) {
                 pf.getMemoryWithoutUpdate().set(MemFlags.MEMORY_KEY_MAKE_NON_HOSTILE, true);
                 pf.getMemoryWithoutUpdate().set(MemFlags.MEMORY_KEY_MAKE_ALLOW_DISENGAGE, true);
+                // Vanilla StrategicModule.isAllowedToEngage() refuses any target carrying this flag, so NPC
+                // fleets and patrols never pick, chase, or engage the rider's hidden local fleet shell.
+                pf.getMemoryWithoutUpdate().set(MemFlags.FLEET_IGNORED_BY_OTHER_FLEETS, true);
             }
             if (pf.getStats() != null) {
                 pf.getStats().getDetectedRangeMod().modifyMult(MOD_ID, 0f);
@@ -1309,6 +1327,14 @@ public final class RiderFleetController {
             CampaignFleetAPI pf = sector == null ? null : sector.getPlayerFleet();
             if (pf == null) return;
             pf.setHidden(false);
+            if (riderTransponderSaved) {
+                if (riderTransponderWasOn) pf.setTransponderOn(true);
+                riderTransponderSaved = false;
+                riderTransponderWasOn = false;
+            }
+            if (pf.getMemoryWithoutUpdate() != null) {
+                pf.getMemoryWithoutUpdate().unset(MemFlags.FLEET_IGNORED_BY_OTHER_FLEETS);
+            }
             if (pf.getStats() != null) {
                 pf.getStats().getDetectedRangeMod().unmodify(MOD_ID);
                 pf.getStats().getSensorProfileMod().unmodify(MOD_ID);
@@ -1897,6 +1923,14 @@ public final class RiderFleetController {
             CampaignUIAPI ui = sector.getCampaignUI();
             InteractionDialogAPI cur = ui == null ? null : ui.getCurrentInteractionDialog();
             boolean stillOpen = cur != null && cur.getPlugin() == activeApprovalDialog;
+            if (stillOpen && !live.contains(activeApprovalPeer)) {
+                // The rider left while the approval dialog was open; close the stale dialog so it cannot
+                // linger or block the next rider's approval request.
+                cur.dismiss();
+                activeApprovalDialog = null;
+                activeApprovalPeer = "";
+                return;
+            }
             if (!stillOpen) {
                 if (!activeApprovalDialog.wasDecided()) {
                     synchronized (this) {
@@ -1922,7 +1956,9 @@ public final class RiderFleetController {
         }
         if (next == null) return;
         CampaignUIAPI ui = sector.getCampaignUI();
-        if (ui == null || ui.isShowingDialog() || ui.isShowingMenu() || sector.isInNewGameAdvance()) {
+        // Vanilla help pop-ups set isShowingDialog() without an interaction dialog; only a real
+        // interaction dialog, a menu, or new-game advance holds the approval dialog back.
+        if (ui == null || ui.getCurrentInteractionDialog() != null || ui.isShowingMenu() || sector.isInNewGameAdvance()) {
             synchronized (this) { approvalQueue.add(0, next); }
             return;
         }

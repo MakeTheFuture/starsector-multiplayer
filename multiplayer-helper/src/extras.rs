@@ -162,12 +162,21 @@ pub fn parse_player_fleet(xml: &str) -> Result<String> {
     let i = xml.find(marker).ok_or_else(|| anyhow::anyhow!("no player fleet"))? + marker.len();
     let j = xml[i..].find('"').ok_or_else(|| anyhow::anyhow!("bad player fleet"))? + i;
     let reference = &xml[i..j];
-    let start_pat = format!("<Flt z=\"{reference}\"");
-    let start = xml.find(&start_pat).ok_or_else(|| anyhow::anyhow!("player fleet not found"))?;
+    // Saves write the player fleet either as <Flt z="id" ...> or, when XStream records the
+    // class on a generic element, as <fleet cl="Flt" z="id" ...>. Accept both.
+    let candidates = [
+        (format!("<Flt z=\"{reference}\""), "</Flt>"),
+        (format!("<fleet cl=\"Flt\" z=\"{reference}\""), "</fleet>"),
+    ];
+    let (start, close_tag) = candidates
+        .iter()
+        .filter_map(|(pat, close)| xml.find(pat.as_str()).map(|i| (i, *close)))
+        .min_by_key(|(i, _)| *i)
+        .ok_or_else(|| anyhow::anyhow!("player fleet not found"))?;
     // Close at the end of the <Flt> element. Stopping at the first "</fD>" is wrong:
     // real saves contain "<fD ref=\"...\"></fD>" back-references inside the fleet members,
     // long before <cargo> (credits, fuel, supplies, crew, heavy machinery) is written.
-    let end = xml[start..].find("</Flt>").map(|e| start + e).unwrap_or(xml.len());
+    let end = xml[start..].find(close_tag).map(|e| start + e).unwrap_or(xml.len());
     let fleet = &xml[start..end];
 
     let mut out = String::new();
@@ -532,5 +541,39 @@ mod tests {
             out.contains("ship|hammerhead|946d|0|ISS Scrimshaw|WS 001=heavymortar|s:hardened_subsystems,p:comp_hull,reinforcedhull|broadsword_wing|20|4"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn reads_player_fleet_written_as_generic_fleet_element() {
+        // Some saves record the player fleet as <fleet cl="Flt" z="..."> instead of <Flt z="...">,
+        // and contain a nested <fleet ref="..."></fleet> back-reference before the closing tag.
+        let xml = r#"<x><playerFleet ref="12145"></playerFleet>
+<fleet cl="Flt" z="12145" sS="930.0" n="Player Fleet">
+<fD z="11">
+<m z="12">
+<FMmbr z="13" sN="ISS A" t="SHIP">
+<savedVariant z="14" hId="hammerhead" hVId="hammerhead_Support">
+</savedVariant>
+</FMmbr>
+</m>
+<cargo z="20">
+<s>
+<CIStack z="21" s="42.0" t="RESOURCES">
+<d cl="st">supplies</d>
+</CIStack>
+</s>
+<c z="23">
+<value>1000.0</value>
+</c>
+</cargo>
+</fD>
+<fV z="24">
+<fleet ref="12145"></fleet>
+</fV>
+</fleet></x>"#;
+        let out = parse_player_fleet(xml).unwrap();
+        assert!(out.starts_with("credits=1000\n"), "{out}");
+        assert!(out.contains("ship|hammerhead|hammerhead_Support|"), "{out}");
+        assert!(out.contains("item|RESOURCES|supplies|42"), "{out}");
     }
 }

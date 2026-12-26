@@ -133,7 +133,7 @@ public final class RiderHostApprovalDialogPlugin implements InteractionDialogPlu
             opts.addOption("Shelve " + c.label, SHELVE_PREFIX + c.shipId, Misc.getHighlightColor(),
                     "Store " + c.label + " safely. It comes back when a slot opens or the rider leaves.");
         }
-        opts.addOption(LABEL_BACK, OPT_BACK, null, "Go back without deciding.");
+        opts.addOption(LABEL_BACK, OPT_BACK, "Go back without deciding.");
     }
 
     @Override
