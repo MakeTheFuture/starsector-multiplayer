@@ -286,7 +286,7 @@ public final class LiveCombatGame {
                 String k = simKey(m);
                 if (m.isFlagship()) flag = k;
                 if (m.getStatus() != null) snap.hullByNameHull.put(k, Float.valueOf(m.getStatus().getHullFraction()));
-                if (m.getRepairTracker() != null) snap.crByNameHull.put(k, Float.valueOf(m.getRepairTracker().getCR()));
+                if (m.getRepairTracker() != null) snap.crByNameHull.put(k, Float.valueOf(m.getRepairTracker().getBaseCR()));
                 if (m.getCaptain() != null && !m.getCaptain().isDefault()) snap.captainByNameHull.put(k, m.getCaptain());
             }
             SimPvpSnapshot finalSnap = new SimPvpSnapshot(rec, flag);

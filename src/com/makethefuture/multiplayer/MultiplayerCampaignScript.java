@@ -468,7 +468,8 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
         for (MultiplayerSession.Notice n : notices) {
             if (ui == null) continue;
             Color c = n.kind == 1 ? Misc.getPositiveHighlightColor()
-                    : n.kind == 2 ? Misc.getNegativeHighlightColor() : Misc.getTextColor();
+                    : n.kind == 2 ? Misc.getNegativeHighlightColor()
+                    : n.kind == 3 ? Misc.getHighlightColor() : Misc.getTextColor();
             MultiplayerChatUI.recordSystemNotice(n.text);
             ui.addMessage("Multiplayer: " + n.text, c);
         }

@@ -170,6 +170,8 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     private PersonAPI cachedHostCommanderPerson = null;
     private String cachedHostCommanderKey = "";
     private ShipAPI lastRiderPilotedShip = null;
+    /** True once the local player has piloted a real (non-shuttle, non-remote-mirror) ship in this battle. */
+    private boolean localPlayerControlledRealShip = false;
 
     private boolean parityActive(LiveCombatController c, MultiplayerSession session) {
         return c != null && session != null && session.isLinked() && !c.isPvp()
@@ -1829,8 +1831,16 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 lastObservedPlayerShip = curr;
             }
 
-            boolean missingOrDead = (curr == null || !curr.isAlive() || curr.isHulk());
             boolean isRemote = (curr != null && remoteControlled.contains(curr) && !riderTakeoverShips.contains(curr));
+            if (curr != null && !isRemote && !curr.isShuttlePod() && curr.isAlive() && !curr.isHulk()) {
+                localPlayerControlledRealShip = true;
+            }
+            boolean missingOrDead = (curr == null || !curr.isAlive() || curr.isHulk());
+            if (curr != null && localPlayerControlledRealShip && (!curr.isAlive() || curr.isHulk())) {
+                // Vanilla: when your piloted ship is destroyed you stay on the hulk until you press Tab -> T
+                // to launch a Command Shuttle. Never auto-transfer to another ship.
+                missingOrDead = false;
+            }
             if (!shuttleActive && curr != null && !isRemote && curr.isAlive() && !curr.isHulk()
                     && RiderCombatParity.localIsRider()) {
                 if (lastRiderPilotedShip != curr && lastRiderPilotedShip != null

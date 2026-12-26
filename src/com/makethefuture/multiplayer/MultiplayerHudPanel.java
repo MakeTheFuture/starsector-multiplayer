@@ -60,7 +60,7 @@ public final class MultiplayerHudPanel {
     public static final String SPRITE_ROLE_OWN_FLEET = "graphics/icons/fleet_triangle.png";
     public static final String SPRITE_ROLE_RIDER = "graphics/ui/icons/fleettab/crew_24x.png";
     /** 1.1.0: extra indent for ride-along co-pilot rows (leaves room for crisp GL right-angle tree connector). */
-    public static final float RIDER_INDENT = 11f;
+    public static final float RIDER_INDENT = 19f;
     /** Horizontal gap between the end of the GL right-angle tree connector and the left edge of the Rider icon. */
     public static final float RIDER_CONNECTOR_GAP = 5f;
     /** Drawn size of each role sprite in the Players HUD. */
@@ -347,6 +347,170 @@ public final class MultiplayerHudPanel {
             this.xShip = xSup + wSup;
             this.xPing = xShip + wShip;
         }
+
+        /** Content-sized layout: explicit column widths (see {@link #computeContentColumnLayout}). */
+        ColumnLayout(boolean showLatency, float wPlayer, float wStatus, float wLoc, float wDist,
+                     float wCred, float wSup, float wShip, float wPing) {
+            this.showLatency = showLatency;
+            this.minBtnW = 16f;
+            this.wPlayer = wPlayer;
+            this.wStatus = wStatus;
+            this.wLoc = wLoc;
+            this.wDist = wDist;
+            this.wCred = wCred;
+            this.wSup = wSup;
+            this.wShip = wShip;
+            this.wPing = showLatency ? wPing : 0f;
+            this.wPause = TIME_ICON_W;
+            this.wSpeed = TIME_ICON_W;
+            this.xPlayer = padX;
+            this.xStatus = xPlayer + wPlayer;
+            this.xPause = xStatus + wStatus;
+            this.xSpeed = xPause + wPause;
+            this.xLoc = xSpeed + wSpeed;
+            this.xDist = xLoc + wLoc;
+            this.xCred = xDist + wDist;
+            this.xSup = xCred + wCred;
+            this.xShip = xSup + wSup;
+            this.xPing = xShip + wShip;
+            float right = showLatency ? this.xPing + this.wPing : this.xShip + this.wShip;
+            this.minBtnX = right + 6f;
+        }
+    }
+
+    // ------------------------------------------------------------------ dynamic content-sized columns
+
+    /** Measures rendered text width in the Players HUD font; implementations may return a negative value when unavailable. */
+    public interface TextWidth {
+        float width(String text);
+    }
+
+    /** Horizontal slack added to each text column beyond its widest header/cell text. */
+    public static final float COL_TEXT_PAD = 10f;
+    /** Gap between the last column and the minimize button, plus the button's right margin. */
+    private static final float PANEL_RIGHT_CHROME = 6f + 16f + 6f;
+
+    /** Headless-safe fallback width estimate for the small HUD font (used when no font measurement is available). */
+    public static float estimateTextWidth(String text) {
+        if (text == null || text.isEmpty()) return 0f;
+        float w = 0f;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == ' ') w += 3.5f;
+            else if ("iljI.,:;'|!".indexOf(c) >= 0) w += 3.2f;
+            else if (Character.isUpperCase(c) || "mwMW@".indexOf(c) >= 0) w += 7.6f;
+            else if (Character.isDigit(c)) w += 6.3f;
+            else w += 5.9f;
+        }
+        return w;
+    }
+
+    private static float measure(TextWidth tw, String text) {
+        if (tw != null) {
+            try {
+                float w = tw.width(text == null ? "" : text);
+                if (w >= 0f && !Float.isNaN(w) && !Float.isInfinite(w) && (w > 0f || text == null || text.isEmpty())) return w;
+            } catch (Throwable ignored) {}
+        }
+        return estimateTextWidth(text);
+    }
+
+    private static float clamp(float v, float lo, float hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
+
+    /** Pure: panel width produced by a content-sized column layout. */
+    public static float contentPanelWidth(ColumnLayout lay) {
+        return lay.minBtnX + PANEL_RIGHT_CHROME;
+    }
+
+    /**
+     * Dynamic content-sized column layout: each text column is as wide as its widest header or visible cell
+     * (plus icon space and padding), clamped to sensible per-column min/max, and the whole panel is clamped
+     * to the screen. {@code tw} measures text in the HUD font; null falls back to {@link #estimateTextWidth}.
+     */
+    public static ColumnLayout computeContentColumnLayout(List<PlayerRow> rows, boolean showLatency, float screenW, TextWidth tw) {
+        float player = measure(tw, "Player");
+        float status = measure(tw, "Status");
+        float loc = measure(tw, "Location");
+        float dist = 16f; // dotted-line distance icon header
+        float cred = measure(tw, "$") + 2f;
+        float sup = measure(tw, "Supplies");
+        float ship = 16f; // ship icon header
+        float ping = showLatency ? measure(tw, "Ping") : 0f;
+        float span = 0f;
+        if (rows != null) {
+            for (PlayerRow r : rows) {
+                if (r == null) continue;
+                if (isHostDisconnectStatusRow(r)) {
+                    span = Math.max(span, measure(tw, r.name));
+                    continue;
+                }
+                if ("_waiting".equals(r.peerId)) continue;
+                player = Math.max(player, nameIndent(r) + measure(tw, rowNameText(r)));
+                status = Math.max(status, measure(tw, clip(displayStatusText(r), 12)));
+                loc = Math.max(loc, measure(tw, clip(splitLocation(r.locationLine), 12)));
+                dist = Math.max(dist, measure(tw, clip(r.distanceText, 8)));
+                cred = Math.max(cred, measure(tw, clip(r.credits >= 0L ? formatCredits(r.credits) : "--", 6)));
+                sup = Math.max(sup, measure(tw, clip(formatSuppliesCell(r), 14)));
+                ship = Math.max(ship, measure(tw, clip(r.ships >= 0 ? Integer.toString(r.ships) : "--", 3)));
+                if (showLatency) ping = Math.max(ping, measure(tw, clip(compactPing(r.latencyLine), 7)));
+            }
+        }
+        float wPlayer = clamp(player + COL_TEXT_PAD, 70f, 250f);
+        float wStatus = clamp(status + COL_TEXT_PAD, 56f, 150f);
+        float wLoc = clamp(loc + COL_TEXT_PAD, 56f, 210f);
+        float wDist = clamp(dist + COL_TEXT_PAD, 40f, 90f);
+        float wCred = clamp(cred + COL_TEXT_PAD, 30f, 70f);
+        float wSup = clamp(sup + COL_TEXT_PAD, 56f, 110f);
+        float wShip = clamp(ship + COL_TEXT_PAD, 26f, 44f);
+        float wPing = showLatency ? clamp(ping + COL_TEXT_PAD, 36f, 70f) : 0f;
+
+        float chrome = 8f + PANEL_RIGHT_CHROME + TIME_ICON_W * 2f;
+        float fixed = wDist + wCred + wSup + wShip + wPing;
+        float maxPanel = screenW > 64f ? screenW - MARGIN_RIGHT * 2f : PANEL_WIDTH;
+        float avail = maxPanel - chrome - fixed;
+        float flex = wPlayer + wStatus + wLoc;
+        if (flex > avail && avail > 0f) {
+            // Shrink the flexible text columns proportionally, never below their minimums.
+            float minP = 60f, minS = 48f, minL = 44f;
+            float over = flex - avail;
+            float room = (wPlayer - minP) + (wStatus - minS) + (wLoc - minL);
+            float k = room > 0f ? Math.min(1f, over / room) : 1f;
+            wPlayer -= (wPlayer - minP) * k;
+            wStatus -= (wStatus - minS) * k;
+            wLoc -= (wLoc - minL) * k;
+        }
+        ColumnLayout lay = new ColumnLayout(showLatency, wPlayer, wStatus, wLoc, wDist, wCred, wSup, wShip, wPing);
+        if (span > 0f) {
+            float need = span + COL_TEXT_PAD - (lay.minBtnX - lay.xPlayer - 4f);
+            if (need > 0f && contentPanelWidth(lay) + need <= maxPanel) {
+                lay = new ColumnLayout(showLatency, wPlayer + need, wStatus, wLoc, wDist, wCred, wSup, wShip, wPing);
+            }
+        }
+        int n = rows == null ? 0 : rows.size();
+        float summary = measure(tw, summaryLine(n, 0)) + COL_TEXT_PAD;
+        float have = lay.minBtnX - lay.xPlayer - 4f;
+        if (summary > have && contentPanelWidth(lay) + (summary - have) <= maxPanel) {
+            lay = new ColumnLayout(showLatency, wPlayer + (lay.wPlayer - wPlayer) + (summary - have), wStatus, wLoc, wDist, wCred, wSup, wShip, wPing);
+        }
+        return lay;
+    }
+
+    /** Panel bounds using the dynamic content-sized width for the given rows. */
+    public static PanelBounds computeContentPanelBounds(float screenW, float screenH, List<PlayerRow> rows,
+                                                        boolean showLatency, TextWidth tw) {
+        ColumnLayout lay = computeContentColumnLayout(rows, showLatency, screenW, tw);
+        int rows_ = Math.max(1, rows == null ? 0 : rows.size());
+        float rowH = showLatency ? ROW_HEIGHT : ROW_HEIGHT_COMPACT;
+        float maxPanel = Math.max(200f, screenW - MARGIN_RIGHT * 2f);
+        float w = Math.min(contentPanelWidth(lay), maxPanel);
+        float h = HEADER_HEIGHT + COL_HEADER_HEIGHT + rows_ * rowH + FOOTER_HEIGHT + PAD_TOP_BOTTOM;
+        float maxH = Math.max(COL_HEADER_HEIGHT + rowH, screenH * 0.50f);
+        if (h > maxH) h = maxH;
+        float x = Math.max(MARGIN_RIGHT, screenW - w - MARGIN_RIGHT);
+        float y = Math.max(10f, screenH - h - MARGIN_TOP);
+        return new PanelBounds(x, y, w, h);
     }
 
     /** Pure summary snapshot of a player's fleet/empire. */
@@ -1308,8 +1472,9 @@ public final class MultiplayerHudPanel {
         removePanel(false);
         float sw = Global.getSettings().getScreenWidth();
         float sh = Global.getSettings().getScreenHeight();
-        PanelBounds b = computePanelBounds(sw, sh, rows.size(), showLatency, false);
-        ColumnLayout lay = computeColumnLayout(b.width, showLatency);
+        TextWidth tw = hudFontMeasurer();
+        PanelBounds b = computeContentPanelBounds(sw, sh, rows, showLatency, tw);
+        ColumnLayout lay = computeContentColumnLayout(rows, showLatency, sw, tw);
 
         float y = 5f;
         HudBgPlugin bg = new HudBgPlugin(lay, y + HEADER_HEIGHT + 8f, rows, TimeControlView.capture());
@@ -1353,17 +1518,17 @@ public final class MultiplayerHudPanel {
                 y += ROW_HEIGHT;
                 continue;
             }
-            String nameCell = clip(rowNameText(r), 20);
             float nameIndent = nameIndent(r);
-            addCell(p, lay.xPlayer + nameIndent, y, Math.max(20f, lay.wPlayer - nameIndent), ROW_HEIGHT, nameCell, rowNameColor(r), Fonts.DEFAULT_SMALL);
-            addCell(p, lay.xStatus, y, lay.wStatus, ROW_HEIGHT, clip(statusText, 12), displayStatusColor(r), Fonts.DEFAULT_SMALL);
-            addCell(p, lay.xLoc, y, lay.wLoc, ROW_HEIGHT, clip(locText, 12), locationColor(r.isAuthority), Fonts.DEFAULT_SMALL);
-            addCell(p, lay.xDist, y, lay.wDist, ROW_HEIGHT, clip(distText, 8), DIST_COLOR, Fonts.DEFAULT_SMALL);
-            addCell(p, lay.xCred, y, lay.wCred, ROW_HEIGHT, clip(credText, 6), GOLD_CREDITS, Fonts.DEFAULT_SMALL);
-            addCell(p, lay.xSup, y, lay.wSup, ROW_HEIGHT, clip(formatSuppliesCell(r), 14), suppliesColor(r), Fonts.DEFAULT_SMALL);
-            addCell(p, lay.xShip, y, lay.wShip, ROW_HEIGHT, clip(shipText, 3), SHIPS_COLOR, Fonts.DEFAULT_SMALL);
+            float nameW = Math.max(20f, lay.wPlayer - nameIndent);
+            addCell(p, lay.xPlayer + nameIndent, y, nameW, ROW_HEIGHT, fitText(rowNameText(r), nameW - 4f, tw), rowNameColor(r), Fonts.DEFAULT_SMALL);
+            addCell(p, lay.xStatus, y, lay.wStatus, ROW_HEIGHT, fitText(clip(statusText, 12), lay.wStatus - 4f, tw), displayStatusColor(r), Fonts.DEFAULT_SMALL);
+            addCell(p, lay.xLoc, y, lay.wLoc, ROW_HEIGHT, fitText(clip(locText, 12), lay.wLoc - 4f, tw), locationColor(r.isAuthority), Fonts.DEFAULT_SMALL);
+            addCell(p, lay.xDist, y, lay.wDist, ROW_HEIGHT, fitText(clip(distText, 8), lay.wDist - 2f, tw), DIST_COLOR, Fonts.DEFAULT_SMALL);
+            addCell(p, lay.xCred, y, lay.wCred, ROW_HEIGHT, fitText(clip(credText, 6), lay.wCred - 2f, tw), GOLD_CREDITS, Fonts.DEFAULT_SMALL);
+            addCell(p, lay.xSup, y, lay.wSup, ROW_HEIGHT, fitText(clip(formatSuppliesCell(r), 14), lay.wSup - 2f, tw), suppliesColor(r), Fonts.DEFAULT_SMALL);
+            addCell(p, lay.xShip, y, lay.wShip, ROW_HEIGHT, fitText(clip(shipText, 3), lay.wShip - 2f, tw), SHIPS_COLOR, Fonts.DEFAULT_SMALL);
             if (showLatency) {
-                addCell(p, lay.xPing, y, lay.wPing, ROW_HEIGHT, clip(pingText, 7),
+                addCell(p, lay.xPing, y, lay.wPing, ROW_HEIGHT, fitText(clip(pingText, 7), lay.wPing - 2f, tw),
                         r.isLocal ? new Color(130, 195, 175) : latencyColor(r.level), Fonts.DEFAULT_SMALL);
             }
             y += ROW_HEIGHT;
@@ -1450,6 +1615,9 @@ public final class MultiplayerHudPanel {
     public static final float TOOLTIP_PAD_X = 16f;
     public static final float TOOLTIP_MIN_W = 76f;
     public static final float TOOLTIP_LINE_H = 22f;
+    /** Clean padding above and below tooltip text inside the tooltip box. */
+    public static final float TOOLTIP_PAD_TOP = 4f;
+    public static final float TOOLTIP_PAD_BOTTOM = 5f;
 
     /**
      * Pure: width of a hover tooltip box that fits {@code text} on one line. {@code measuredWidth} is the
@@ -1509,14 +1677,29 @@ public final class MultiplayerHudPanel {
             float sw0 = Global.getSettings().getScreenWidth();
             float tw = tooltipWidth(text, measured, sw0);
             float th = tooltipHeight(text, measured, tw);
+            float contentH = -1f;
+            CustomPanelAPI probePanel = null;
+            try {
+                // Measure the real wrapped height: populate a scratch tooltip at the final text width.
+                probePanel = Global.getSettings().createCustom(tw, 600f, new BaseCustomUIPanelPlugin());
+                TooltipMakerAPI pm = probePanel.createUIElement(tw - 12f, 600f, false);
+                pm.setParaFont(Fonts.DEFAULT_SMALL);
+                pm.addPara(text, Misc.getHighlightColor(), 0f);
+                contentH = pm.getHeightSoFar();
+            } catch (Throwable ignored) {
+                contentH = -1f;
+            }
+            if (contentH > 0f && !Float.isNaN(contentH) && !Float.isInfinite(contentH)) {
+                th = Math.max(TOOLTIP_LINE_H, contentH + TOOLTIP_PAD_TOP + TOOLTIP_PAD_BOTTOM);
+            }
             float left = Math.max(8f, Math.min(sw - tw - 8f, screenCenterX - tw * 0.5f));
             float topOffset = Math.min(sh - th - 8f, Math.max(8f, sh - screenTopY + 4f));
 
             CustomPanelAPI tp = Global.getSettings().createCustom(tw, th, new TooltipBgPlugin());
-            TooltipMakerAPI tm = tp.createUIElement(tw - 10f, th - 4f, false);
+            TooltipMakerAPI tm = tp.createUIElement(tw - 12f, Math.max(4f, th - TOOLTIP_PAD_TOP), false);
             tm.setParaFont(Fonts.DEFAULT_SMALL);
             tm.addPara(text, Misc.getHighlightColor(), 0f);
-            tp.addUIElement(tm).inTL(6f, 3f);
+            tp.addUIElement(tm).inTL(6f, TOOLTIP_PAD_TOP);
             tp.getPosition().inTL(left, topOffset);
             attachedTo.addComponent(tp);
             tooltipPanel = tp;
@@ -1526,6 +1709,39 @@ public final class MultiplayerHudPanel {
         } catch (RuntimeException ignored) {
             removeTooltipPanel();
         }
+    }
+
+
+    /** Font measurer for the small HUD font, or null when unavailable (falls back to an estimate). */
+    private static TextWidth hudFontMeasurer() {
+        try {
+            CustomPanelAPI probe = panel0();
+            if (probe == null) return null;
+            final TooltipMakerAPI pm = probe.createUIElement(10f, 10f, false);
+            pm.setParaFont(Fonts.DEFAULT_SMALL);
+            return new TextWidth() {
+                public float width(String text) {
+                    try { return pm.computeStringWidth(text == null ? "" : text); } catch (Throwable t) { return -1f; }
+                }
+            };
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static CustomPanelAPI panel0() {
+        MultiplayerHudPanel h = get();
+        if (h.panel != null) return h.panel;
+        return Global.getSettings().createCustom(10f, 10f, new BaseCustomUIPanelPlugin());
+    }
+
+    /** Truncates {@code text} with ".." only when it is wider than {@code avail} pixels. */
+    static String fitText(String text, float avail, TextWidth tw) {
+        if (text == null) return "";
+        if (measure(tw, text) <= avail) return text;
+        String t = text;
+        while (t.length() > 1 && measure(tw, t + "..") > avail) t = t.substring(0, t.length() - 1);
+        return t + "..";
     }
 
     private void removeTooltipPanel() {

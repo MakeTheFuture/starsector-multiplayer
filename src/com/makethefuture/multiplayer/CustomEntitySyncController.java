@@ -725,12 +725,11 @@ public final class CustomEntitySyncController {
                     }
                     continue;
                 }
-                if (e.getOrbit() != null && e.getOrbitFocus() != null && e.getOrbitFocus().getLocation() != null) {
-                    // Orbiting without explicit orbit details: leave on its smooth orbit (synced by OrbitAndClockSyncController).
+                if (e.getOrbit() != null) {
+                    // Any orbiting entity: never hard-snap its location; OrbitAndClockSyncController owns its orbit.
                     continue;
-                } else {
-                    e.setLocation(s.x, s.y);
                 }
+                e.setLocation(s.x, s.y);
                 if (f0(e.getFacing()) != f0(s.facing) && e.getOrbit() == null) e.setFacing(s.facing);
             } catch (RuntimeException ex) {
                 // leave it where it is
@@ -1330,6 +1329,7 @@ public final class CustomEntitySyncController {
         if (focus == null) return false;
         try {
             e.setCircularOrbit(focus, di.orbitAngle, di.orbitRadius, di.orbitDays);
+            clearPendingOrbitCorrection(e);
             return true;
         } catch (RuntimeException ex) {
             return false;
@@ -1433,10 +1433,18 @@ public final class CustomEntitySyncController {
             } else {
                 e.setCircularOrbit(focus, o.angle, o.radius, o.days);
             }
+            clearPendingOrbitCorrection(e);
             return true;
         } catch (RuntimeException ex) {
             return false;
         }
+    }
+
+    /** Clears stale orbit-angle corrections after re-anchoring so the two orbit sync paths never fight. */
+    private static void clearPendingOrbitCorrection(SectorEntityToken e) {
+        try {
+            OrbitAndClockSyncController.get().clearOrbitCorrection(e);
+        } catch (RuntimeException ignored) {}
     }
 
     /** True for decorative orbital junk pieces around planets. */

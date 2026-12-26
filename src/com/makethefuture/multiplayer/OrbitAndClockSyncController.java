@@ -450,11 +450,50 @@ public final class OrbitAndClockSyncController {
         if (e == null) return false;
         try {
             if (e.getOrbit() == null || e.getOrbitFocus() == null) return false;
+            if (!isCircularOrbit(e.getOrbit())) return false;
             float p = e.getCircularOrbitPeriod();
             return !Float.isNaN(p) && Math.abs(p) >= 0.001f;
         } catch (RuntimeException ex) {
             return false;
         }
+    }
+
+    /** True for circular orbits (CircularOrbit, CircularOrbitPointDown, CircularOrbitWithSpin, CircularFleetOrbit). */
+    static boolean isCircularOrbit(com.fs.starfarer.api.campaign.OrbitAPI o) {
+        if (o == null) return false;
+        if (o instanceof com.fs.starfarer.api.campaign.CircularOrbitWithSpinAPI) return true;
+        String n = o.getClass().getSimpleName();
+        return n != null && n.startsWith("Circular");
+    }
+
+    /**
+     * Drops any pending smooth orbit-angle correction aimed at this entity, so a re-anchored orbit
+     * (CustomEntitySyncController) is not pulled back toward a stale angle.
+     */
+    void clearOrbitCorrection(SectorEntityToken e) {
+        if (e == null || orbitCorrections.isEmpty()) return;
+        try {
+            SectorAPI sector = Global.getSector();
+            String id = e.getId();
+            for (String ck : new ArrayList<String>(orbitCorrections.keySet())) {
+                OrbitCorrection c = orbitCorrections.get(ck);
+                if (c == null) { orbitCorrections.remove(ck); continue; }
+                boolean match = false;
+                try {
+                    LocationAPI loc = PartnerFleetController.resolveLocation(sector, c.locId);
+                    if (loc != null) {
+                        SectorEntityToken token = discoverOrbitingEntities(sector, loc).get(c.key);
+                        if (token == null && !isPrefixedOrbitKey(c.key)) token = loc.getEntityById(c.key);
+                        match = token == e;
+                    }
+                } catch (RuntimeException ignored) {}
+                if (!match && id != null && !id.isEmpty()
+                        && (c.key.equals(id) || c.key.equals(ENTITY_KEY_PREFIX + id))) {
+                    match = true;
+                }
+                if (match) orbitCorrections.remove(ck);
+            }
+        } catch (RuntimeException ignored) {}
     }
 
     /** Colony / market orbital station fleets in this location, mapped to their market id. */

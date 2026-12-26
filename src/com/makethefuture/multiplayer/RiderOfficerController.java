@@ -316,6 +316,8 @@ public final class RiderOfficerController {
             stats.setSkillLevel(e.getKey(), e.getValue().floatValue());
         }
         try { stats.refreshCharacterStatsEffects(); } catch (RuntimeException ignored) {}
+        // Host side: a rider is another human player, shown as "<Name> (Player)" without "Commander".
+        SharedFleetMirrorController.labelMirroredHumanOfficer(officer);
     }
 
     static boolean isRiderOfficer(PersonAPI p) {

@@ -321,7 +321,8 @@ public class CombatLockdownPlugin extends BaseEveryFrameCombatPlugin {
             MultiplayerSession session = MultiplayerSession.get();
             LiveCombatController lc = LiveCombatController.get();
             if (shouldBlockCombatPause(session.isLinked(), MultiplayerConfig.get().combatLockdown,
-                    lc.isInLiveBattle(), engine.isPaused(), isShowingDeploymentDialog(), false)) {
+                    lc.isInLiveBattle(), engine.isPaused(), isShowingDeploymentDialog(),
+                    CombatPauseController.get().isPaused())) {
                 engine.setPaused(false);
             }
         } catch (RuntimeException ignored) {}

@@ -433,6 +433,9 @@ public final class SharedFleetMirrorController {
         try { o.portrait = p.getPortraitSprite() == null ? "" : p.getPortraitSprite(); } catch (RuntimeException ignored) {}
         try { if (p.getPersonalityAPI() != null) o.personality = p.getPersonalityAPI().getId(); } catch (RuntimeException ignored) {}
         try { o.rankId = p.getRankId() == null ? "" : p.getRankId(); } catch (RuntimeException ignored) {}
+        // Never persist the local " (Player)" display label of a mirrored human player officer.
+        o.last = stripPlayerLabel(o.last);
+        if (o.last.isEmpty()) o.first = stripPlayerLabel(o.first);
         try { o.postId = p.getPostId() == null ? "" : p.getPostId(); } catch (RuntimeException ignored) {}
         try { o.aiCoreId = p.getAICoreId() == null ? "" : p.getAICoreId(); } catch (RuntimeException ignored) {}
         try {
@@ -446,6 +449,49 @@ public final class SharedFleetMirrorController {
             }
         } catch (RuntimeException ignored) {}
         return o;
+    }
+
+    static final String PLAYER_LABEL_SUFFIX = " (Player)";
+
+    /** Removes a trailing " (Player)" display label, if present. */
+    static String stripPlayerLabel(String s) {
+        if (s == null) return "";
+        String t = s;
+        while (t.endsWith(PLAYER_LABEL_SUFFIX)) t = t.substring(0, t.length() - PLAYER_LABEL_SUFFIX.length());
+        return t;
+    }
+
+    /**
+     * Mirrored non-local human player officers show as "<Name> (Player)" with no "Commander" rank prefix,
+     * matching how vanilla shows the local player as "<Name> (You)".
+     */
+    static void labelMirroredHumanOfficer(PersonAPI p) {
+        if (p == null) return;
+        try { p.setRankId(null); } catch (RuntimeException ignored) {}
+        try {
+            FullName n = p.getName();
+            if (n == null) return;
+            String first = stripPlayerLabel(n.getFirst() == null ? "" : n.getFirst());
+            String last = stripPlayerLabel(n.getLast() == null ? "" : n.getLast());
+            if (last.isEmpty()) first = first + PLAYER_LABEL_SUFFIX;
+            else last = last + PLAYER_LABEL_SUFFIX;
+            p.setName(new FullName(first, last, n.getGender() == null ? FullName.Gender.MALE : n.getGender()));
+        } catch (RuntimeException ignored) {}
+    }
+
+    private static boolean isMirroredHumanOfficerId(String id, boolean riderLocal) {
+        if (id == null || id.isEmpty()) return false;
+        if (CAPTAIN_PLAYER.equals(id)) return riderLocal; // the Host commander is "other" only on a rider
+        if (!RiderProtocol.isRiderOfficerIdentity(id, null)) return false;
+        if (riderLocal) {
+            try {
+                MultiplayerSession sess = MultiplayerSession.get();
+                String localKey = RiderProtocol.ownerKeyFor(MultiplayerHelperClient.getLocalNodeId(),
+                        sess == null ? "" : sess.getMyPeerId());
+                if (id.equals(RiderProtocol.riderOfficerPersonId(localKey))) return false;
+            } catch (RuntimeException ignored) {}
+        }
+        return true;
     }
 
     private static PersonAPI buildOfficer(OfficerRec o) {
@@ -515,7 +561,7 @@ public final class SharedFleetMirrorController {
                 target.getRepairTracker().setMothballed(built.getRepairTracker().isMothballed());
                 target.getRepairTracker().setSuspendRepairs(built.getRepairTracker().isSuspendRepairs());
                 target.getRepairTracker().setCrashMothballed(built.getRepairTracker().isCrashMothballed());
-                target.getRepairTracker().setCR(built.getRepairTracker().getCR());
+                target.getRepairTracker().setCR(built.getRepairTracker().getBaseCR());
             }
             target.updateStats();
             return true;
@@ -555,6 +601,18 @@ public final class SharedFleetMirrorController {
             for (FleetMemberAPI m : ordered) fd.removeFleetMember(m);
             for (FleetMemberAPI m : ordered) fd.addFleetMember(m);
         } catch (RuntimeException ignored) {}
+    }
+
+    /** Fix 8: ship ids of all active riders, for the Fleet-screen Mothball/Scuttle button guard. */
+    Set<String> activeRiderShipIdsForGuard(MultiplayerSession session) {
+        return collectActiveRiderShipIds(session, session != null && session.isHostSide());
+    }
+
+    /** Fix 8: the Host flagship id from the rider's last mirror snapshot ("" when unknown). */
+    String riderBaselineFlagshipId() {
+        Snapshot m;
+        synchronized (this) { m = riderMirror; }
+        return m == null || m.flagshipId == null ? "" : m.flagshipId.trim();
     }
 
     private Set<String> collectActiveRiderShipIds(MultiplayerSession session, boolean isHostSide) {
@@ -642,7 +700,16 @@ public final class SharedFleetMirrorController {
             edited.requestedRiderShipId = "";
         }
 
-        List<String> clearedMothballs = SharedFleetProtocol.stripDisallowedRiderMothballs(edited, hostFlagId, activeRiders);
+        // Rider Fleet-screen edits (Make Flagship, moving officer portraits) must never overwrite the
+        // Host's flagship: the shared fleet's flagship always stays the Host's.
+        if (!hostFlagId.isEmpty()) {
+            edited.flagshipId = hostFlagId;
+            for (ShipRec r : edited.ships) {
+                if (r != null) r.flagship = hostFlagId.equals(r.shipId);
+            }
+        }
+
+        List<String> clearedMothballs = SharedFleetProtocol.stripDisallowedRiderMothballs(edited, baseline, hostFlagId, activeRiders);
         List<String> restoredScuttles = SharedFleetProtocol.restoreDisallowedRiderScuttles(edited, baseline, hostFlagId, activeRiders);
         List<String> protectedCaptains = SharedFleetProtocol.protectHumanCaptains(
                 edited, baseline, hostFlagId, riderShipToOfficer, editingOldShip, acceptedSwitch);
@@ -736,11 +803,14 @@ public final class SharedFleetMirrorController {
                 byId.put(r.shipId, m);
                 continue;
             }
+            // Add the replacement BEFORE removing the old member so cargo capacity never dips for a
+            // moment (a transient dip tripped vanilla's over-capacity warning on the Host).
+            fd.addFleetMember(built);
             if (m != null) {
                 try { m.setCaptain(null); } catch (RuntimeException ignored) {}
                 fd.removeFleetMember(m);
             }
-            fd.addFleetMember(built);
+            try { fd.syncIfNeeded(); fleet.forceSync(); } catch (RuntimeException ignored) {}
             byId.put(r.shipId, built);
         }
         for (Map.Entry<String, FleetMemberAPI> en : existing.entrySet()) {
@@ -822,6 +892,11 @@ public final class SharedFleetMirrorController {
                 if (mine != null) fd.setFlagship(mine);
                 else if (flag != null) fd.setFlagship(flag);
             } catch (RuntimeException ignored) {}
+        }
+
+        // Mirrored other human players: "<Name> (Player)", no rank prefix.
+        for (Map.Entry<String, PersonAPI> en : officers.entrySet()) {
+            if (isMirroredHumanOfficerId(en.getKey(), riderLocal)) labelMirroredHumanOfficer(en.getValue());
         }
 
         // Captains.
@@ -961,11 +1036,16 @@ public final class SharedFleetMirrorController {
         boolean rider = !host && RiderFleetController.get().isLocalRider();
         if (!session.isLinked() && !session.isHosting()) {
             if (lastHostSnapshot != null || riderMirror != null || lock.isHeld()) reset();
+            try { FleetScreenButtonGuard.get().advance(sector, session, this); } catch (Throwable ignored) {}
             return;
         }
         for (MultiplayerMessage m : msgs) handle(sector, session, m, host, rider);
         if (host) advanceHost(sector, session);
         else if (rider) advanceRider(sector, session);
+
+        try {
+            FleetScreenButtonGuard.get().advance(sector, session, this);
+        } catch (Throwable ignored) {}
     }
 
     /** Called by RiderFleetController with drained rider-queue messages it does not own. */
@@ -1039,7 +1119,7 @@ public final class SharedFleetMirrorController {
         try {
             String now = SharedFleetProtocol.encodeSnapshot(capture(fleet, riderEditBaseline.seq));
             String base = SharedFleetProtocol.encodeSnapshot(riderEditBaseline);
-            if (!now.equals(base)) {
+            if (!now.equals(base) && !onlyPassiveUpkeepChanged(capture(fleet, riderEditBaseline.seq), riderEditBaseline)) {
                 apply(fleet, riderEditBaseline, false);
                 // Passive upkeep changes outside the fleet screens are reverted silently.
                 if (editingScreen && !hostDeniedNoticeShown) {
@@ -1055,6 +1135,41 @@ public final class SharedFleetMirrorController {
         } catch (RuntimeException e) {
             log.warn("Multiplayer: shared fleet Host revert failed", e);
         }
+    }
+
+    /**
+     * True when two snapshots differ only by passive campaign upkeep drift (supplies, fuel, crew,
+     * marines, and per-ship CR / hull wear), which is not a Host edit and must not be reverted.
+     */
+    static boolean onlyPassiveUpkeepChanged(Snapshot now, Snapshot base) {
+        if (now == null || base == null) return false;
+        try {
+            String a = SharedFleetProtocol.encodeSnapshot(withoutPassiveUpkeep(now));
+            String b = SharedFleetProtocol.encodeSnapshot(withoutPassiveUpkeep(base));
+            return a.equals(b);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static Snapshot withoutPassiveUpkeep(Snapshot src) {
+        Snapshot s = SharedFleetProtocol.decodeSnapshot(SharedFleetProtocol.encodeSnapshot(src));
+        s.seq = 0L;
+        s.supplies = 0f;
+        s.fuel = 0f;
+        s.crew = 0;
+        s.marines = 0;
+        List<ShipRec> all = new ArrayList<ShipRec>(s.ships);
+        all.addAll(s.mothballed);
+        for (ShipRec r : all) {
+            if (r == null || r.fit == null || r.fit.isEmpty()) continue;
+            ShipDesign d = ShipDesign.decodeVariantField(r.fit, r.hullId, r.name);
+            if (d == null) continue;
+            d.cr = 0f;
+            d.hullFraction = 1f;
+            r.fit = d.encodeVariantField();
+        }
+        return s;
     }
 
     private void broadcastSnapshot(SectorAPI sector, MultiplayerSession session, boolean force) {

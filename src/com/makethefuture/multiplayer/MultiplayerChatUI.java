@@ -546,6 +546,58 @@ public final class MultiplayerChatUI {
         } catch (RuntimeException ignored) {}
     }
 
+    /**
+     * Host-only chat commands: /kick <name> and /kickblock <name>. Returns true when the text was a
+     * kick command (handled locally, never sent as chat).
+     */
+    static boolean handleHostKickCommand(String text) {
+        if (text == null) return false;
+        String t = text.trim();
+        String lower = t.toLowerCase(java.util.Locale.ROOT);
+        boolean block;
+        String rest;
+        if (lower.equals("/kick") || lower.startsWith("/kick ")) {
+            block = false;
+            rest = t.substring(5).trim();
+        } else if (lower.equals("/kickblock") || lower.startsWith("/kickblock ")) {
+            block = true;
+            rest = t.substring(10).trim();
+        } else {
+            return false;
+        }
+        MultiplayerSession session = MultiplayerSession.get();
+        if (!session.isHostSide()) {
+            session.addSystemChatLine("Only the Host can use /kick.");
+            return true;
+        }
+        if (rest.isEmpty()) {
+            session.addSystemChatLine("Usage: /kick <player name> or /kickblock <player name>");
+            return true;
+        }
+        String targetId = null;
+        String targetName = null;
+        int matches = 0;
+        for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
+            if (rp == null || rp.name == null) continue;
+            if (rp.name.trim().equalsIgnoreCase(rest)) {
+                matches++;
+                targetId = rp.id;
+                targetName = rp.name;
+            }
+        }
+        if (matches == 0) {
+            session.addSystemChatLine("No connected player named \"" + rest + "\".");
+            return true;
+        }
+        if (matches > 1) {
+            session.addSystemChatLine("More than one connected player is named \"" + rest + "\"; use the Players panel to kick.");
+            return true;
+        }
+        boolean ok = session.kickPeer(targetId, block);
+        if (!ok) session.addSystemChatLine("Could not remove " + targetName + ".");
+        return true;
+    }
+
     private void closeBar() {
         try {
             if (bar != null && attachedTo != null) attachedTo.removeComponent(bar);
@@ -569,7 +621,9 @@ public final class MultiplayerChatUI {
         String text = field == null ? "" : field.getText();
         close();
         if (text != null && !text.trim().isEmpty()) {
-            MultiplayerSession.get().sendChat(text);
+            if (!handleHostKickCommand(text.trim())) {
+                MultiplayerSession.get().sendChat(text);
+            }
         }
     }
 

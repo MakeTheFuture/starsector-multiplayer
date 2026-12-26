@@ -166,6 +166,16 @@ public final class SharedFleetProtocol {
      */
     public static List<String> stripDisallowedRiderMothballs(Snapshot edited, String hostFlagshipId,
                                                             java.util.Set<String> activeRiderShipIds) {
+        return stripDisallowedRiderMothballs(edited, null, hostFlagshipId, activeRiderShipIds);
+    }
+
+    /**
+     * As above, and when a disallowed mothball is cleared, restores the ship's CR, suspend-repairs and
+     * crash-mothball state from the matching ship in {@code baseline} (vanilla mothballing zeroes CR,
+     * so simply un-mothballing would otherwise leave the ship at 0% CR).
+     */
+    public static List<String> stripDisallowedRiderMothballs(Snapshot edited, Snapshot baseline, String hostFlagshipId,
+                                                            java.util.Set<String> activeRiderShipIds) {
         List<String> cleared = new ArrayList<String>();
         if (edited == null || edited.ships == null) return cleared;
         for (ShipRec r : edited.ships) {
@@ -176,11 +186,29 @@ public final class SharedFleetProtocol {
                     com.makethefuture.multiplayer.net.TradeProtocol.ShipDesign.decodeVariantField(r.fit, r.hullId, r.name);
             if (d != null && d.mothballed) {
                 d.mothballed = false;
+                com.makethefuture.multiplayer.net.TradeProtocol.ShipDesign b = baselineDesign(baseline, r.shipId);
+                if (b != null) {
+                    d.cr = b.cr;
+                    d.suspendRepairs = b.suspendRepairs;
+                    d.crashMothballed = b.crashMothballed;
+                }
                 r.fit = d.encodeVariantField();
                 cleared.add(r.shipId);
             }
         }
         return cleared;
+    }
+
+    private static com.makethefuture.multiplayer.net.TradeProtocol.ShipDesign baselineDesign(Snapshot baseline, String shipId) {
+        if (baseline == null || shipId == null) return null;
+        List<ShipRec> all = new ArrayList<ShipRec>();
+        if (baseline.ships != null) all.addAll(baseline.ships);
+        if (baseline.mothballed != null) all.addAll(baseline.mothballed);
+        for (ShipRec b : all) {
+            if (b == null || !shipId.equals(b.shipId) || b.fit == null || b.fit.isEmpty()) continue;
+            return com.makethefuture.multiplayer.net.TradeProtocol.ShipDesign.decodeVariantField(b.fit, b.hullId, b.name);
+        }
+        return null;
     }
 
     /**

@@ -479,7 +479,7 @@ public final class PlayerGoods implements PartnerTradeController.FleetAccess {
         } catch (RuntimeException ignored) {}
         try {
             if (m.getRepairTracker() != null) {
-                d.cr = Math.max(0f, Math.min(1.0f, m.getRepairTracker().getCR()));
+                d.cr = Math.max(0f, Math.min(1.0f, m.getRepairTracker().getBaseCR()));
                 d.mothballed = m.getRepairTracker().isMothballed();
                 d.suspendRepairs = m.getRepairTracker().isSuspendRepairs();
                 d.crashMothballed = m.getRepairTracker().isCrashMothballed();

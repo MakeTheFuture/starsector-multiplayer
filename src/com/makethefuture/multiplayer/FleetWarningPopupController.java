@@ -68,6 +68,7 @@ public final class FleetWarningPopupController {
     public static final String KIND_SUPPLY_USE_AFTER_BATTLE = "chmSupplyUseAfterBattle";
     public static final String KIND_RISK_OF_ACCIDENTS = "chmRiskOfAccidents";
     public static final String KIND_ACCIDENT_REPORT = "accidentReport";
+    static final int OVER_CARGO_CONFIRM_TICKS = 2;
 
     /** Vanilla over-capacity warnings trip above 1.2x capacity. */
     public static final float OVER_CAPACITY_FACTOR = 1.2f;
@@ -211,6 +212,8 @@ public final class FleetWarningPopupController {
     private boolean riderHelpSuppressed = false;
     private boolean riderHelpWasEnabled = true;
     private long lastCheckMs = 0L;
+    private boolean hostHadRiders = false;
+    private int overCargoTicks = 0;
 
     public synchronized boolean isPopupPauseVote() { return popupPauseVote; }
     public synchronized boolean isRiderDialogOpen() { return riderDialogOpen; }
@@ -251,6 +254,8 @@ public final class FleetWarningPopupController {
         riderDialogKind = "";
         hostAccidentWasShowing = false;
         accidentReportPending = false;
+        hostHadRiders = false;
+        overCargoTicks = 0;
         restoreRiderHelp();
     }
 
@@ -284,13 +289,45 @@ public final class FleetWarningPopupController {
         if (riders.isEmpty()) {
             fired.clear();
             accidentReportPending = false;
+            hostHadRiders = false;
+            overCargoTicks = 0;
             return;
         }
+        boolean ridersJustJoined = !hostHadRiders;
         if (now - lastCheckMs < 500L) return;
         lastCheckMs = now;
         CampaignFleetAPI fleet = sector.getPlayerFleet();
         if (fleet == null) return;
-        for (String kind : edgeTriggered(evaluate(snapshot(sector, fleet)), fired)) {
+        hostHadRiders = true;
+        FleetSnapshot snap = snapshot(sector, fleet);
+        Map<String, Boolean> conditions = evaluate(snap);
+        if (ridersJustJoined) {
+            // A rider joined or rejoined: warnings already active on the Host are not new, so seed them
+            // as already fired instead of re-broadcasting them.
+            int seeded = 0;
+            for (Map.Entry<String, Boolean> e : conditions.entrySet()) {
+                if (Boolean.TRUE.equals(e.getValue()) && fired.add(e.getKey())) seeded++;
+            }
+            if (Boolean.TRUE.equals(conditions.get(KIND_OVER_CARGO))) overCargoTicks = OVER_CARGO_CONFIRM_TICKS;
+            log.info("Multiplayer: fleet warning tracker seeded on rider join activeWarnings=" + seeded
+                    + " riders=" + riders.size());
+        }
+        // OVER_CARGO must hold for 2 consecutive checks so a one-tick capacity dip never fires it.
+        if (Boolean.TRUE.equals(conditions.get(KIND_OVER_CARGO))) {
+            overCargoTicks++;
+            if (overCargoTicks < OVER_CARGO_CONFIRM_TICKS && !fired.contains(KIND_OVER_CARGO)) {
+                conditions.put(KIND_OVER_CARGO, Boolean.FALSE);
+            }
+        } else {
+            overCargoTicks = 0;
+        }
+        for (String kind : edgeTriggered(conditions, fired)) {
+            if (KIND_OVER_CARGO.equals(kind)) {
+                int ships = 0;
+                try { ships = fleet.getFleetData().getMembersListCopy().size(); } catch (RuntimeException ignored) {}
+                log.info("Multiplayer: fleet warning OVER_CARGO triggered spaceUsed=" + snap.spaceUsed
+                        + " maxCapacity=" + snap.maxCapacity + " ships=" + ships);
+            }
             broadcast(session, riders, warningFor(kind));
         }
         if (accidentReportPending) {

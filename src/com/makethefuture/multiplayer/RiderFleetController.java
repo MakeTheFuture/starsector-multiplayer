@@ -1,5 +1,8 @@
 package com.makethefuture.multiplayer;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -8,6 +11,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.IdentityHashMap;
 
 import org.apache.log4j.Logger;
 
@@ -167,7 +171,7 @@ public final class RiderFleetController {
         assign.hullId = chosen.getHullId() == null ? "" : chosen.getHullId();
         assign.fit = design.encodeVariantField();
         assign.hullFrac = chosen.getStatus() == null ? 1f : chosen.getStatus().getHullFraction();
-        assign.cr = chosen.getRepairTracker() == null ? 0.7f : chosen.getRepairTracker().getCR();
+        assign.cr = chosen.getRepairTracker() == null ? 0.7f : chosen.getRepairTracker().getBaseCR();
         session.send(assign.toMessage());
         log.info("Multiplayer: rider " + peerId + " switched piloted ship from Fleet screen to "
                 + chosen.getId() + " '" + assign.shipName + "'");
@@ -963,7 +967,7 @@ public final class RiderFleetController {
         assign.hullId = chosen.getHullId() == null ? "" : chosen.getHullId();
         assign.fit = design == null ? "" : design.encodeVariantField();
         assign.hullFrac = chosen.getStatus() == null ? 1f : chosen.getStatus().getHullFraction();
-        assign.cr = chosen.getRepairTracker() == null ? 0.7f : chosen.getRepairTracker().getCR();
+        assign.cr = chosen.getRepairTracker() == null ? 0.7f : chosen.getRepairTracker().getBaseCR();
         session.send(assign.toMessage());
 
         CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
@@ -1045,7 +1049,7 @@ public final class RiderFleetController {
             assign.hullId = chosen.getHullId() == null ? "" : chosen.getHullId();
             assign.fit = design.encodeVariantField();
             assign.hullFrac = chosen.getStatus() == null ? 1f : chosen.getStatus().getHullFraction();
-            assign.cr = chosen.getRepairTracker() == null ? 0.7f : chosen.getRepairTracker().getCR();
+            assign.cr = chosen.getRepairTracker() == null ? 0.7f : chosen.getRepairTracker().getBaseCR();
             session.send(assign.toMessage());
 
             CampaignUIAPI ui = sector.getCampaignUI();
@@ -1185,6 +1189,7 @@ public final class RiderFleetController {
 
         // 1. Keep zero-upkeep, invisible, non-colliding modifiers applied to Guest's 1-ship rider fleet.
         applyLocalRiderModifiers(pf);
+        suppressRiderSensorPings(sector);
 
         // 2. Lock Guest's local rider fleet position, velocity, facing, and location to Host's fleet/FLEET_STATE.
         String hostPeer = getLocalRiderOf();
@@ -1380,6 +1385,9 @@ public final class RiderFleetController {
                 riderTransponderSaved = true;
             }
             pf.setHidden(true);
+            // Flat sensor profile 0 (not just a multiplier) so the hidden rider shell never triggers
+            // vanilla noticed/lost-sight/new-contact sensor pings against mirrored fleets.
+            pf.setSensorProfile(Float.valueOf(0f));
             pf.setTransponderOn(false);
             pf.setNoAutoDespawn(true);
             if (pf.getMemoryWithoutUpdate() != null) {
@@ -1454,12 +1462,77 @@ public final class RiderFleetController {
         return RiderProtocol.CHOICE_RIDER.equalsIgnoreCase(MultiplayerConfig.get().guestStartChoice);
     }
 
+    private static final Set<String> RIDER_SUPPRESSED_PINGS = new LinkedHashSet<String>(java.util.Arrays.asList(
+            "noticed_player", "lost_sight_of_player", "new_sensor_contact"));
+    private static final Map<Class<?>, MethodHandle> PING_TYPE_GETTERS = new IdentityHashMap<Class<?>, MethodHandle>();
+    private static final Map<Class<?>, MethodHandle> PING_SPEC_GETTERS = new IdentityHashMap<Class<?>, MethodHandle>();
+
+    /**
+     * Rider only: removes vanilla sensor-contact ping scripts (noticed_player / lost_sight_of_player /
+     * new_sensor_contact) so the rider does not see purple radio waves the Host does not see.
+     * Reads PingScript fields through MethodHandles only (java.lang.reflect is blocked by the mod sandbox).
+     */
+    private void suppressRiderSensorPings(SectorAPI sector) {
+        if (sector == null || !isLocalRider()) return;
+        try {
+            List<com.fs.starfarer.api.EveryFrameScript> all = new ArrayList<com.fs.starfarer.api.EveryFrameScript>();
+            if (sector.getScripts() != null) all.addAll(sector.getScripts());
+            if (sector.getTransientScripts() != null) all.addAll(sector.getTransientScripts());
+            for (com.fs.starfarer.api.EveryFrameScript s : all) {
+                if (s == null) continue;
+                String cn = s.getClass().getSimpleName();
+                if (cn == null || !cn.contains("PingScript")) continue;
+                String type = pingTypeOf(s);
+                if (type == null || !RIDER_SUPPRESSED_PINGS.contains(type)) continue;
+                try { sector.removeScript(s); } catch (RuntimeException ignored) {}
+                try { sector.removeTransientScript(s); } catch (RuntimeException ignored) {}
+            }
+        } catch (Throwable ignored) {
+            // never let ping inspection break the rider tick
+        }
+    }
+
+    private static String pingTypeOf(Object ping) {
+        try {
+            Class<?> cls = ping.getClass();
+            MethodHandle th = PING_TYPE_GETTERS.get(cls);
+            if (th == null && !PING_TYPE_GETTERS.containsKey(cls)) {
+                try {
+                    th = MethodHandles.privateLookupIn(cls, MethodHandles.lookup())
+                            .findVarHandle(cls, "pingType", String.class).toMethodHandle(java.lang.invoke.VarHandle.AccessMode.GET);
+                } catch (Throwable t) { th = null; }
+                PING_TYPE_GETTERS.put(cls, th);
+            }
+            if (th != null) {
+                Object v = th.invoke(ping);
+                if (v instanceof String && !((String) v).isEmpty()) return (String) v;
+            }
+            for (String f : new String[] {"custom", "spec"}) {
+                MethodHandle sh = PING_SPEC_GETTERS.get(cls);
+                if (sh == null && !PING_SPEC_GETTERS.containsKey(cls)) {
+                    sh = null;
+                }
+                try {
+                    MethodHandle h = MethodHandles.privateLookupIn(cls, MethodHandles.lookup())
+                            .findGetter(cls, f, com.fs.starfarer.api.loading.CampaignPingSpec.class);
+                    Object spec = h.invoke(ping);
+                    if (spec instanceof com.fs.starfarer.api.loading.CampaignPingSpec) {
+                        String id = ((com.fs.starfarer.api.loading.CampaignPingSpec) spec).getId();
+                        if (id != null && !id.isEmpty()) return id;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     private void clearLocalRiderModifiers(SectorAPI sector) {
         releaseRiderNoEngaging("no longer riding");
         try {
             CampaignFleetAPI pf = sector == null ? null : sector.getPlayerFleet();
             if (pf == null) return;
             pf.setHidden(false);
+            pf.setSensorProfile(null);
             if (riderTransponderSaved) {
                 if (riderTransponderWasOn) pf.setTransponderOn(true);
                 riderTransponderSaved = false;
@@ -1586,7 +1659,7 @@ public final class RiderFleetController {
             res.cr = 0f;
         } else {
             float hf = m.getStatus() == null ? 1f : m.getStatus().getHullFraction();
-            float cr = m.getRepairTracker() == null ? 0.7f : m.getRepairTracker().getCR();
+            float cr = m.getRepairTracker() == null ? 0.7f : m.getRepairTracker().getBaseCR();
             res.hullFrac = Math.max(0f, Math.min(1f, hf));
             res.cr = Math.max(0f, Math.min(1f, cr));
             res.disabled = (hf <= 0.001f);

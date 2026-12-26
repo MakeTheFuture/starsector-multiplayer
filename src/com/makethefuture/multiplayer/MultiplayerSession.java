@@ -736,6 +736,16 @@ public final class MultiplayerSession {
 
     public MultiplayerMessage getLatestPartnerFleet() { return latestPartnerFleet; }
 
+    /** Kicked mid-battle: the campaign message feed is hidden, so also show the yellow notice in the combat UI. */
+    private static void showCombatKickNotice(String reason) {
+        try {
+            if (Global.getCurrentState() != com.fs.starfarer.api.GameState.COMBAT) return;
+            com.fs.starfarer.api.combat.CombatEngineAPI engine = Global.getCombatEngine();
+            if (engine == null || engine.getCombatUI() == null) return;
+            engine.getCombatUI().addMessage(0, com.fs.starfarer.api.util.Misc.getHighlightColor(), "Multiplayer: " + reason);
+        } catch (RuntimeException ignored) {}
+    }
+
     private void notice(String text, int kind) {
         notices.add(new Notice(text, kind));
         log.info("Multiplayer: " + text);
@@ -882,7 +892,7 @@ public final class MultiplayerSession {
         broadcastRosterLocked();
         String broadcastText = hostName + " removed " + targetName + " from the game"
                 + (blockRejoin ? " (blocked from rejoining)." : ".");
-        notice(broadcastText, 2);
+        notice(broadcastText, 3);
         broadcastSystemChat(broadcastText);
         return true;
     }
@@ -1981,7 +1991,8 @@ public final class MultiplayerSession {
             }
             lastKickMessage = reason;
             lastRejectReason = blocked ? MultiplayerProtocol.REJECT_BLOCKED : "kicked";
-            notice(reason, 2);
+            notice(reason, 3);
+            showCombatKickNotice(reason);
             addSystemChatLine(reason);
             wanted = false;
             shutdownAll(null);
