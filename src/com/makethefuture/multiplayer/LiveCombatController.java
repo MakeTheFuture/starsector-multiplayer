@@ -587,6 +587,13 @@ public final class LiveCombatController {
             return false;
         }
         if (!linked || phase != Phase.IDLE) return false;
+        String riderCheckTarget = (pvpTargetPeerId == null || pvpTargetPeerId.isEmpty())
+                ? PartnerTradeController.soleRemotePeerId() : pvpTargetPeerId;
+        if (RiderInputGuards.isPvpBlocked(riderCheckTarget)) {
+            RiderInputGuards.logPvpBlocked("challenge", riderCheckTarget);
+            note(RiderInputGuards.PVP_BLOCKED_MESSAGE);
+            return false;
+        }
         battleId = newId(now);
         kind = simulated ? CombatProtocol.KIND_PVP_SIM : CombatProtocol.KIND_PVP;
         locationId = loc == null ? "" : loc;
@@ -617,6 +624,12 @@ public final class LiveCombatController {
         if (phase != Phase.PVP_RECEIVED) return false;
         localSide = 1;
         String opp = pvpOtherPeer();
+        if (RiderInputGuards.isPvpBlocked(opp)) {
+            RiderInputGuards.logPvpBlocked("accept", opp);
+            out.send(addressTo(CombatProtocol.msg(CombatProtocol.CB_DECLINE, battleId), opp));
+            reset(RiderInputGuards.PVP_BLOCKED_MESSAGE);
+            return false;
+        }
         log.info("Multiplayer: combat accept | battleId=" + battleId
                 + " mode=" + (isSimulatedPvp() ? "pvp_sim" : "pvp")
                 + " opponentPeer=" + (opp == null || opp.isEmpty() ? "-" : opp));
@@ -706,6 +719,12 @@ public final class LiveCombatController {
             if (!inviterPeerId.isEmpty()) {
                 participants.put(inviterPeerId, new Participant(inviterPeerId,
                         inviterName.isEmpty() ? inviterPeerId : inviterName, 0, 0, 0));
+            }
+            if (isPvp() && RiderInputGuards.isPvpBlocked(inviterPeerId)) {
+                RiderInputGuards.logPvpBlocked("incoming challenge", inviterPeerId);
+                out.send(addressTo(CombatProtocol.msg(CombatProtocol.CB_DECLINE, id).put("reason", "riders"), inviterPeerId));
+                reset(RiderInputGuards.PVP_BLOCKED_MESSAGE);
+                return;
             }
             if (isPvp()) {
                 phase = Phase.PVP_RECEIVED;
@@ -823,6 +842,7 @@ public final class LiveCombatController {
             String reason = m.get("reason", "");
             if (phase == Phase.PVP_SENT) {
                 if ("busy".equals(reason)) reset(who + " is currently busy.");
+                else if ("riders".equals(reason)) reset(RiderInputGuards.PVP_BLOCKED_MESSAGE);
                 else reset(who + " declined the challenge.");
             } else if (phase == Phase.PVP_RECEIVED) {
                 reset(who + " withdrew the challenge.");

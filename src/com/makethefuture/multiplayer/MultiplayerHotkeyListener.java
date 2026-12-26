@@ -37,6 +37,10 @@ public final class MultiplayerHotkeyListener implements CampaignInputListener {
 
         boolean linked = MultiplayerSession.get().isLinked();
         boolean openFlight = linked && isOpenCampaignFlight();
+
+        // Rider input guards: ability hotbar keys and ability bar clicks must be consumed before
+        // the vanilla screen UI handles them; also map course clicks and right-click course releases.
+        if (linked) RiderInputGuards.processPreCore(events, openFlight);
         long now = System.currentTimeMillis();
 
         // 0.10.1: open-space right-click on a partner stand-in fleet starts our own follow
