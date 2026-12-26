@@ -543,7 +543,9 @@ fn copy_capped<R: Read, W: Write>(reader: &mut R, out: &mut W, total: &mut u64, 
 /// `sun.` is matched with its dot so ordinary words and attributes such as `cl="st"`
 /// are not rejected.
 /// Markers checked against every XML tag name and attribute value (decoded for numeric char refs).
-const GADGET_NAME_MARKERS: [&str; 14] = [
+/// `sun.` is checked separately via `is_sun_class_name` so portrait/sprite paths like `ceo_sun.png`
+/// do not false-positive while `<sun.misc.Unsafe>` and `class="[Lsun.misc.Unsafe;"` are still blocked.
+const GADGET_NAME_MARKERS: [&str; 13] = [
     "<!doctype",
     "<!entity",
     "javax.script",
@@ -551,7 +553,6 @@ const GADGET_NAME_MARKERS: [&str; 14] = [
     "java.lang.runtime",
     "java.lang.reflect",
     "java.beans.eventhandler",
-    "sun.",
     "com.sun.",
     "org.codehaus.",
     "groovy.",
@@ -559,6 +560,12 @@ const GADGET_NAME_MARKERS: [&str; 14] = [
     "dynamic-proxy",
     "javax.naming.",
 ];
+
+fn is_sun_class_name(lower: &str) -> bool {
+    let s = lower.trim().trim_start_matches('[');
+    let s = s.strip_prefix('l').unwrap_or(s);
+    s.starts_with("sun.")
+}
 
 /// Markers checked across raw XML text (including text nodes such as `<java-class>`).
 /// Uses explicit `sun.<pkg>.` prefixes so English prose like "orbiting the sun." never false-positives.
@@ -838,6 +845,10 @@ pub fn validate_save_xml(bytes: &[u8], expected_root: &str, what: &str) -> Resul
     // Tag names and attribute values may spell class names with numeric character references.
     for v in &names {
         let lower = decode_char_refs(v).to_lowercase();
+        if is_sun_class_name(&lower) {
+            crate::diag::rejection("save-xml-gadget", &format!("{what} contains blocked marker \"sun.\""));
+            bail!("{what} contains content that is not allowed in a shared save");
+        }
         for m in GADGET_NAME_MARKERS {
             if lower.contains(m) {
                 crate::diag::rejection("save-xml-gadget", &format!("{what} contains blocked marker {m:?}"));
@@ -1382,5 +1393,17 @@ mod metadata_tests {
         let mtime = fs::metadata(dir.join("campaign.xml")).unwrap().modified().unwrap();
         assert!(delete_temp_save_if_unmodified(&dir, mtime));
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn portrait_path_with_sun_dot_png_is_allowed_while_sun_class_is_blocked() {
+        let ok = br#"<CampaignEngine><person spr="graphics/portraits/characters/ceo_sun.png" rnk="factionLeader"/></CampaignEngine>"#;
+        validate_save_xml(ok, "CampaignEngine", "campaign.xml").expect("ceo_sun.png must be allowed");
+
+        let bad_tag = br#"<CampaignEngine><sun.misc.Unsafe/></CampaignEngine>"#;
+        assert!(validate_save_xml(bad_tag, "CampaignEngine", "campaign.xml").is_err());
+
+        let bad_arr = br#"<CampaignEngine><x class="[Lsun.misc.Unsafe;"/></CampaignEngine>"#;
+        assert!(validate_save_xml(bad_arr, "CampaignEngine", "campaign.xml").is_err());
     }
 }
