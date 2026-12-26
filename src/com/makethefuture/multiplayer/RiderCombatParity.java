@@ -73,6 +73,8 @@ public final class RiderCombatParity {
     private boolean pendingFullAssault = false;
     private long lastOrderSentMs = 0L;
     private String lastLoggedPilots = "";
+    private String hostCommanderName = "";
+    private String hostCommanderPortrait = "";
     private final Map<String, Long> riderOrderSeqSeen = new LinkedHashMap<String, Long>();
 
     private RiderCombatParity() {}
@@ -100,7 +102,12 @@ public final class RiderCombatParity {
         pendingOrderSeqByShip.clear();
         pendingFullAssault = false;
         lastLoggedPilots = "";
+        hostCommanderName = "";
+        hostCommanderPortrait = "";
     }
+
+    public synchronized String getHostCommanderName() { return hostCommanderName; }
+    public synchronized String getHostCommanderPortrait() { return hostCommanderPortrait; }
 
     // ------------------------------------------------------------------ pure rules
 
@@ -167,6 +174,19 @@ public final class RiderCombatParity {
      * opening seconds of the battle, only before the rider has flown the ship, and only when the ship sits
      * well away from the bottom edge (e.g. snapped onto the Host's already-deployed position).
      */
+    /**
+     * Pure: vanilla CombatFleetManager bottom-edge Y coordinate for a Ride-Along ship entering on side 0.
+     * Vanilla's bottom map boundary is -mapHeight / 2; placing the ship just inside that edge matches
+     * vanilla bottom-edge deployment instead of spawning 1800 units up into the southern quadrant.
+     */
+    public static float riderBottomEdgeY(float mapHeight, float shipCollisionRadius) {
+        float h = mapHeight > 0f ? mapHeight : 12000f;
+        float halfH = h * 0.5f;
+        float r = shipCollisionRadius > 0f ? shipCollisionRadius : 100f;
+        float margin = Math.max(250f, Math.min(600f, r + 150f));
+        return -halfH + margin;
+    }
+
     public static boolean shouldMoveRiderToBottomEdge(boolean localIsRider, boolean alreadyPlaced, float battleSeconds,
                                                       float shipY, float bottomEdgeY, float shipSpeed) {
         if (!localIsRider || alreadyPlaced) return false;
@@ -471,6 +491,11 @@ public final class RiderCombatParity {
             lastPilotSentMs = now;
             pilotSeq++;
         }
+        if (rider && !k.isEmpty()) {
+            if (!isHostFleetShipKey(k, me, false, true, riderPeers(session), knownPeers(c, session))) {
+                return;
+            }
+        }
         if (!k.isEmpty()) setPilot(me, k); else setPilot(me, "");
         if (session.isHostSide()) {
             broadcastPilotMap(c, session);
@@ -484,8 +509,21 @@ public final class RiderCombatParity {
         long seq;
         Map<String, String> snap;
         synchronized (this) { seq = ++pilotSeq; snap = new LinkedHashMap<String, String>(pilotByShip); }
-        session.send(CombatProtocol.msg(CB_PILOT, c.getBattleId()).put("from", session.getLocalPeerId())
-                .put("auth", "1").put("seq", seq).put("map", encodeOrders(snap)));
+        String hName = "";
+        String hPortrait = "";
+        try {
+            com.fs.starfarer.api.characters.PersonAPI pp = com.fs.starfarer.api.Global.getSector() == null
+                    ? null : com.fs.starfarer.api.Global.getSector().getPlayerPerson();
+            if (pp != null) {
+                hName = pp.getNameString() == null ? "" : pp.getNameString();
+                hPortrait = pp.getPortraitSprite() == null ? "" : pp.getPortraitSprite();
+            }
+        } catch (RuntimeException ignored) {}
+        MultiplayerMessage pm = CombatProtocol.msg(CB_PILOT, c.getBattleId()).put("from", session.getLocalPeerId())
+                .put("auth", "1").put("seq", seq).put("map", encodeOrders(snap));
+        if (!hName.isEmpty()) pm.put("hn", hName);
+        if (!hPortrait.isEmpty()) pm.put("hp", hPortrait);
+        session.send(pm);
         String s = encodeOrders(snap);
         if (!s.equals(lastLoggedPilots)) {
             lastLoggedPilots = s;
@@ -521,19 +559,27 @@ public final class RiderCombatParity {
                     // only if it is that owner's default ship (handled by effectivePilotOf).
                     String why = validatePilotClaim(senderRider, fleetShip, cur, from);
                     if (why.isEmpty()) {
+                        boolean unchanged = from.equals(cur) && from.equals(pilotOf(ship));
                         setPilot(from, ship);
-                        log.info("Multiplayer: combat command_transfer | battleId=" + c.getBattleId()
-                                + " accepted rider=" + from + " ship=" + ship);
+                        if (!unchanged) {
+                            log.info("Multiplayer: combat command_transfer | battleId=" + c.getBattleId()
+                                    + " accepted rider=" + from + " ship=" + ship);
+                            mapChanged = true;
+                        }
                     } else {
                         log.info("Multiplayer: combat command_transfer | battleId=" + c.getBattleId()
                                 + " rejected rider=" + from + " ship=" + ship + " reason=" + why);
+                        mapChanged = true;
                     }
-                    mapChanged = true;
                 } else if (!host && "1".equals(m.get("auth", ""))) {
                     long seq = m.getLong("seq", 0L);
                     synchronized (this) {
                         if (seq < lastPilotSeenSeq) continue;
                         lastPilotSeenSeq = seq;
+                        String hn = m.get("hn", "");
+                        String hp = m.get("hp", "");
+                        if (!hn.isEmpty()) hostCommanderName = hn;
+                        if (!hp.isEmpty()) hostCommanderPortrait = hp;
                     }
                     Map<String, String> snap = decodeOrders(m.get("map", ""));
                     replacePilots(snap);
@@ -827,7 +873,7 @@ public final class RiderCombatParity {
             if (!"snap".equals(m.get("kind", ""))) continue;
             if (!MultiplayerSession.HOST_PEER_ID.equals(m.get("from", ""))) continue;
             long rev = m.getLong("rev", 0L);
-            if (rev < lastAppliedOrderRev) continue;
+            if (rev <= lastAppliedOrderRev) continue;
             lastAppliedOrderRev = rev;
             int hostCp = m.getInt("cp", -1);
             if (hostCp >= 0) {

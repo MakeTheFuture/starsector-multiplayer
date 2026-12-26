@@ -592,7 +592,6 @@ public final class PartnerFleetController {
         f.getMemoryWithoutUpdate().set(MemFlags.MEMORY_KEY_MAKE_NON_HOSTILE, true);
         f.getMemoryWithoutUpdate().set(MemFlags.MEMORY_KEY_NO_REP_IMPACT, true);
         f.getMemoryWithoutUpdate().set(PARTNER_FLAG, true);
-        try { f.setNoEngaging(999999f); } catch (RuntimeException ignored) {}
         if (peerId != null && !peerId.isEmpty()) f.getMemoryWithoutUpdate().set(PEER_ID_KEY, peerId);
         if (MultiplayerConfig.get().isAlwaysShowPartner()) {
             f.getStats().getDetectedRangeMod().modifyFlat(VISIBLE_MOD, ALWAYS_VISIBLE_RANGE);

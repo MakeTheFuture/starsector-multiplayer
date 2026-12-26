@@ -76,7 +76,31 @@ public final class SharedFleetMirrorController {
     private long lastPinLogMs = 0L;
     private int pinCorrections = 0;
 
+    private boolean hasSavedPreRideStoryPoints = false;
+    private int savedPreRideStoryPoints = 0;
+    private long savedPreRideBonusXp = 0L;
+
+    /** Restores a rider's own pre-ride Story Points and bonus XP when leaving the Host's fleet. */
+    public void restorePreRideStoryPoints(SectorAPI sector) {
+        int sp;
+        long bxp;
+        synchronized (this) {
+            if (!hasSavedPreRideStoryPoints) return;
+            sp = savedPreRideStoryPoints;
+            bxp = savedPreRideBonusXp;
+            hasSavedPreRideStoryPoints = false;
+        }
+        try {
+            PersonAPI player = sector == null ? null : sector.getPlayerPerson();
+            if (player != null && player.getStats() != null) {
+                player.getStats().setStoryPoints(Math.max(0, sp));
+                player.getStats().setBonusXp(Math.max(0L, bxp));
+            }
+        } catch (RuntimeException ignored) {}
+    }
+
     private final List<FleetMemberAPI> stashedForBattle = new ArrayList<FleetMemberAPI>();
+    private final List<String> stashedOrderIds = new ArrayList<String>();
 
     /**
      * Rider combat deployment scope until combat parity lands: temporarily take every mirrored ship
@@ -88,9 +112,12 @@ public final class SharedFleetMirrorController {
         if (assigned.isEmpty()) return;
         CampaignFleetAPI pf = sector.getPlayerFleet();
         if (pf == null || pf.getFleetData() == null) return;
+        stashedOrderIds.clear();
         int n = 0;
         for (FleetMemberAPI m : new ArrayList<FleetMemberAPI>(pf.getFleetData().getMembersListCopy())) {
-            if (m == null || m.isFighterWing() || assigned.equals(m.getId())) continue;
+            if (m == null || m.isFighterWing()) continue;
+            if (m.getId() != null && !m.getId().isEmpty()) stashedOrderIds.add(m.getId());
+            if (assigned.equals(m.getId())) continue;
             stashedForBattle.add(m);
             pf.getFleetData().removeFleetMember(m);
             n++;
@@ -111,7 +138,11 @@ public final class SharedFleetMirrorController {
             }
             if (!present) { pf.getFleetData().addFleetMember(m); n++; }
         }
+        if (!stashedOrderIds.isEmpty()) {
+            reorderFleetMembers(pf.getFleetData(), stashedOrderIds);
+        }
         stashedForBattle.clear();
+        stashedOrderIds.clear();
         log.info("Multiplayer: rider battle ended, mirrored ships restored | restored=" + n);
     }
 
@@ -145,6 +176,7 @@ public final class SharedFleetMirrorController {
         tradeLockWanted = false;
         tradeLockDenied = false;
         tradeLockPending = false;
+        hasSavedPreRideStoryPoints = false;
         inbox.clear();
     }
 
@@ -226,7 +258,10 @@ public final class SharedFleetMirrorController {
         }
         String me = session.getMyPeerId();
         if (holds && pushRiderChanges && sector.getPlayerFleet() != null) {
-            Snapshot edited = capture(sector.getPlayerFleet(), 0L);
+            Snapshot edited = capture(sector.getPlayerFleet(), 0L, true);
+            Snapshot baseSnap;
+            synchronized (this) { baseSnap = riderMirror; }
+            enforceRiderHumanShipGuardrails(sector, session, sector.getPlayerFleet(), edited, baseSnap, false, me);
             session.send(new MultiplayerMessage(SharedFleetProtocol.SHARED_FLEET_EDIT_PUSH)
                     .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me)
                     .put("snap", SharedFleetProtocol.encodeSnapshot(edited)));
@@ -267,6 +302,15 @@ public final class SharedFleetMirrorController {
     // ------------------------------------------------------------------ capture / apply
 
     static Snapshot capture(CampaignFleetAPI fleet, long seq) {
+        boolean riderLocal = false;
+        try {
+            MultiplayerSession sess = MultiplayerSession.get();
+            riderLocal = sess != null && !sess.isHostSide() && RiderFleetController.get().isLocalRider();
+        } catch (RuntimeException ignored) {}
+        return capture(fleet, seq, riderLocal);
+    }
+
+    static Snapshot capture(CampaignFleetAPI fleet, long seq, boolean riderLocal) {
         Snapshot s = new Snapshot();
         s.seq = seq;
         if (fleet == null) return s;
@@ -274,6 +318,10 @@ public final class SharedFleetMirrorController {
         CargoAPI cargo = fleet.getCargo();
         PersonAPI player = null;
         try { player = Global.getSector().getPlayerPerson(); } catch (RuntimeException ignored) {}
+        if (player != null && player.getStats() != null) {
+            try { s.storyPoints = Math.max(0, player.getStats().getStoryPoints()); } catch (RuntimeException ignored) {}
+            try { s.bonusXp = Math.max(0L, player.getStats().getBonusXp()); } catch (RuntimeException ignored) {}
+        }
         if (cargo != null) {
             try { s.credits = Math.max(0L, Math.round(cargo.getCredits().get())); } catch (RuntimeException ignored) {}
             try { s.supplies = Math.max(0f, cargo.getSupplies()); } catch (RuntimeException ignored) {}
@@ -302,32 +350,50 @@ public final class SharedFleetMirrorController {
                 if (moth != null) {
                     for (FleetMemberAPI m : moth.getMembersListCopy()) {
                         if (m == null || m.isFighterWing()) continue;
-                        s.mothballed.add(shipRec(fleet, m, player, false));
+                        s.mothballed.add(shipRec(fleet, m, player, false, riderLocal));
                     }
                 }
             } catch (RuntimeException ignored) {}
         }
         if (fd != null) {
+            Set<String> capturedOfficerIds = new LinkedHashSet<String>();
             try {
                 for (OfficerDataAPI od : fd.getOfficersCopy()) {
                     if (od == null || od.getPerson() == null) continue;
                     PersonAPI p = od.getPerson();
                     OfficerRec o = officerRec(p);
                     s.officers.add(o);
+                    if (!o.id.isEmpty()) capturedOfficerIds.add(o.id);
                 }
             } catch (RuntimeException ignored) {}
             FleetMemberAPI flag = fleet.getFlagship();
             if (flag != null) s.flagshipId = flag.getId() == null ? "" : flag.getId();
             for (FleetMemberAPI m : fd.getMembersListCopy()) {
                 if (m == null || m.isFighterWing()) continue;
-                ShipRec r = shipRec(fleet, m, player, m == flag || m.isFlagship());
+                ShipRec r = shipRec(fleet, m, player, m == flag || m.isFlagship(), riderLocal);
                 s.ships.add(r);
+                // Also carry non-pool captains (Host commander "@player" and cap-exempt rider officers)
+                // in s.officers so riders see both the Host's captain portrait and every rider's officer
+                // portrait on the Fleet screen without adding them to FleetDataAPI.addOfficer.
+                if (!r.captainId.isEmpty() && !capturedOfficerIds.contains(r.captainId)
+                        && SharedFleetProtocol.isNonPoolCaptainId(r.captainId)) {
+                    try {
+                        PersonAPI cap = m.getCaptain();
+                        if (cap != null && !cap.isDefault()) {
+                            OfficerRec o = officerRec(cap);
+                            o.id = r.captainId;
+                            s.officers.add(o);
+                            capturedOfficerIds.add(r.captainId);
+                        }
+                    } catch (RuntimeException ignored) {}
+                }
             }
         }
         return s;
     }
 
-    private static ShipRec shipRec(CampaignFleetAPI fleet, FleetMemberAPI m, PersonAPI player, boolean flagship) {
+    private static ShipRec shipRec(CampaignFleetAPI fleet, FleetMemberAPI m, PersonAPI player,
+                                   boolean flagship, boolean riderLocal) {
         ShipRec r = new ShipRec();
         r.shipId = m.getId() == null ? "" : m.getId();
         r.hullId = m.getHullId() == null ? "" : m.getHullId();
@@ -341,8 +407,13 @@ public final class SharedFleetMirrorController {
         try {
             PersonAPI cap = m.getCaptain();
             if (cap != null && !cap.isDefault()) {
-                if (cap.isPlayer() || (player != null && cap == player)) r.captainId = CAPTAIN_PLAYER;
-                else if (cap.getId() != null) r.captainId = cap.getId();
+                if (CAPTAIN_PLAYER.equals(cap.getId())) {
+                    r.captainId = CAPTAIN_PLAYER;
+                } else if (!riderLocal && (cap.isPlayer() || (player != null && cap == player))) {
+                    r.captainId = CAPTAIN_PLAYER;
+                } else if (cap.getId() != null) {
+                    r.captainId = cap.getId();
+                }
             }
         } catch (RuntimeException ignored) {}
         return r;
@@ -366,6 +437,7 @@ public final class SharedFleetMirrorController {
         try { o.aiCoreId = p.getAICoreId() == null ? "" : p.getAICoreId(); } catch (RuntimeException ignored) {}
         try {
             o.level = p.getStats() == null ? 1 : p.getStats().getLevel();
+            o.xp = p.getStats() == null ? 0L : Math.max(0L, p.getStats().getXP());
             if (p.getStats() != null) {
                 for (SkillLevelAPI sl : p.getStats().getSkillsCopy()) {
                     if (sl == null || sl.getSkill() == null || sl.getLevel() <= 0f) continue;
@@ -391,6 +463,7 @@ public final class SharedFleetMirrorController {
             if (!o.aiCoreId.isEmpty()) p.setAICoreId(o.aiCoreId);
             if (p.getStats() != null) {
                 p.getStats().setLevel(Math.max(1, o.level));
+                if (o.xp > 0L) { try { p.getStats().setXP(o.xp); } catch (RuntimeException ignored) {} }
                 for (String sk : o.skills) {
                     int eq = sk.indexOf('=');
                     if (eq <= 0) continue;
@@ -402,6 +475,198 @@ public final class SharedFleetMirrorController {
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    private static void updateOfficerInPlace(PersonAPI p, OfficerRec o) {
+        if (p == null || o == null) return;
+        try {
+            FullName.Gender g = FullName.Gender.MALE;
+            try { g = FullName.Gender.valueOf(o.gender); } catch (RuntimeException ignored) {}
+            p.setName(new FullName(o.first, o.last, g));
+            if (!o.portrait.isEmpty()) p.setPortraitSprite(o.portrait);
+            if (!o.personality.isEmpty()) p.setPersonality(o.personality);
+            if (!o.rankId.isEmpty()) p.setRankId(o.rankId);
+            if (!o.postId.isEmpty()) p.setPostId(o.postId);
+            if (!o.aiCoreId.isEmpty()) p.setAICoreId(o.aiCoreId);
+            if (p.getStats() != null) {
+                p.getStats().setLevel(Math.max(1, o.level));
+                if (o.xp >= 0L) { try { p.getStats().setXP(o.xp); } catch (RuntimeException ignored) {} }
+                for (String sk : o.skills) {
+                    int eq = sk.indexOf('=');
+                    if (eq > 0) {
+                        p.getStats().setSkillLevel(sk.substring(0, eq),
+                                com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(sk.substring(eq + 1)));
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {}
+    }
+
+    /** Updates an existing FleetMemberAPI's variant, name, CR, hull, mothball, and suspend-repairs in place. */
+    private static boolean updateShipInPlace(FleetMemberAPI target, FleetMemberAPI built, ShipRec r) {
+        if (target == null || built == null || built.getVariant() == null) return false;
+        try {
+            if (r.name != null && !r.name.isEmpty()) target.setShipName(r.name);
+            target.setVariant(built.getVariant(), false, true);
+            if (target.getStatus() != null && built.getStatus() != null) {
+                target.getStatus().setHullFraction(built.getStatus().getHullFraction());
+            }
+            if (target.getRepairTracker() != null && built.getRepairTracker() != null) {
+                target.getRepairTracker().setMothballed(built.getRepairTracker().isMothballed());
+                target.getRepairTracker().setSuspendRepairs(built.getRepairTracker().isSuspendRepairs());
+                target.getRepairTracker().setCrashMothballed(built.getRepairTracker().isCrashMothballed());
+                target.getRepairTracker().setCR(built.getRepairTracker().getCR());
+            }
+            target.updateStats();
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** Reorders non-fighter fleet members in fd to match wantOrder without disturbing anything when already ordered. */
+    static void reorderFleetMembers(FleetDataAPI fd, List<String> wantOrder) {
+        if (fd == null || wantOrder == null || wantOrder.size() < 2) return;
+        try {
+            List<FleetMemberAPI> current = fd.getMembersListCopy();
+            Map<String, FleetMemberAPI> byId = new LinkedHashMap<String, FleetMemberAPI>();
+            List<String> curIds = new ArrayList<String>();
+            for (FleetMemberAPI m : current) {
+                if (m == null || m.isFighterWing() || m.getId() == null) continue;
+                byId.put(m.getId(), m);
+                curIds.add(m.getId());
+            }
+            List<FleetMemberAPI> ordered = new ArrayList<FleetMemberAPI>();
+            Set<String> placed = new LinkedHashSet<String>();
+            for (String id : wantOrder) {
+                FleetMemberAPI m = byId.get(id);
+                if (m != null && placed.add(id)) ordered.add(m);
+            }
+            for (FleetMemberAPI m : current) {
+                if (m == null || m.isFighterWing() || m.getId() == null) continue;
+                if (placed.add(m.getId())) ordered.add(m);
+            }
+            if (ordered.size() != curIds.size()) return;
+            boolean alreadyOrdered = true;
+            for (int i = 0; i < ordered.size(); i++) {
+                if (!ordered.get(i).getId().equals(curIds.get(i))) { alreadyOrdered = false; break; }
+            }
+            if (alreadyOrdered) return;
+            for (FleetMemberAPI m : ordered) fd.removeFleetMember(m);
+            for (FleetMemberAPI m : ordered) fd.addFleetMember(m);
+        } catch (RuntimeException ignored) {}
+    }
+
+    private Set<String> collectActiveRiderShipIds(MultiplayerSession session, boolean isHostSide) {
+        Set<String> ids = new LinkedHashSet<String>();
+        if (isHostSide) {
+            ids.addAll(RiderFleetController.get().getHostRiderShipToPeer().keySet());
+        } else {
+            String mine = RiderFleetController.get().getLocalRiderShipId();
+            if (mine != null && !mine.isEmpty()) ids.add(mine);
+            if (session != null) {
+                for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
+                    if (rp != null && RiderProtocol.isRiderPeer(rp.riderOf)
+                            && rp.riderShipId != null && !rp.riderShipId.isEmpty()) {
+                        ids.add(rp.riderShipId);
+                    }
+                }
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * Enforces the human-piloted ship guardrails for Rider edits (mothballing and scuttling):
+     * Riders may mothball or scuttle AI-officered and uncrewed ships normally, but NEVER their own
+     * actively piloted ship or any ship actively piloted by the Host or another Rider.
+     */
+    private String enforceRiderHumanShipGuardrails(SectorAPI sector, MultiplayerSession session,
+                                                   CampaignFleetAPI fleet, Snapshot edited, Snapshot baseline,
+                                                   boolean isHostSide, String editingPeerId) {
+        if (edited == null) return "";
+        String hostFlagId = "";
+        if (baseline != null && baseline.flagshipId != null && !baseline.flagshipId.isEmpty()) {
+            hostFlagId = baseline.flagshipId;
+        } else if (isHostSide && fleet != null && fleet.getFlagship() != null && fleet.getFlagship().getId() != null) {
+            hostFlagId = fleet.getFlagship().getId();
+        }
+        Set<String> activeRiders = collectActiveRiderShipIds(session, isHostSide);
+        Map<String, String> riderShipToOfficer = new LinkedHashMap<String, String>();
+        if (baseline != null && baseline.ships != null) {
+            for (ShipRec br : baseline.ships) {
+                if (br != null && br.shipId != null && !br.shipId.isEmpty()
+                        && RiderProtocol.isRiderOfficerIdentity(br.captainId, null)) {
+                    riderShipToOfficer.put(br.shipId, br.captainId);
+                }
+            }
+        }
+
+        String editingOldShip = "";
+        Set<String> otherRiderShips = new LinkedHashSet<String>(activeRiders);
+        if (isHostSide) {
+            for (Map.Entry<String, String> en : RiderFleetController.get().getHostRiderShipToPeer().entrySet()) {
+                if (editingPeerId != null && editingPeerId.equals(en.getValue())) {
+                    editingOldShip = en.getKey();
+                    otherRiderShips.remove(en.getKey());
+                }
+            }
+        } else {
+            editingOldShip = RiderFleetController.get().getLocalRiderShipId();
+            otherRiderShips.remove(editingOldShip);
+        }
+
+        // Rider switching piloted ship from the Fleet screen (Make Flagship or moving own officer portrait).
+        String acceptedSwitch = "";
+        boolean blockedSwitch = false;
+        String wantedSwitch = isHostSide
+                ? (edited.requestedRiderShipId == null ? "" : edited.requestedRiderShipId.trim())
+                : SharedFleetProtocol.detectRiderShipSwitch(edited, editingOldShip, riderShipToOfficer.get(editingOldShip));
+        if (!wantedSwitch.isEmpty() && !wantedSwitch.equals(editingOldShip)) {
+            if (SharedFleetProtocol.isRiderShipSwitchAllowed(wantedSwitch, hostFlagId, otherRiderShips)) {
+                acceptedSwitch = wantedSwitch;
+                edited.requestedRiderShipId = acceptedSwitch;
+                if (!isHostSide) {
+                    RiderFleetController.get().setLocalRiderShipId(acceptedSwitch);
+                }
+            } else {
+                blockedSwitch = true;
+                edited.requestedRiderShipId = "";
+                if (isHostSide) {
+                    log.info("Multiplayer: blocked rider ship switch to human-piloted ship " + wantedSwitch);
+                } else {
+                    notice(sector, SharedFleetProtocol.switchHumanPilotedNotice());
+                }
+            }
+        } else if (!isHostSide) {
+            edited.requestedRiderShipId = "";
+        }
+
+        List<String> clearedMothballs = SharedFleetProtocol.stripDisallowedRiderMothballs(edited, hostFlagId, activeRiders);
+        List<String> restoredScuttles = SharedFleetProtocol.restoreDisallowedRiderScuttles(edited, baseline, hostFlagId, activeRiders);
+        List<String> protectedCaptains = SharedFleetProtocol.protectHumanCaptains(
+                edited, baseline, hostFlagId, riderShipToOfficer, editingOldShip, acceptedSwitch);
+        if (!clearedMothballs.isEmpty()) {
+            if (isHostSide) {
+                log.info("Multiplayer: blocked rider mothball on human-piloted ship(s) " + clearedMothballs);
+            } else {
+                notice(sector, SharedFleetProtocol.mothballHumanPilotedNotice());
+            }
+        }
+        if (!restoredScuttles.isEmpty()) {
+            if (isHostSide) {
+                log.info("Multiplayer: blocked rider scuttle on human-piloted ship(s) " + restoredScuttles);
+            } else {
+                notice(sector, SharedFleetProtocol.scuttleHumanPilotedNotice());
+            }
+        }
+        if (!protectedCaptains.isEmpty() && isHostSide) {
+            log.info("Multiplayer: protected human captain slot(s) on ship(s) " + protectedCaptains);
+        }
+        if (!isHostSide && fleet != null && (!clearedMothballs.isEmpty() || !restoredScuttles.isEmpty() || blockedSwitch || !protectedCaptains.isEmpty())) {
+            apply(fleet, edited, true);
+        }
+        return acceptedSwitch;
     }
 
     private static FleetMemberAPI buildShip(ShipRec r) {
@@ -427,10 +692,25 @@ public final class SharedFleetMirrorController {
             if (m == null || m.isFighterWing()) continue;
             existing.put(m.getId(), m);
         }
+        // Preserve existing non-pool captains (Host commander mirror and rider officers) so we reuse
+        // them cleanly across sync ticks instead of recreating PersonAPI objects every second.
+        Map<String, PersonAPI> existingNonPool = new LinkedHashMap<String, PersonAPI>();
+        for (FleetMemberAPI m : existing.values()) {
+            try {
+                PersonAPI cap = m.getCaptain();
+                if (cap != null && !cap.isDefault() && !cap.isPlayer()
+                        && SharedFleetProtocol.isNonPoolCaptainId(cap.getId())) {
+                    existingNonPool.put(cap.getId(), cap);
+                }
+            } catch (RuntimeException ignored) {}
+        }
+
         Set<String> wanted = new LinkedHashSet<String>();
+        List<String> wantOrder = new ArrayList<String>();
         Map<String, FleetMemberAPI> byId = new LinkedHashMap<String, FleetMemberAPI>();
         for (ShipRec r : s.ships) {
             wanted.add(r.shipId);
+            wantOrder.add(r.shipId);
             FleetMemberAPI m = existing.get(r.shipId);
             boolean same = false;
             if (m != null) {
@@ -449,6 +729,13 @@ public final class SharedFleetMirrorController {
                 if (m != null) byId.put(r.shipId, m);
                 continue;
             }
+            // Update in-place when the hull matches (refit, rename, mothball/suspend-repairs toggle)
+            // so the ship keeps its exact slot in the fleet roster instead of jumping to the bottom.
+            if (m != null && m.getHullId() != null && m.getHullId().equals(r.hullId)
+                    && updateShipInPlace(m, built, r)) {
+                byId.put(r.shipId, m);
+                continue;
+            }
             if (m != null) {
                 try { m.setCaptain(null); } catch (RuntimeException ignored) {}
                 fd.removeFleetMember(m);
@@ -462,60 +749,64 @@ public final class SharedFleetMirrorController {
                 fd.removeFleetMember(en.getValue());
             }
         }
+        reorderFleetMembers(fd, wantOrder);
 
-        // Officers.
+        // Officers (hired pool officers go into fd.addOfficer; non-pool captains such as the Host
+        // commander "@player" and cap-exempt rider officers are kept in the lookup map only so they
+        // never count toward officer cap or monthly payroll).
         Map<String, PersonAPI> officers = new LinkedHashMap<String, PersonAPI>();
         try {
             Map<String, PersonAPI> have = new LinkedHashMap<String, PersonAPI>();
             for (OfficerDataAPI od : fd.getOfficersCopy()) {
                 if (od != null && od.getPerson() != null) have.put(od.getPerson().getId(), od.getPerson());
             }
-            Set<String> wantOfficers = new LinkedHashSet<String>();
+            Set<String> wantPoolOfficers = new LinkedHashSet<String>();
             for (OfficerRec o : s.officers) {
-                wantOfficers.add(o.id);
+                if (SharedFleetProtocol.isNonPoolCaptainId(o.id)) {
+                    PersonAPI p = existingNonPool.get(o.id);
+                    if (p == null) {
+                        p = buildOfficer(o);
+                    } else {
+                        updateOfficerInPlace(p, o);
+                    }
+                    if (p != null) {
+                        if (RiderProtocol.isRiderOfficerIdentity(o.id, null)) {
+                            try {
+                                com.fs.starfarer.api.campaign.rules.MemoryAPI mem = p.getMemoryWithoutUpdate();
+                                if (mem != null) {
+                                    String node = o.id.substring(RiderProtocol.RIDER_OFFICER_ID_PREFIX.length());
+                                    mem.set(RiderProtocol.MEM_RIDER_OFFICER_NODE, node.isEmpty() ? "rider" : node);
+                                }
+                            } catch (RuntimeException ignored) {}
+                        }
+                        officers.put(o.id, p);
+                    }
+                    continue;
+                }
+                wantPoolOfficers.add(o.id);
                 PersonAPI p = have.get(o.id);
                 if (p == null) {
                     p = buildOfficer(o);
                     if (p != null) fd.addOfficer(p);
                 } else {
-                    PersonAPI fresh = buildOfficer(o);
-                    if (fresh != null && fresh.getStats() != null && p.getStats() != null) {
-                        try {
-                            p.getStats().setLevel(Math.max(1, o.level));
-                            for (String sk : o.skills) {
-                                int eq = sk.indexOf('=');
-                                if (eq > 0) p.getStats().setSkillLevel(sk.substring(0, eq), com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(sk.substring(eq + 1)));
-                            }
-                        } catch (RuntimeException ignored) {}
-                    }
+                    updateOfficerInPlace(p, o);
                 }
                 if (p != null) officers.put(o.id, p);
             }
             for (Map.Entry<String, PersonAPI> en : have.entrySet()) {
-                if (!wantOfficers.contains(en.getKey())) fd.removeOfficer(en.getValue());
+                if (!wantPoolOfficers.contains(en.getKey())) fd.removeOfficer(en.getValue());
             }
         } catch (RuntimeException e) {
             log.warn("Multiplayer: shared fleet officer mirror failed", e);
         }
 
-        // Captains and flagship.
+        // Set flagship FIRST (vanilla FleetData.setFlagship assigns sector.getPlayerPerson() to the
+        // new flagship), then apply exact captains so the Host's flagship on a rider shows the Host's
+        // mirrored portrait rather than "Host (You)" and every rider ship shows its rider officer.
         FleetMemberAPI flag = null;
         for (ShipRec r : s.ships) {
             FleetMemberAPI m = byId.get(r.shipId);
             if (m == null) continue;
-            try {
-                if (CAPTAIN_PLAYER.equals(r.captainId)) {
-                    // On a rider the local player person is the rider, not the Host commander: leave the rider's
-                    // own flagship captain alone until the rider officer model lands.
-                    if (!riderLocal && player != null) m.setCaptain(player);
-                } else if (r.captainId.isEmpty()) {
-                    PersonAPI cap = m.getCaptain();
-                    if (cap != null && !cap.isDefault() && !(riderLocal && player != null && cap == player)) m.setCaptain(null);
-                } else {
-                    PersonAPI p = officers.get(r.captainId);
-                    if (p != null) m.setCaptain(p);
-                }
-            } catch (RuntimeException ignored) {}
             if (!r.ownerTag.isEmpty()) {
                 try { RiderFleetController.tagRiderOwner(fleet, m, r.ownerTag); } catch (RuntimeException ignored) {}
             }
@@ -530,6 +821,32 @@ public final class SharedFleetMirrorController {
             try {
                 if (mine != null) fd.setFlagship(mine);
                 else if (flag != null) fd.setFlagship(flag);
+            } catch (RuntimeException ignored) {}
+        }
+
+        // Captains.
+        for (ShipRec r : s.ships) {
+            FleetMemberAPI m = byId.get(r.shipId);
+            if (m == null) continue;
+            try {
+                if (CAPTAIN_PLAYER.equals(r.captainId)) {
+                    if (!riderLocal && player != null) {
+                        m.setCaptain(player);
+                    } else if (riderLocal) {
+                        PersonAPI hostCmd = officers.get(CAPTAIN_PLAYER);
+                        if (hostCmd != null) m.setCaptain(hostCmd);
+                        else {
+                            PersonAPI cap = m.getCaptain();
+                            if (cap != null && cap.isPlayer()) m.setCaptain(null);
+                        }
+                    }
+                } else if (r.captainId.isEmpty()) {
+                    PersonAPI cap = m.getCaptain();
+                    if (cap != null && !cap.isDefault()) m.setCaptain(null);
+                } else {
+                    PersonAPI p = officers.get(r.captainId);
+                    if (p != null) m.setCaptain(p);
+                }
             } catch (RuntimeException ignored) {}
         }
         try { fd.syncIfNeeded(); } catch (RuntimeException ignored) {}
@@ -567,6 +884,23 @@ public final class SharedFleetMirrorController {
                 log.warn("Multiplayer: shared fleet cargo mirror failed", e);
             }
         }
+
+        // Shared Story Points & Bonus XP.
+        if (player != null && player.getStats() != null) {
+            try {
+                if (riderLocal) {
+                    synchronized (SharedFleetMirrorController.get()) {
+                        if (!SharedFleetMirrorController.get().hasSavedPreRideStoryPoints) {
+                            SharedFleetMirrorController.get().savedPreRideStoryPoints = Math.max(0, player.getStats().getStoryPoints());
+                            SharedFleetMirrorController.get().savedPreRideBonusXp = Math.max(0L, player.getStats().getBonusXp());
+                            SharedFleetMirrorController.get().hasSavedPreRideStoryPoints = true;
+                        }
+                    }
+                }
+                player.getStats().setStoryPoints(Math.max(0, s.storyPoints));
+                player.getStats().setBonusXp(Math.max(0L, s.bonusXp));
+            } catch (RuntimeException ignored) {}
+        }
     }
 
     /** Rider: pin local resources to the latest Host snapshot unless the rider holds the lock. */
@@ -585,6 +919,17 @@ public final class SharedFleetMirrorController {
             setCommodity(c, Commodities.FUEL, c.getFuel(), local.fuel);
             setCommodity(c, Commodities.CREW, c.getCrew(), local.crew);
             setCommodity(c, Commodities.MARINES, c.getMarines(), local.marines);
+            try {
+                PersonAPI pp = Global.getSector() == null ? null : Global.getSector().getPlayerPerson();
+                if (pp != null && pp.getStats() != null) {
+                    if (pp.getStats().getStoryPoints() != Math.max(0, snap.storyPoints)) {
+                        pp.getStats().setStoryPoints(Math.max(0, snap.storyPoints));
+                    }
+                    if (pp.getStats().getBonusXp() != Math.max(0L, snap.bonusXp)) {
+                        pp.getStats().setBonusXp(Math.max(0L, snap.bonusXp));
+                    }
+                }
+            } catch (RuntimeException ignored) {}
             pinCorrections++;
             long now = System.currentTimeMillis();
             if (now - lastPinLogMs > 60000L) {
@@ -826,12 +1171,17 @@ public final class SharedFleetMirrorController {
                 }
                 synchronized (this) { localHoldsLock = false; }
             } else if (holds) {
-                Snapshot edited = capture(sector.getPlayerFleet(), 0L);
+                Snapshot edited = capture(sector.getPlayerFleet(), 0L, true);
+                Snapshot baseSnap;
+                synchronized (this) { baseSnap = riderMirror; }
+                enforceRiderHumanShipGuardrails(sector, session, sector.getPlayerFleet(), edited, baseSnap, false, me);
                 session.send(new MultiplayerMessage(SharedFleetProtocol.SHARED_FLEET_EDIT_PUSH)
                         .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me)
                         .put("snap", SharedFleetProtocol.encodeSnapshot(edited)));
                 session.send(new MultiplayerMessage(SharedFleetProtocol.FLEET_EDIT_LOCK_RELEASE)
                         .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me));
+                // Flush any cargo pods dropped while in Inventory immediately so they spawn on the Host.
+                SpaceEntitiesSyncController.get().pollContainersNow(sector, session);
                 synchronized (this) { localHoldsLock = false; }
                 log.info("Multiplayer: shared fleet edit pushed and lock released | peer=" + me
                         + " ships=" + edited.shipCount());
@@ -889,7 +1239,16 @@ public final class SharedFleetMirrorController {
                     return;
                 }
                 Snapshot s = SharedFleetProtocol.decodeSnapshot(m.get("snap", ""));
+                Snapshot baseSnap;
+                synchronized (this) { baseSnap = riderEditBaseline; riderEditBaseline = null; }
+                if (baseSnap == null && sector.getPlayerFleet() != null) {
+                    baseSnap = capture(sector.getPlayerFleet(), seq, false);
+                }
+                String switchShipId = enforceRiderHumanShipGuardrails(sector, session, sector.getPlayerFleet(), s, baseSnap, true, from);
                 apply(sector.getPlayerFleet(), s, false);
+                if (!switchShipId.isEmpty()) {
+                    RiderFleetController.get().reassignRiderShipOnHost(sector, session, sector.getPlayerFleet(), from, switchShipId);
+                }
                 // Shelved Host ships are never part of a rider's edit: put back any that the edit removed or moved.
                 RiderFleetController.get().protectShelvedShipsOnHost(sector.getPlayerFleet());
                 log.info("Multiplayer: shared fleet edit applied on Host | from=" + from + " ships=" + s.shipCount()

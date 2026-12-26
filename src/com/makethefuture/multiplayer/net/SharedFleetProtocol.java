@@ -123,6 +123,207 @@ public final class SharedFleetProtocol {
         return !((managedTabOpen || tradeLockWanted) && localHoldsLock);
     }
 
+    /**
+     * Pure: true for captain ids carried in Snapshot.officers for visual/stats mirroring that must
+     * NEVER be added to FleetDataAPI.addOfficer (so they stay off officer cap and monthly payroll):
+     * the Host commander ("@player") and cap-exempt rider officers ("mp_rider_officer_*").
+     */
+    public static boolean isNonPoolCaptainId(String officerId) {
+        if (officerId == null || officerId.trim().isEmpty()) return false;
+        String id = officerId.trim();
+        return "@player".equals(id) || RiderProtocol.isRiderOfficerIdentity(id, null);
+    }
+
+    /**
+     * Pure: true when shipId is currently piloted by a human player (the Host's flagship or any
+     * active rider's assigned ship).
+     */
+    public static boolean isHumanPilotedShip(String shipId, String hostFlagshipId, java.util.Set<String> activeRiderShipIds) {
+        if (shipId == null || shipId.trim().isEmpty()) return false;
+        String id = shipId.trim();
+        if (hostFlagshipId != null && !hostFlagshipId.trim().isEmpty() && id.equals(hostFlagshipId.trim())) return true;
+        return activeRiderShipIds != null && activeRiderShipIds.contains(id);
+    }
+
+    /**
+     * Pure: riders can mothball any ship in the shared fleet vanilla-style (including AI-officered
+     * and uncrewed ships), EXCEPT their own actively piloted ship and any ship actively piloted by
+     * another human player (the Host or another rider).
+     */
+    public static boolean isMothballAllowedForRider(String shipId, String hostFlagshipId, java.util.Set<String> activeRiderShipIds) {
+        return !isHumanPilotedShip(shipId, hostFlagshipId, activeRiderShipIds);
+    }
+
+    /** Player-facing notice shown if a rider attempts to mothball a human-piloted ship. */
+    public static String mothballHumanPilotedNotice() {
+        return "You can't mothball a ship currently piloted by a player.";
+    }
+
+    /**
+     * Pure: clears mothballed=true on any human-piloted ship inside a rider's edit snapshot.
+     * AI-officered and uncrewed ships keep their mothballed state untouched.
+     * Returns the list of shipIds whose disallowed mothball was cleared.
+     */
+    public static List<String> stripDisallowedRiderMothballs(Snapshot edited, String hostFlagshipId,
+                                                            java.util.Set<String> activeRiderShipIds) {
+        List<String> cleared = new ArrayList<String>();
+        if (edited == null || edited.ships == null) return cleared;
+        for (ShipRec r : edited.ships) {
+            if (r == null || r.shipId == null || r.shipId.isEmpty()) continue;
+            if (!isHumanPilotedShip(r.shipId, hostFlagshipId, activeRiderShipIds)) continue;
+            if (r.fit == null || r.fit.isEmpty()) continue;
+            com.makethefuture.multiplayer.net.TradeProtocol.ShipDesign d =
+                    com.makethefuture.multiplayer.net.TradeProtocol.ShipDesign.decodeVariantField(r.fit, r.hullId, r.name);
+            if (d != null && d.mothballed) {
+                d.mothballed = false;
+                r.fit = d.encodeVariantField();
+                cleared.add(r.shipId);
+            }
+        }
+        return cleared;
+    }
+
+    /**
+     * Pure: riders can scuttle other fleet ships vanilla-style (including AI-officered and uncrewed
+     * ships), EXCEPT their own actively piloted ship and any ship actively piloted by another human
+     * player (the Host flagship or another rider's actively piloted ship).
+     */
+    public static boolean isScuttleAllowedForRider(String shipId, String hostFlagshipId, java.util.Set<String> activeRiderShipIds) {
+        return !isHumanPilotedShip(shipId, hostFlagshipId, activeRiderShipIds);
+    }
+
+    /** Player-facing notice shown if a rider attempts to scuttle a human-piloted ship. */
+    public static String scuttleHumanPilotedNotice() {
+        return "You can't scuttle a ship currently piloted by a player.";
+    }
+
+    /**
+     * Pure: restores any human-piloted ship that was removed/scuttled from a rider's edit snapshot
+     * compared to the authoritative baseline snapshot. Preserves the baseline roster index when
+     * reinserting. AI-officered and uncrewed ship removals are allowed untouched.
+     * Returns the list of shipIds that were restored.
+     */
+    public static List<String> restoreDisallowedRiderScuttles(Snapshot edited, Snapshot baseline,
+                                                              String hostFlagshipId,
+                                                              java.util.Set<String> activeRiderShipIds) {
+        List<String> restored = new ArrayList<String>();
+        if (edited == null || baseline == null || baseline.ships == null) return restored;
+        java.util.Set<String> present = new java.util.LinkedHashSet<String>();
+        for (ShipRec r : edited.ships) {
+            if (r != null && r.shipId != null && !r.shipId.isEmpty()) present.add(r.shipId);
+        }
+        for (int i = 0; i < baseline.ships.size(); i++) {
+            ShipRec orig = baseline.ships.get(i);
+            if (orig == null || orig.shipId == null || orig.shipId.isEmpty()) continue;
+            if (!isHumanPilotedShip(orig.shipId, hostFlagshipId, activeRiderShipIds)) continue;
+            if (present.contains(orig.shipId)) continue;
+            ShipRec copy = new ShipRec();
+            copy.shipId = orig.shipId;
+            copy.hullId = orig.hullId;
+            copy.name = orig.name;
+            copy.fit = orig.fit;
+            copy.captainId = orig.captainId;
+            copy.flagship = orig.flagship;
+            copy.ownerTag = orig.ownerTag;
+            int insertAt = Math.min(i, edited.ships.size());
+            edited.ships.add(insertAt, copy);
+            present.add(orig.shipId);
+            restored.add(orig.shipId);
+        }
+        return restored;
+    }
+
+    /**
+     * Pure: a rider holding the fleet edit lock may switch their piloted ship from the Fleet screen
+     * to any fleet ship EXCEPT the Host's flagship or a ship currently piloted by another human rider.
+     */
+    public static boolean isRiderShipSwitchAllowed(String targetShipId, String hostFlagshipId,
+                                                   java.util.Set<String> otherRiderShipIds) {
+        if (targetShipId == null || targetShipId.trim().isEmpty()) return false;
+        String id = targetShipId.trim();
+        if (hostFlagshipId != null && !hostFlagshipId.trim().isEmpty() && id.equals(hostFlagshipId.trim())) return false;
+        return otherRiderShipIds == null || !otherRiderShipIds.contains(id);
+    }
+
+    /** Player-facing notice shown if a rider tries to switch onto another human player's ship. */
+    public static String switchHumanPilotedNotice() {
+        return "You can't switch to a ship currently piloted by another player.";
+    }
+
+    /**
+     * Pure: detects whether a rider's Fleet-screen edit requested switching their piloted ship
+     * (either by moving their own rider officer portrait onto another ship or by clicking Make Flagship).
+     * Returns the target shipId, or "" when the rider stayed on their current ship.
+     */
+    public static String detectRiderShipSwitch(Snapshot edited, String currentRiderShipId, String riderOfficerId) {
+        if (edited == null) return "";
+        String cur = currentRiderShipId == null ? "" : currentRiderShipId.trim();
+        String off = riderOfficerId == null ? "" : riderOfficerId.trim();
+        if (!off.isEmpty() && edited.ships != null) {
+            for (ShipRec r : edited.ships) {
+                if (r == null || r.shipId == null || r.shipId.isEmpty()) continue;
+                if (off.equals(r.captainId) && !r.shipId.equals(cur)) {
+                    return r.shipId;
+                }
+            }
+        }
+        String flag = edited.flagshipId == null ? "" : edited.flagshipId.trim();
+        if (!flag.isEmpty() && !flag.equals(cur)) {
+            return flag;
+        }
+        return "";
+    }
+
+    /**
+     * Pure: protects human-piloted ships' captain slots from being overwritten by vanilla
+     * "Auto-assign officers" or accidental unassignment in a rider's edit push.
+     * - The Host's flagship always keeps "@player".
+     * - Every active rider ship keeps its rider officer id (except the editing rider's old ship if
+     *   they are making a valid ship switch to acceptedSwitchShipId).
+     * Returns the list of shipIds whose human captain slot was restored.
+     */
+    public static List<String> protectHumanCaptains(Snapshot edited, Snapshot baseline, String hostFlagshipId,
+                                                    java.util.Map<String, String> activeRiderShipToOfficerId,
+                                                    String editingRiderOldShipId, String acceptedSwitchShipId) {
+        List<String> protectedIds = new ArrayList<String>();
+        if (edited == null || edited.ships == null) return protectedIds;
+        String hFlag = hostFlagshipId == null ? "" : hostFlagshipId.trim();
+        String oldShip = editingRiderOldShipId == null ? "" : editingRiderOldShipId.trim();
+        String newShip = acceptedSwitchShipId == null ? "" : acceptedSwitchShipId.trim();
+        boolean switching = !newShip.isEmpty() && !newShip.equals(oldShip);
+        java.util.Map<String, String> baselineCaptains = new java.util.LinkedHashMap<String, String>();
+        if (baseline != null && baseline.ships != null) {
+            for (ShipRec b : baseline.ships) {
+                if (b != null && b.shipId != null && !b.shipId.isEmpty()) {
+                    baselineCaptains.put(b.shipId, b.captainId == null ? "" : b.captainId);
+                }
+            }
+        }
+        for (ShipRec r : edited.ships) {
+            if (r == null || r.shipId == null || r.shipId.isEmpty()) continue;
+            if (!hFlag.isEmpty() && hFlag.equals(r.shipId)) {
+                if (!"@player".equals(r.captainId)) {
+                    r.captainId = "@player";
+                    protectedIds.add(r.shipId);
+                }
+                continue;
+            }
+            String expectedRiderOff = activeRiderShipToOfficerId == null ? null : activeRiderShipToOfficerId.get(r.shipId);
+            if ((expectedRiderOff == null || expectedRiderOff.isEmpty()) && baselineCaptains.containsKey(r.shipId)) {
+                String bc = baselineCaptains.get(r.shipId);
+                if (RiderProtocol.isRiderOfficerIdentity(bc, null)) expectedRiderOff = bc;
+            }
+            if (expectedRiderOff != null && !expectedRiderOff.isEmpty()) {
+                if (switching && r.shipId.equals(oldShip)) continue;
+                if (!expectedRiderOff.equals(r.captainId)) {
+                    r.captainId = expectedRiderOff;
+                    protectedIds.add(r.shipId);
+                }
+            }
+        }
+        return protectedIds;
+    }
+
     // ------------------------------------------------------------------ lock
 
     /** Host-authoritative fleet-wide single-editor lock. */
@@ -200,6 +401,7 @@ public final class SharedFleetProtocol {
         public String postId = "";
         public String aiCoreId = "";
         public int level = 1;
+        public long xp = 0L;
         /** "skillId=level" entries. */
         public final List<String> skills = new ArrayList<String>();
     }
@@ -211,6 +413,10 @@ public final class SharedFleetProtocol {
         public float fuel = 0f;
         public int crew = 0;
         public int marines = 0;
+        public int storyPoints = 0;
+        public long bonusXp = 0L;
+        /** Optional shipId when a rider switches piloted ship from the Fleet screen. */
+        public String requestedRiderShipId = "";
         public String flagshipId = "";
         /** Cargo items other than supplies, fuel, crew and marines (TradeProtocol bundle encoding). */
         public String items = "";
@@ -282,7 +488,9 @@ public final class SharedFleetProtocol {
         StringBuilder sb = new StringBuilder();
         sb.append("H").append(US).append(s.seq).append(US).append(s.credits).append(US).append(s.supplies)
           .append(US).append(s.fuel).append(US).append(s.crew).append(US).append(s.marines)
-          .append(US).append(e(s.flagshipId)).append(US).append(e(s.items));
+          .append(US).append(e(s.flagshipId)).append(US).append(e(s.items))
+          .append(US).append(Math.max(0, s.storyPoints)).append(US).append(Math.max(0L, s.bonusXp))
+          .append(US).append(e(s.requestedRiderShipId));
         for (ShipRec r : s.ships) ship(sb, r);
         for (ShipRec r : s.mothballed) {
             sb.append(RS).append("M").append(US).append(e(r.shipId)).append(US).append(e(r.hullId))
@@ -298,7 +506,7 @@ public final class SharedFleetProtocol {
                 if (sk.length() > 0) sk.append(GS);
                 sk.append(e(k));
             }
-            sb.append(US).append(sk);
+            sb.append(US).append(sk).append(US).append(Math.max(0L, o.xp));
         }
         return sb.toString();
     }
@@ -324,6 +532,9 @@ public final class SharedFleetProtocol {
                 s.marines = pi(at(f, 6));
                 s.flagshipId = at(f, 7);
                 s.items = at(f, 8);
+                if (f.size() > 9) s.storyPoints = Math.max(0, pi(at(f, 9)));
+                if (f.size() > 10) s.bonusXp = Math.max(0L, pl(at(f, 10)));
+                if (f.size() > 11) s.requestedRiderShipId = at(f, 11);
             } else if ("S".equals(k) && f.size() >= 5) {
                 ShipRec r = new ShipRec();
                 r.shipId = at(f, 1); r.hullId = at(f, 2); r.name = at(f, 3); r.fit = at(f, 4);
@@ -341,6 +552,7 @@ public final class SharedFleetProtocol {
                 if (f.size() > 11 && !f.get(11).isEmpty()) {
                     for (String sk : splitRaw(f.get(11), GS)) o.skills.add(d(sk));
                 }
+                if (f.size() > 12) o.xp = Math.max(0L, pl(at(f, 12)));
                 s.officers.add(o);
             }
         }

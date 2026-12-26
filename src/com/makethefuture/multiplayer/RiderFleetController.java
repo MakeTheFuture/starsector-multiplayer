@@ -123,6 +123,57 @@ public final class RiderFleetController {
         return localRiderShipId == null ? "" : localRiderShipId;
     }
 
+    /** Guest side: optimistically updates the rider's assigned ship id after a valid Fleet-screen switch. */
+    public synchronized void setLocalRiderShipId(String shipId) {
+        if (shipId != null && !shipId.trim().isEmpty()) {
+            localRiderShipId = shipId.trim();
+        }
+    }
+
+    /**
+     * Host side: switches an already-connected rider to another eligible ship in the Host's fleet
+     * (initiated from the Fleet screen under the single-editor lock).
+     * Never allows taking the Host's flagship or a ship piloted by another rider.
+     */
+    public boolean reassignRiderShipOnHost(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI hostFleet,
+                                           String peerId, String targetShipId) {
+        if (sector == null || session == null || hostFleet == null || peerId == null || targetShipId == null) return false;
+        String target = targetShipId.trim();
+        if (target.isEmpty()) return false;
+        MultiplayerSession.RemotePeer rp = findPeer(session, peerId);
+        if (rp == null || !RiderProtocol.isRiderPeer(rp.riderOf)) return false;
+        FleetMemberAPI chosen = findRiderMember(hostFleet, target, "");
+        if (chosen == null || chosen.isFighterWing()) return false;
+        try { if (chosen.isFlagship()) return false; } catch (RuntimeException ignored) {}
+        if (isPilotedByOtherRider(session, peerId, chosen.getId())) return false;
+        try {
+            if (chosen.isMothballed() && chosen.getRepairTracker() != null) {
+                chosen.getRepairTracker().setMothballed(false);
+            }
+        } catch (RuntimeException ignored) {}
+        String ownerKey = ownerKeyForPeer(session, rp);
+        tagRiderOwner(hostFleet, chosen, ownerKey);
+        recordRiderShipAlive(hostFleet, ownerKey, chosen);
+        synchronized (this) {
+            hostRiderShips.put(peerId, chosen.getId());
+        }
+        session.setPeerRiderShip(peerId, chosen.getId());
+        ShipDesign design = PlayerGoods.captureShipDesign(chosen);
+        RiderAssignment assign = new RiderAssignment();
+        assign.riderPeerId = peerId;
+        assign.hostPeerId = MultiplayerSession.HOST_PEER_ID;
+        assign.shipId = chosen.getId();
+        assign.shipName = chosen.getShipName() == null ? "" : chosen.getShipName();
+        assign.hullId = chosen.getHullId() == null ? "" : chosen.getHullId();
+        assign.fit = design.encodeVariantField();
+        assign.hullFrac = chosen.getStatus() == null ? 1f : chosen.getStatus().getHullFraction();
+        assign.cr = chosen.getRepairTracker() == null ? 0.7f : chosen.getRepairTracker().getCR();
+        session.send(assign.toMessage());
+        log.info("Multiplayer: rider " + peerId + " switched piloted ship from Fleet screen to "
+                + chosen.getId() + " '" + assign.shipName + "'");
+        return true;
+    }
+
     public synchronized boolean isLocalAssignmentApplied() {
         return localAssignmentApplied;
     }
@@ -763,6 +814,20 @@ public final class RiderFleetController {
             assignRiderShipOnHost(sector, session, hostFleet, rp);
             return;
         }
+        String hostPickedId;
+        synchronized (this) { hostPickedId = hostChosenAssignShipByPeer.remove(rp.id); }
+        if (hostPickedId != null && !hostPickedId.isEmpty()) {
+            FleetMemberAPI picked = findRiderMember(hostFleet, hostPickedId, "");
+            if (picked != null && !picked.isFlagship() && !isPilotedByOtherRider(session, rp.id, picked.getId())) {
+                try {
+                    if (picked.isMothballed() && picked.getRepairTracker() != null) {
+                        picked.getRepairTracker().setMothballed(false);
+                    }
+                } catch (RuntimeException ignored) {}
+                finishRiderAssignmentOnHost(sector, session, hostFleet, rp, ownerKey, picked);
+                return;
+            }
+        }
         assignRiderShipOnHost(sector, session, hostFleet, rp);
     }
 
@@ -1353,6 +1418,7 @@ public final class RiderFleetController {
             pf = null;
         }
         if (pf == null) return false;
+        SharedFleetMirrorController.get().restorePreRideStoryPoints(sector);
         clearLocalRiderModifiers(sector);
         try {
             if (pf.getMemoryWithoutUpdate() != null) {
@@ -1773,6 +1839,8 @@ public final class RiderFleetController {
     private String decidedApprovalPeer = "";
     private boolean decidedApprovalApproved = false;
     private List<String> decidedApprovalShelve = new ArrayList<String>();
+    private String decidedApprovalShipId = "";
+    private final Map<String, String> hostChosenAssignShipByPeer = new LinkedHashMap<String, String>();
     /** Host side: shelve picks chosen by the Host for the request currently being executed. */
 
     /** Guest side: the Host declined this rider's request; offer the ship options again. */
@@ -1851,9 +1919,15 @@ public final class RiderFleetController {
 
     /** Called by the approval dialog. Stored and applied on the next Host campaign tick. */
     public synchronized void onHostApprovalDecision(String peerId, boolean approved, List<String> shelvePicks) {
+        onHostApprovalDecision(peerId, approved, shelvePicks, "");
+    }
+
+    /** Called by the approval dialog when the Host may also pick a specific ship to assign. */
+    public synchronized void onHostApprovalDecision(String peerId, boolean approved, List<String> shelvePicks, String chosenShipId) {
         decidedApprovalPeer = peerId == null ? "" : peerId;
         decidedApprovalApproved = approved;
         decidedApprovalShelve = shelvePicks == null ? new ArrayList<String>() : new ArrayList<String>(shelvePicks);
+        decidedApprovalShipId = chosenShipId == null ? "" : chosenShipId.trim();
     }
 
     private int incomingShipCount(PendingJoinRequest p) {
@@ -1911,6 +1985,21 @@ public final class RiderFleetController {
             pref = rp == null || rp.riderShipId == null ? "" : rp.riderShipId;
             FleetMemberAPI predicted = predictHostAssignedShip(session, hostFleet, rp);
             if (predicted != null) shipName = safeName(predicted);
+            if (RiderProtocol.REJOIN_CHOICE_HOST_ASSIGN.equals(p.request) && hostFleet != null) {
+                v.chooseShip = true;
+                String predId = predicted == null || predicted.getId() == null ? "" : predicted.getId();
+                if (predicted != null && !predId.isEmpty()) {
+                    v.assignCandidates.add(new RiderHostApprovalDialogPlugin.ShelveCandidate(predId, safeName(predicted)));
+                }
+                try {
+                    for (FleetMemberAPI m : hostFleet.getFleetData().getMembersListCopy()) {
+                        if (m == null || m.isFighterWing() || m.isFlagship()) continue;
+                        if (m.getId() == null || m.getId().isEmpty() || m.getId().equals(predId)) continue;
+                        if (isPilotedByOtherRider(session, p.peerId, m.getId())) continue;
+                        v.assignCandidates.add(new RiderHostApprovalDialogPlugin.ShelveCandidate(m.getId(), safeName(m)));
+                    }
+                } catch (RuntimeException ignored) {}
+            }
         }
         v.requestedShip = RiderProtocol.describeRequestedShip(p.request, shipName, imported, pref);
         int incoming = incomingShipCount(p);
@@ -1979,15 +2068,26 @@ public final class RiderFleetController {
         String dPeer;
         boolean dApproved;
         List<String> dShelve;
+        String dChosenShip;
         synchronized (this) {
             dPeer = decidedApprovalPeer;
             dApproved = decidedApprovalApproved;
             dShelve = decidedApprovalShelve;
+            dChosenShip = decidedApprovalShipId;
             decidedApprovalPeer = "";
+            decidedApprovalShipId = "";
         }
         if (dPeer != null && !dPeer.isEmpty()) {
             PendingJoinRequest p;
-            synchronized (this) { p = pendingJoinRequests.remove(dPeer); approvalQueue.remove(dPeer); }
+            synchronized (this) {
+                p = pendingJoinRequests.remove(dPeer);
+                approvalQueue.remove(dPeer);
+                if (dApproved && dChosenShip != null && !dChosenShip.isEmpty()) {
+                    hostChosenAssignShipByPeer.put(dPeer, dChosenShip);
+                } else {
+                    hostChosenAssignShipByPeer.remove(dPeer);
+                }
+            }
             activeApprovalDialog = null;
             activeApprovalPeer = "";
             MultiplayerSession.RemotePeer rp = findPeer(session, dPeer);

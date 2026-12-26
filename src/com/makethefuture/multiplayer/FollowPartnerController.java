@@ -41,6 +41,42 @@ public final class FollowPartnerController {
     /** Close enough: stop pushing toward the partner so the fleets do not overlap. */
     static final float ARRIVE_DISTANCE = 40f;
 
+    /** Extra gap (world units) kept between the two fleets' edges when the follower stops. */
+    static final float FOLLOW_STANDOFF_BUFFER = 18f;
+
+    /** Pure: stand-off distance (center to center) at which the follower stops, so the fleets sit
+     *  edge to edge with a small gap instead of overlapping. */
+    public static float computeFollowStopDistance(float myRadius, float targetRadius) {
+        float a = Math.max(0f, myRadius);
+        float b = Math.max(0f, targetRadius);
+        return a + b + FOLLOW_STANDOFF_BUFFER;
+    }
+
+    /**
+     * Pure: destination {x, y} for same-system follow.
+     * - Already within the stand-off distance: hold the current position (Follow stays active and
+     *   resumes chasing as soon as the leader moves beyond the stand-off distance).
+     * - Otherwise steer toward the lead point, but never to a point inside the stand-off circle:
+     *   clamp it to the stand-off point on the line from the partner toward the follower.
+     */
+    public static float[] computeClampedDestination(float myX, float myY, float partnerX, float partnerY,
+                                                    float leadX, float leadY, float stopDistance) {
+        float dx = myX - partnerX, dy = myY - partnerY;
+        float d = (float) Math.sqrt(dx * dx + dy * dy);
+        if (d <= stopDistance) return new float[] { myX, myY };
+        float lx = leadX - partnerX, ly = leadY - partnerY;
+        float ld = (float) Math.sqrt(lx * lx + ly * ly);
+        if (ld >= stopDistance) return new float[] { leadX, leadY };
+        return new float[] { partnerX + dx / d * stopDistance, partnerY + dy / d * stopDistance };
+    }
+
+    /** Pure: should same-system follow drop a vanilla laid-in course that points at the followed partner,
+     *  so only the mod's dashed follow line is drawn? Cross-system routing keeps its vanilla course. */
+    public static boolean shouldClearSameSystemPartnerCourse(boolean following, boolean sameLocation,
+                                                             boolean routingCrossSystem, boolean courseOnPartner) {
+        return following && sameLocation && !routingCrossSystem && courseOnPartner;
+    }
+
     /** Pure routing mode for unit tests and telemetry. */
     public enum RouteMode {
         SAME_LOCATION,
@@ -81,6 +117,9 @@ public final class FollowPartnerController {
     private long lastStopKeyMs = 0L;
     /** Prevents stale me.getInteractionTarget() from re-entering follow on the next frame after stopping. */
     private long suppressInteractionTargetUntilMs = 0L;
+    /** After the player cancels Follow, a leftover vanilla course on the partner must not restart Follow. */
+    private long suppressFollowReengageUntilMs = 0L;
+    static final long FOLLOW_REENGAGE_SUPPRESS_MS = 1500L;
 
     private FollowPartnerController() {}
 
@@ -153,6 +192,7 @@ public final class FollowPartnerController {
             try { me.setOrbit(null); } catch (RuntimeException ignored) {}
             try { me.setInteractionTarget(null); } catch (RuntimeException ignored) {}
             following = true;
+            suppressFollowReengageUntilMs = 0L;
             String startedPeer = PartnerFleetController.peerIdOf(partnerFleet);
             followingPeerId = (startedPeer != null && !startedPeer.isEmpty()) ? startedPeer : null;
             lastMyLoc = me.getContainingLocation();
@@ -172,9 +212,14 @@ public final class FollowPartnerController {
                     }
                 } catch (RuntimeException ignored) {}
                 try {
-                    if (partnerFleet.getLocation() != null) {
-                        me.setMoveDestination(partnerFleet.getLocation().x, partnerFleet.getLocation().y);
-                        lastSetDestination = new Vector2f(partnerFleet.getLocation().x, partnerFleet.getLocation().y);
+                    if (partnerFleet.getLocation() != null && me.getLocation() != null) {
+                        float[] dest = computeClampedDestination(
+                                me.getLocation().x, me.getLocation().y,
+                                partnerFleet.getLocation().x, partnerFleet.getLocation().y,
+                                partnerFleet.getLocation().x, partnerFleet.getLocation().y,
+                                computeFollowStopDistance(me.getRadius(), partnerFleet.getRadius()));
+                        me.setMoveDestination(dest[0], dest[1]);
+                        lastSetDestination = new Vector2f(dest[0], dest[1]);
                     }
                 } catch (RuntimeException ignored) {}
                 currentTetherTarget = partnerFleet;
@@ -189,6 +234,19 @@ public final class FollowPartnerController {
         }
     }
 
+    /** Pure: is this course target a partner stand-in fleet? */
+    static boolean coursePointsAtPartner(SectorEntityToken target) {
+        return target instanceof CampaignFleetAPI && PartnerInteractionDialogPlugin.isPartnerFleet((CampaignFleetAPI) target);
+    }
+
+    /**
+     * Pure: may a vanilla course on the partner auto-start Follow? Not right after the player cancelled Follow,
+     * and not on the same left-click that cancelled it.
+     */
+    public static boolean mayReengageFollowFromCourse(long nowMs, long suppressUntilMs) {
+        return nowMs >= suppressUntilMs;
+    }
+
     public synchronized void stopFollowing(String why) {
         if (!following) return;
         following = false;
@@ -197,7 +255,6 @@ public final class FollowPartnerController {
         followingPeerId = null;
         lastMyLoc = null;
         transitionGraceUntilMs = 0L;
-        boolean wasCross = routingCrossSystem;
         routingCrossSystem = false;
         laidInTarget = null;
         currentTetherTarget = null;
@@ -215,9 +272,18 @@ public final class FollowPartnerController {
                     }
                 } catch (RuntimeException ignored) {}
             }
-            if (sector != null && wasCross) {
-                try { if (sector.getCampaignUI() != null) sector.getCampaignUI().clearLaidInCourse(); } catch (RuntimeException ignored) {}
+            // Clear a vanilla course laid on the partner for same-location follows too, not only cross-system
+            // ones: otherwise vanilla's dotted course line stays drawn after Follow ends, and the next tick
+            // sees the course still pointing at the partner and starts Follow again.
+            if (sector != null && sector.getCampaignUI() != null) {
+                try {
+                    CampaignUIAPI ui = sector.getCampaignUI();
+                    if (coursePointsAtPartner(ui.getCurrentCourseTarget()) || coursePointsAtPartner(ui.getUltimateCourseTarget())) {
+                        ui.clearLaidInCourse();
+                    }
+                } catch (RuntimeException ignored) {}
             }
+            suppressFollowReengageUntilMs = System.currentTimeMillis() + FOLLOW_REENGAGE_SUPPRESS_MS;
             if (sector != null && sector.getCampaignUI() != null && why != null && !why.isEmpty()) {
                 MultiplayerChatUI.recordSystemNotice(why);
                 sector.getCampaignUI().addMessage("Multiplayer: " + why, Misc.getHighlightColor());
@@ -385,6 +451,12 @@ public final class FollowPartnerController {
             selfSteeredFollow = true;
         }
         if (laidCourseOnPartner && linked && !inCombat) courseFollow = true;
+        if (courseIsPartner && !following
+                && !mayReengageFollowFromCourse(System.currentTimeMillis(), suppressFollowReengageUntilMs)) {
+            // Just cancelled: ignore a course that still points at the partner instead of restarting Follow.
+            courseIsPartner = false;
+            laidCourseOnPartner = false;
+        }
         if (courseIsPartner) {
             String coursePeerId = PartnerFleetController.peerIdOf((CampaignFleetAPI) courseTarget);
             if (!following) {
@@ -448,6 +520,16 @@ public final class FollowPartnerController {
                         try { if (sector.getCampaignUI() != null) sector.getCampaignUI().clearLaidInCourse(); } catch (RuntimeException ignored) {}
                     }
                     currentTetherTarget = pf;
+                    // Same-system follow draws only our dashed follow line: drop a vanilla course still
+                    // laid on the followed partner (its animated arrows would draw a second line).
+                    // Vanilla layInCourseFor stays in use only for cross-system / Hyperspace routing.
+                    if (shouldClearSameSystemPartnerCourse(following, true, routingCrossSystem, laidCourseOnPartner)) {
+                        try { if (sector.getCampaignUI() != null) sector.getCampaignUI().clearLaidInCourse(); } catch (RuntimeException ignored) {}
+                        selfSteeredFollow = true;
+                        courseFollow = false;
+                        laidCourseOnPartner = false;
+                        vanillaPartnerCourse = false;
+                    }
                     Vector2f d = null;
                     try { d = me.getMoveDestination(); } catch (RuntimeException e) { d = null; }
                     Vector2f p = pf.getLocation();
@@ -469,23 +551,30 @@ public final class FollowPartnerController {
                         } else {
                             Vector2f mine = me.getLocation();
                             float distToPartner = mine == null ? ARRIVE_DISTANCE + 1f : dist(mine.x, mine.y, p.x, p.y);
-                            if (distToPartner > ARRIVE_DISTANCE) {
+                            // Stop at the combined fleet radii plus a small gap instead of the partner's center.
+                            float stopDistance = Math.max(ARRIVE_DISTANCE,
+                                    computeFollowStopDistance(me.getRadius(), pf.getRadius()));
+                            if (distToPartner > stopDistance) {
                                 if (!vanillaPartnerCourse) {
                                     Vector2f pv = pf.getVelocity();
                                     float lx = p.x + (pv == null ? 0f : pv.x * 0.45f);
                                     float ly = p.y + (pv == null ? 0f : pv.y * 0.45f);
-                                    me.setMoveDestination(lx, ly);
-                                    lastSetDestination = new Vector2f(lx, ly);
+                                    float[] dest = mine == null ? new float[] { lx, ly }
+                                            : computeClampedDestination(mine.x, mine.y, p.x, p.y, lx, ly, stopDistance);
+                                    me.setMoveDestination(dest[0], dest[1]);
+                                    lastSetDestination = new Vector2f(dest[0], dest[1]);
                                 }
-                                if (distToPartner > ARRIVE_DISTANCE * 1.6f) {
-                                    float catchup = Math.min(8f, Math.max(1f, (distToPartner - ARRIVE_DISTANCE) / 180f));
+                                if (distToPartner > stopDistance * 1.6f) {
+                                    float catchup = Math.min(8f, Math.max(1f, (distToPartner - stopDistance) / 180f));
                                     me.getStats().getFleetwideMaxBurnMod().modifyFlat("mp_convoy_catchup", catchup, "Following partner");
                                 } else {
                                     me.getStats().getFleetwideMaxBurnMod().unmodify("mp_convoy_catchup");
                                 }
                             } else {
+                                // Holding at the stand-off distance; Follow stays active and resumes
+                                // chasing once the leader moves beyond the stand-off distance.
                                 me.getStats().getFleetwideMaxBurnMod().unmodify("mp_convoy_catchup");
-                                if (!vanillaPartnerCourse) {
+                                if (!vanillaPartnerCourse && mine != null) {
                                     me.setMoveDestination(mine.x, mine.y);
                                 }
                                 lastSetDestination = null;

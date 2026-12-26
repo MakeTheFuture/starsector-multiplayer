@@ -502,12 +502,32 @@ public final class MultiplayerChatUI {
         }
         if (curSerial == renderedSerial) return;
         try {
-            if (logElement != null) bar.removeComponent(logElement);
+            removeHistoryLog(bar, logElement);
             logElement = buildHistoryElement(bar);
             bar.addUIElement(logElement).inTL(8f, LOG_TOP);
             scrollLogElementToBottom(logElement);
             pendingScrollToBottom = true;
         } catch (RuntimeException ignored) {}
+    }
+
+    /**
+     * Removes the chat history log from the chat bar. A scrollable TooltipMakerAPI is wrapped by vanilla in an
+     * external scroll panel (CustomPanelAPI.addUIElement adds the scroll panel, not the element itself), so
+     * removing the element alone leaves the old scroll panel on screen and the next filtered list is drawn on
+     * top of it. Remove the scroll panel when there is one, otherwise the element itself.
+     */
+    private static void removeHistoryLog(CustomPanelAPI bar, TooltipMakerAPI el) {
+        if (bar == null || el == null) return;
+        com.fs.starfarer.api.ui.UIComponentAPI target = el;
+        try {
+            com.fs.starfarer.api.ui.ScrollPanelAPI scroller = el.getExternalScroller();
+            if (scroller != null) target = scroller;
+        } catch (RuntimeException ignored) {}
+        try { bar.removeComponent(target); } catch (RuntimeException ignored) {}
+        if (target != el) {
+            // Harmless if the element is not a direct child; keeps non-scrollable fallbacks clean.
+            try { bar.removeComponent(el); } catch (RuntimeException ignored) {}
+        }
     }
 
     /** Pure: computes the bottom scroll Y offset so the newest chat message is always visible. */

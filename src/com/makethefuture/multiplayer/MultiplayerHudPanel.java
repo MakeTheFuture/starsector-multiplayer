@@ -57,10 +57,19 @@ public final class MultiplayerHudPanel {
     public static final float ROLE_ICON_W = 16f;
     /** 1.1.0: vanilla Starsector role sprites for the 3-icon role system in the Players HUD. */
     public static final String SPRITE_ROLE_HOST = "graphics/icons/intel/important_accepted_mission20.png";
-    public static final String SPRITE_ROLE_OWN_FLEET = "graphics/icons/reports/fleet24b.png";
-    public static final String SPRITE_ROLE_RIDER = "graphics/icons/reports/officers24.png";
+    public static final String SPRITE_ROLE_OWN_FLEET = "graphics/icons/fleet_triangle.png";
+    public static final String SPRITE_ROLE_RIDER = "graphics/ui/icons/fleettab/crew_24x.png";
     /** 1.1.0: extra indent for ride-along co-pilot rows (leaves room for crisp GL right-angle tree connector). */
     public static final float RIDER_INDENT = 11f;
+    /** Horizontal gap between the end of the GL right-angle tree connector and the left edge of the Rider icon. */
+    public static final float RIDER_CONNECTOR_GAP = 5f;
+    /** Drawn size of each role sprite in the Players HUD. */
+    public static final float ROLE_SPRITE_SIZE = 14f;
+    /**
+     * Distance left of the Rider icon centre where the tree connector's horizontal arm ends:
+     * half the sprite size plus the 5px gap.
+     */
+    public static final float RIDER_CONNECTOR_END_INSET = ROLE_SPRITE_SIZE * 0.5f + RIDER_CONNECTOR_GAP;
     public static final float MARGIN_RIGHT = 8f;
     /** Top-right corner margin matching MARGIN_RIGHT so the Players panel stays tucked in the corner. */
     /** Clears Starsector's top-center status ('Game paused') and top-right version/FPS strip at 100%/125%/150% scaling. */
@@ -1296,7 +1305,7 @@ public final class MultiplayerHudPanel {
     }
 
     private void rebuildPanel(UIPanelAPI screen, List<PlayerRow> rows, boolean showLatency, String sig) {
-        removePanel();
+        removePanel(false);
         float sw = Global.getSettings().getScreenWidth();
         float sh = Global.getSettings().getScreenHeight();
         PanelBounds b = computePanelBounds(sw, sh, rows.size(), showLatency, false);
@@ -1437,6 +1446,43 @@ public final class MultiplayerHudPanel {
         }
     }
 
+    /** Horizontal padding inside the tooltip box: 6px left inset plus 6px right, plus 4px slack against rounding. */
+    public static final float TOOLTIP_PAD_X = 16f;
+    public static final float TOOLTIP_MIN_W = 76f;
+    public static final float TOOLTIP_LINE_H = 22f;
+
+    /**
+     * Pure: width of a hover tooltip box that fits {@code text} on one line. {@code measuredWidth} is the
+     * font-measured width from TooltipMakerAPI.computeStringWidth, or negative when unavailable (headless
+     * tests), in which case a generous per-character estimate is used. Capped to the screen width.
+     */
+    public static float tooltipWidth(String text, float measuredWidth, float screenW) {
+        if (text == null) text = "";
+        float textW = measuredWidth;
+        if (!(textW > 0f) || Float.isNaN(textW) || Float.isInfinite(textW)) {
+            textW = text.length() * 7.6f;
+        }
+        float w = Math.max(TOOLTIP_MIN_W, textW + TOOLTIP_PAD_X);
+        float cap = screenW > 32f ? screenW - 16f : 1200f;
+        return Math.min(w, cap);
+    }
+
+    /**
+     * Pure: height of a hover tooltip box. One line unless the text is wider than the screen allows, in which
+     * case extra lines are reserved so wrapped text is never clipped.
+     */
+    public static float tooltipHeight(String text, float measuredWidth, float boxW) {
+        if (text == null) text = "";
+        float textW = measuredWidth;
+        if (!(textW > 0f) || Float.isNaN(textW) || Float.isInfinite(textW)) {
+            textW = text.length() * 7.6f;
+        }
+        float avail = Math.max(20f, boxW - 10f);
+        int lines = (int) Math.ceil(textW / avail - 0.001f);
+        if (lines < 1) lines = 1;
+        return TOOLTIP_LINE_H + (lines - 1) * 16f;
+    }
+
     private void showHeaderTooltip(String text, float screenCenterX, float screenTopY) {
         if (text == null || text.isEmpty()) {
             removeTooltipPanel();
@@ -1451,8 +1497,18 @@ public final class MultiplayerHudPanel {
         try {
             float sw = Global.getSettings().getScreenWidth();
             float sh = Global.getSettings().getScreenHeight();
-            float tw = Math.min(340f, Math.max(76f, text.length() * 6.2f + 18f));
-            float th = 22f;
+            float measured = -1f;
+            try {
+                CustomPanelAPI probe = panel != null ? panel : Global.getSettings().createCustom(10f, 10f, new BaseCustomUIPanelPlugin());
+                TooltipMakerAPI pm = probe.createUIElement(10f, 10f, false);
+                pm.setParaFont(Fonts.DEFAULT_SMALL);
+                measured = pm.computeStringWidth(text);
+            } catch (Throwable ignored) {
+                measured = -1f;
+            }
+            float sw0 = Global.getSettings().getScreenWidth();
+            float tw = tooltipWidth(text, measured, sw0);
+            float th = tooltipHeight(text, measured, tw);
             float left = Math.max(8f, Math.min(sw - tw - 8f, screenCenterX - tw * 0.5f));
             float topOffset = Math.min(sh - th - 8f, Math.max(8f, sh - screenTopY + 4f));
 
@@ -1575,7 +1631,16 @@ public final class MultiplayerHudPanel {
     }
 
     private void removePanel() {
-        removeTooltipPanel();
+        removePanel(true);
+    }
+
+    /**
+     * Removes the Player List panel. {@code dropTooltip} is false for routine rebuilds caused by data updates
+     * (status, supplies, ping, time-control icons), so a hover tooltip the player is reading is not torn down
+     * and recreated every time the rows change, which made it flicker.
+     */
+    private void removePanel(boolean dropTooltip) {
+        if (dropTooltip) removeTooltipPanel();
         if (panel != null && attachedTo != null) {
             try { attachedTo.removeComponent(panel); } catch (RuntimeException ignored) {}
         }
@@ -1799,7 +1864,7 @@ public final class MultiplayerHudPanel {
                             GL11.glBegin(GL11.GL_LINE_STRIP);
                             GL11.glVertex2f(spineX, rcy + ROW_HEIGHT * 0.45f);
                             GL11.glVertex2f(spineX, rcy);
-                            GL11.glVertex2f(ix - 5f, rcy);
+                            GL11.glVertex2f(ix - RIDER_CONNECTOR_END_INSET, rcy);
                             GL11.glEnd();
                             // Vanilla officer sprite for Ride-Along Co-Pilot (GL double-chevron fallback)
                             if (!drawVanillaRoleSprite(SPRITE_ROLE_RIDER, ix, rcy, 14f, a)) {
@@ -2044,7 +2109,13 @@ public final class MultiplayerHudPanel {
         GL11.glEnd();
     }
 
-    /** Subtle translucent light-gray dashed tether line from player fleet to current follow target. */
+    /**
+     * Legacy subtle translucent light-gray dashed tether line from player fleet to current follow target.
+     * While a multiplayer session is linked this layer draws nothing: every active follow link is drawn by
+     * FollowLinesRenderer instead, identically for the Host, Own-Fleet guests and riders. It draws no chevrons
+     * or animated triangles, so an animated chevron line seen in play is not produced here.
+     */
+
     private static final class TetherPlugin extends BaseCustomUIPanelPlugin {
         @Override public void renderBelow(float alphaMult) {
             try {

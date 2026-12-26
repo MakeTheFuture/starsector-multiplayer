@@ -145,6 +145,8 @@ public final class TradeProtocol {
         public float hullFraction = 1.0f;
         public float cr = 0.70f;
         public boolean mothballed = false;
+        public boolean suspendRepairs = false;
+        public boolean crashMothballed = false;
         /** Each entry is "<A|L><F|M>:slot1+slot2" (Alternating/Linked, autoFire/Manual). */
         public final List<String> weaponGroups = new ArrayList<String>();
 
@@ -199,7 +201,10 @@ public final class TradeProtocol {
                     + crPm + "/"
                     + (mothballed ? "1" : "0") + "/"
                     + cleanToken(shipId) + "/"
-                    + groups;
+                    + groups
+                    + ((suspendRepairs || crashMothballed)
+                            ? ("/" + (suspendRepairs ? "1" : "0") + (crashMothballed ? "/1" : ""))
+                            : "");
         }
 
         public Entry toEntry() {
@@ -256,6 +261,8 @@ public final class TradeProtocol {
                         if (!t.isEmpty()) d.weaponGroups.add(t);
                     }
                 }
+                if (parts.length > 10) d.suspendRepairs = "1".equals(parts[10].trim());
+                if (parts.length > 11) d.crashMothballed = "1".equals(parts[11].trim());
             }
             return d;
         }

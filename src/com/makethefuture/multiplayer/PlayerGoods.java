@@ -448,6 +448,8 @@ public final class PlayerGoods implements PartnerTradeController.FleetAccess {
             try {
                 if (m.getRepairTracker() != null) {
                     m.getRepairTracker().setMothballed(d.mothballed);
+                    m.getRepairTracker().setSuspendRepairs(d.suspendRepairs);
+                    m.getRepairTracker().setCrashMothballed(d.crashMothballed);
                     m.getRepairTracker().setCR(Math.max(0f, Math.min(1.0f, d.cr)));
                 }
             } catch (RuntimeException ignored) {}
@@ -479,6 +481,8 @@ public final class PlayerGoods implements PartnerTradeController.FleetAccess {
             if (m.getRepairTracker() != null) {
                 d.cr = Math.max(0f, Math.min(1.0f, m.getRepairTracker().getCR()));
                 d.mothballed = m.getRepairTracker().isMothballed();
+                d.suspendRepairs = m.getRepairTracker().isSuspendRepairs();
+                d.crashMothballed = m.getRepairTracker().isCrashMothballed();
             }
         } catch (RuntimeException ignored) {}
 

@@ -336,6 +336,9 @@ public final class CustomEntitySyncController {
             String type = e.getCustomEntityType();
             if (type == null || type.trim().isEmpty()) return false;
             if ("orbital_junk".equals(type)) return false;
+            // Dropped cargo pods are owned by SpaceEntitiesSyncController (which syncs their cargo stacks);
+            // never let the Officer custom-entity sweep delete a pod dropped locally by a Rider or Officer.
+            if (SpaceEntitiesSyncController.isCargoPods(e)) return false;
             if (e.getId() == null || e.getId().isEmpty()) return false;
             MarketAPI mk = e.getMarket();
             if (mk != null && !mk.isPlanetConditionMarketOnly()) return false;

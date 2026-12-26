@@ -496,6 +496,14 @@ public final class MirrorShipFactory {
         catch (RuntimeException ex) { r.hullFraction = 1f; }
         try {
             PersonAPI cap = m.getCaptain();
+            if ((cap == null || cap.isDefault()) && m.isFlagship()) {
+                try {
+                    com.fs.starfarer.api.campaign.CampaignFleetAPI pf = Global.getSector() == null ? null : Global.getSector().getPlayerFleet();
+                    if (pf != null && pf.getFlagship() == m) {
+                        cap = Global.getSector().getPlayerPerson();
+                    }
+                } catch (RuntimeException ignored) {}
+            }
             if (cap != null && !cap.isDefault()) {
                 r.officerName = cap.getNameString() == null ? "" : cap.getNameString();
                 r.officerPortrait = cap.getPortraitSprite() == null ? "" : cap.getPortraitSprite();
@@ -707,15 +715,27 @@ public final class MirrorShipFactory {
         return buildFleetMember(rs, 0, false);
     }
 
+    /** Pure: true when a RosterShip variant field carries an encoded ship design (fit2: or legacy fit:). */
+    public static boolean isEncodedDesignVariant(String variant) {
+        if (variant == null || variant.isEmpty()) return false;
+        return variant.startsWith(com.makethefuture.multiplayer.net.TradeProtocol.DESIGN_V2_PREFIX)
+                || variant.startsWith(PlayerGoods.DESIGN_PREFIX);
+    }
+
     public static FleetMemberAPI buildFleetMember(RosterShip rs, int localSide, boolean ally) {
         if (rs == null) return null;
         try {
-            boolean design = rs.variant != null && rs.variant.startsWith(PlayerGoods.DESIGN_PREFIX);
+            boolean designV2 = rs.variant != null
+                    && rs.variant.startsWith(com.makethefuture.multiplayer.net.TradeProtocol.DESIGN_V2_PREFIX);
+            boolean designV1 = !designV2 && rs.variant != null
+                    && rs.variant.startsWith(PlayerGoods.DESIGN_PREFIX);
             FleetMemberAPI m = null;
-            if (!design && rs.variant != null && !rs.variant.isEmpty()
+            if (designV2) {
+                m = PlayerGoods.createShip(rs.variant, rs.hull, rs.name);
+            } else if (!designV1 && rs.variant != null && !rs.variant.isEmpty()
                     && Global.getSettings().doesVariantExist(rs.variant)) {
                 m = PlayerGoods.createShip(rs.variant, rs.hull, rs.name);
-            } else if (design) {
+            } else if (designV1) {
                 String[] parts = rs.variant.substring(PlayerGoods.DESIGN_PREFIX.length()).split("/", -1);
                 m = PlayerGoods.createShipWithDesign(rs.hull, "", false, rs.name,
                         parts.length > 0 ? parts[0] : "", parts.length > 1 ? parts[1] : "",
@@ -1375,6 +1395,12 @@ public final class MirrorShipFactory {
                 }
             }
         } catch (RuntimeException ignored) {}
+    }
+
+    /** Builds a commander PersonAPI (name + portrait) for mirroring a human pilot's portrait onto their ship in combat. */
+    public static PersonAPI buildCommanderPerson(String name, String portrait) {
+        if ((name == null || name.isEmpty()) && (portrait == null || portrait.isEmpty())) return null;
+        return buildPerson(new OfficerData(name, portrait, 0, "", "", null));
     }
 
     private static PersonAPI buildPerson(OfficerData od) {

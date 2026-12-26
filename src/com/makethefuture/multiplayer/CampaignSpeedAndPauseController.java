@@ -242,6 +242,17 @@ public final class CampaignSpeedAndPauseController {
         }
         // Toggle local pause vote
         localPauseVote = !localPauseVote;
+        // An explicit Space press to pause is never held back by the post-resume suppression window or the
+        // held "Everyone is ready - resuming" notice: clear both so the pause vote counts on the next tick
+        // and the resuming banner is replaced immediately.
+        if (localPauseVote && (nowMs < suppressPauseUntilMs || isResumeNoticeHeld(lastBannerText, bannerHoldUntilMs, nowMs))) {
+            suppressPauseUntilMs = 0L;
+            if (isResumeNoticeHeld(lastBannerText, bannerHoldUntilMs, nowMs)) {
+                bannerHoldUntilMs = 0L;
+                lastBannerText = "";
+                try { MultiplayerToastOverlay.get().clear(); } catch (RuntimeException ignored) {}
+            }
+        }
         // Send immediate fleet state so peers see our vote without waiting 100ms
         try {
             MultiplayerMessage st = LocalFleetState.capture(LocalFleetState.FLYING);
@@ -430,7 +441,7 @@ public final class CampaignSpeedAndPauseController {
                 localPauseVote = false;
                 suppressPauseUntilMs = nowMs + 1500L;
                 try { sector.setPaused(false); } catch (RuntimeException ignored) {}
-                showNotice("Everyone is ready — resuming", 2500L, nowMs);
+                showNotice(RESUME_NOTICE, 2500L, nowMs);
             } else {
                 try { if (!sector.isPaused()) sector.setPaused(true); } catch (RuntimeException ignored) {}
                 showPersistentBanner(pausedBannerText(c, localRider), nowMs);
@@ -508,6 +519,14 @@ public final class CampaignSpeedAndPauseController {
         }
         lastVotes = votes;
         lastCaptainCount = c.totalPlayers;
+    }
+
+    /** Text of the short notice shown when the shared pause ends by consensus. */
+    public static final String RESUME_NOTICE = "Everyone is ready — resuming";
+
+    /** Pure: is the "Everyone is ready - resuming" notice still being held on screen? */
+    public static boolean isResumeNoticeHeld(String bannerText, long bannerHoldUntilMs, long nowMs) {
+        return bannerText != null && RESUME_NOTICE.equals(bannerText) && nowMs < bannerHoldUntilMs;
     }
 
     /** Pure: banner while the shared campaign pause is active. */

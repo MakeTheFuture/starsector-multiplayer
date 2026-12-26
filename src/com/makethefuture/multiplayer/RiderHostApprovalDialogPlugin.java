@@ -21,11 +21,17 @@ import com.fs.starfarer.api.util.Misc;
  */
 public final class RiderHostApprovalDialogPlugin implements InteractionDialogPlugin {
     public static final String OPT_APPROVE = "mp_rider_approve";
+    public static final String OPT_CHOOSE_SHIP = "mp_rider_choose_ship";
     public static final String OPT_DECLINE = "mp_rider_decline";
     public static final String OPT_BACK = "mp_rider_approve_back";
+    public static final String OPT_ASSIGN_PREV = "mp_rider_assign_prev";
+    public static final String OPT_ASSIGN_NEXT = "mp_rider_assign_next";
     public static final String SHELVE_PREFIX = "mp_rider_shelve:";
+    public static final String ASSIGN_PREFIX = "mp_rider_assign:";
+    static final int ASSIGN_PER_PAGE = 6;
 
     public static final String LABEL_APPROVE = "Approve";
+    public static final String LABEL_CHOOSE_SHIP = "Choose a different ship...";
     public static final String LABEL_DECLINE = "Decline";
     public static final String LABEL_BACK = "Back";
 
@@ -48,6 +54,9 @@ public final class RiderHostApprovalDialogPlugin implements InteractionDialogPlu
         public int cap = RiderProtocol.FLEET_SHIP_CAP;
         public int shelveNeeded = 0;
         public final List<ShelveCandidate> shelveCandidates = new ArrayList<ShelveCandidate>();
+        /** True when the rider asked the Host to assign a ship; lets the Host pick any eligible fleet ship. */
+        public boolean chooseShip = false;
+        public final List<ShelveCandidate> assignCandidates = new ArrayList<ShelveCandidate>();
     }
 
     private final Request request;
@@ -56,6 +65,9 @@ public final class RiderHostApprovalDialogPlugin implements InteractionDialogPlu
     private boolean approved = false;
     private boolean closed = false;
     private boolean choosingShelve = false;
+    private boolean choosingAssign = false;
+    private int assignPage = 0;
+    private String chosenShipId = "";
     private final List<String> shelvePicks = new ArrayList<String>();
 
     public RiderHostApprovalDialogPlugin(Request request) {
@@ -68,6 +80,7 @@ public final class RiderHostApprovalDialogPlugin implements InteractionDialogPlu
     /** True once the dialog is gone, whether decided or closed without a decision. */
     public boolean isClosed() { return closed || decided; }
     public List<String> getShelvePicks() { return new ArrayList<String>(shelvePicks); }
+    public String getChosenShipId() { return chosenShipId; }
 
     private boolean canShelveEnough() {
         return request.shelveNeeded <= 0 || request.shelveCandidates.size() >= request.shelveNeeded;
@@ -81,6 +94,7 @@ public final class RiderHostApprovalDialogPlugin implements InteractionDialogPlu
 
     private void showMain() {
         choosingShelve = false;
+        choosingAssign = false;
         shelvePicks.clear();
         TextPanelAPI text = dialog.getTextPanel();
         OptionPanelAPI opts = dialog.getOptionPanel();
@@ -112,9 +126,39 @@ public final class RiderHostApprovalDialogPlugin implements InteractionDialogPlu
                     request.shelveNeeded > 0
                             ? "Let this player ride in your fleet. Next, choose which ship to shelve."
                             : "Let this player ride in your fleet.");
+            if (request.chooseShip && request.assignCandidates.size() > 1) {
+                opts.addOption(LABEL_CHOOSE_SHIP, OPT_CHOOSE_SHIP, Misc.getHighlightColor(),
+                        "Pick a specific ship from your fleet for " + RiderProtocol.riderDisplayName(request.riderName) + " to pilot.");
+            }
         }
         opts.addOption(LABEL_DECLINE, OPT_DECLINE, Misc.getNegativeHighlightColor(),
                 "Do not let this player ride in your fleet for now. They can choose another option.");
+    }
+
+    private void showAssignShipChoice() {
+        choosingAssign = true;
+        TextPanelAPI text = dialog.getTextPanel();
+        OptionPanelAPI opts = dialog.getOptionPanel();
+        text.clear();
+        opts.clearOptions();
+        text.addParagraph("Choose a ship to assign", Misc.getHighlightColor());
+        text.addParagraph("Pick a ship from your fleet for " + RiderProtocol.riderDisplayName(request.riderName)
+                + " to pilot. Your flagship and ships piloted by other riders are not listed.");
+        int total = request.assignCandidates.size();
+        int pages = (total + ASSIGN_PER_PAGE - 1) / ASSIGN_PER_PAGE;
+        if (assignPage >= pages) assignPage = Math.max(0, pages - 1);
+        for (int i = assignPage * ASSIGN_PER_PAGE; i < Math.min(total, (assignPage + 1) * ASSIGN_PER_PAGE); i++) {
+            ShelveCandidate c = request.assignCandidates.get(i);
+            opts.addOption("Assign " + c.label, ASSIGN_PREFIX + c.shipId, Misc.getPositiveHighlightColor(),
+                    "Approve and assign " + c.label + " to " + RiderProtocol.riderDisplayName(request.riderName) + ".");
+        }
+        if (pages > 1) {
+            opts.addOption("Previous ships", OPT_ASSIGN_PREV);
+            opts.addOption("Next ships", OPT_ASSIGN_NEXT);
+            if (assignPage == 0) opts.setEnabled(OPT_ASSIGN_PREV, false);
+            if (assignPage >= pages - 1) opts.setEnabled(OPT_ASSIGN_NEXT, false);
+        }
+        opts.addOption(LABEL_BACK, OPT_BACK, "Go back without deciding.");
     }
 
     private void showShelveChoice() {
@@ -142,7 +186,7 @@ public final class RiderHostApprovalDialogPlugin implements InteractionDialogPlu
                     peerId.substring(RiderFleetController.PRE_DOWNLOAD_PREFIX.length()), approved);
             return;
         }
-        RiderFleetController.get().onHostApprovalDecision(peerId, approved, shelvePicks);
+        RiderFleetController.get().onHostApprovalDecision(peerId, approved, shelvePicks, chosenShipId);
     }
 
     @Override
@@ -160,6 +204,29 @@ public final class RiderHostApprovalDialogPlugin implements InteractionDialogPlu
                 showShelveChoice();
                 return;
             }
+            decided = true;
+            approved = true;
+            reportDecision(request.peerId, true, shelvePicks);
+            if (dialog != null) dialog.dismiss();
+            return;
+        }
+        if (OPT_CHOOSE_SHIP.equals(id)) {
+            assignPage = 0;
+            showAssignShipChoice();
+            return;
+        }
+        if (OPT_ASSIGN_PREV.equals(id)) {
+            if (assignPage > 0) assignPage--;
+            showAssignShipChoice();
+            return;
+        }
+        if (OPT_ASSIGN_NEXT.equals(id)) {
+            assignPage++;
+            showAssignShipChoice();
+            return;
+        }
+        if (id.startsWith(ASSIGN_PREFIX)) {
+            chosenShipId = id.substring(ASSIGN_PREFIX.length());
             decided = true;
             approved = true;
             reportDecision(request.peerId, true, shelvePicks);

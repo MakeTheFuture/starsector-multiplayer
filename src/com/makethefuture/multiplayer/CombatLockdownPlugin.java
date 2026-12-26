@@ -12,6 +12,7 @@ import com.fs.starfarer.api.combat.CombatEngineAPI;
 import com.fs.starfarer.api.combat.MutableStat;
 import com.fs.starfarer.api.combat.ViewportAPI;
 import com.fs.starfarer.api.input.InputEventAPI;
+import com.fs.starfarer.api.util.Misc;
 
 /**
  * Combat rules for co-op, plus keeping the Multiplayer connection alive during combat
@@ -158,7 +159,7 @@ public class CombatLockdownPlugin extends BaseEveryFrameCombatPlugin {
             if (!kickMsg.isEmpty()) {
                 try {
                     if (engine.getCombatUI() != null) {
-                        engine.getCombatUI().addMessage(0, "Multiplayer: " + kickMsg);
+                        engine.getCombatUI().addMessage(0, Misc.getHighlightColor(), "Multiplayer: " + kickMsg);
                     }
                     MultiplayerChatUI.recordSystemNotice(kickMsg);
                 } catch (RuntimeException ignored) {}

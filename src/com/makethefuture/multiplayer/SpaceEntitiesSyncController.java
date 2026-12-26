@@ -86,6 +86,16 @@ public final class SpaceEntitiesSyncController {
         pollTimer = POLL_INTERVAL_S;
     }
 
+    /**
+     * Flushes local container changes (e.g. cargo pods just dropped by a Rider in Inventory)
+     * immediately instead of waiting for the 1.5s poll timer.
+     */
+    public void pollContainersNow(SectorAPI sector, MultiplayerSession session) {
+        if (saving || sector == null || session == null || !session.isLinked()) return;
+        pollContainers(sector, session, session.getLocalPeerId());
+        pollTimer = 0f;
+    }
+
     public void advance(float amount, MultiplayerSession session) {
         if (saving || session == null) return;
         SectorAPI sector = Global.getSector();
@@ -449,13 +459,19 @@ public final class SpaceEntitiesSyncController {
                 return;
             }
             if ("pods".equals(snap.kind)) {
+                boolean created = false;
                 if (existing == null) {
                     CustomCampaignEntityAPI pods = loc.addCustomEntity(snap.entityId, "Cargo Pods", Entities.CARGO_PODS, null);
                     existing = pods;
+                    created = true;
                 }
                 existing.setLocation(snap.x, snap.y);
                 CargoAPI cargo = existing.getCargo();
                 if (cargo != null) applyCargo(cargo, snap.cargoEncoded);
+                if (created) {
+                    log.info("Multiplayer: cargo pods synced | id=" + snap.entityId + " loc=" + snap.locationId
+                            + " at=(" + Math.round(snap.x) + "," + Math.round(snap.y) + ")");
+                }
             } else if ("abandoned_station".equals(snap.kind) && existing instanceof CustomCampaignEntityAPI) {
                 CargoAPI cargo = getAbandonedStationCargo((CustomCampaignEntityAPI) existing);
                 if (cargo != null) applyCargo(cargo, snap.cargoEncoded);
@@ -664,14 +680,21 @@ public final class SpaceEntitiesSyncController {
      * 0.10.1: Cargo pods, vanilla or modded: the vanilla cargo_pods type, or any custom entity whose
      * plugin is the vanilla cargo pods plugin or a subclass of it.
      */
-    static boolean isCargoPods(CustomCampaignEntityAPI e) {
+    static boolean isCargoPods(SectorEntityToken e) {
         if (e == null) return false;
         try {
             if (Entities.CARGO_PODS.equals(e.getCustomEntityType())) return true;
-            return e.getCustomPlugin() instanceof com.fs.starfarer.api.impl.campaign.CargoPodsEntityPlugin;
+            if (e instanceof CustomCampaignEntityAPI) {
+                return ((CustomCampaignEntityAPI) e).getCustomPlugin() instanceof com.fs.starfarer.api.impl.campaign.CargoPodsEntityPlugin;
+            }
+            return false;
         } catch (RuntimeException ex) {
             return false;
         }
+    }
+
+    static boolean isCargoPods(CustomCampaignEntityAPI e) {
+        return isCargoPods((SectorEntityToken) e);
     }
 
     /**

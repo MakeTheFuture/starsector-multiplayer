@@ -145,7 +145,13 @@ public final class RiderOfficerController {
             if (p == null) return null;
             RiderOfficerSync s = new RiderOfficerSync();
             s.riderPeerId = session.localPeerId();
-            s.displayName = p.getNameString() == null ? "" : p.getNameString();
+            // Prefer the rider's canonical multiplayer callsign over the downloaded Host save's player name.
+            String mpName = session.myDisplayName();
+            if (mpName != null && !mpName.trim().isEmpty()) {
+                s.displayName = mpName.trim();
+            } else {
+                s.displayName = p.getNameString() == null ? "" : p.getNameString();
+            }
             s.portraitId = p.getPortraitSprite() == null ? "" : p.getPortraitSprite();
             try {
                 s.personality = p.getPersonalityAPI() == null || p.getPersonalityAPI().getId() == null
