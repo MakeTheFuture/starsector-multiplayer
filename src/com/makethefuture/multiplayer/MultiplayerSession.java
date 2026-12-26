@@ -61,6 +61,14 @@ public final class MultiplayerSession {
     private State state = State.OFF;
     /** True while the player wants to be linked (auto-connect or hotkey). */
     private boolean wanted = false;
+
+    /**
+     * Host: fresh random in-memory id for this hosting session. Never written to the save file; a Host
+     * restart, reload, or new room gets a new id, so guests can tell a returning Host from a new session.
+     */
+    private String hostSessionId = "";
+    /** Guest: session id of the Host this guest was last linked to (kept through the reconnect grace window). */
+    private volatile String lastHostSessionId = "";
     private boolean autoConnectChecked = false;
 
     /** Role actually in use this session: commander or officer. */
@@ -737,6 +745,7 @@ public final class MultiplayerSession {
      * a later Host restart cannot silently pull the player back into riding.
      */
     public synchronized void stopReconnectingAfterHostLoss() {
+        lastHostSessionId = "";
         wanted = false;
         shutdownAll(null);
         clearRoster();
@@ -776,6 +785,7 @@ public final class MultiplayerSession {
     }
 
     public void onMenuSettingsSaved() {
+        clearHostSessionGuardForManualJoin();
         MultiplayerConfig cfg = MultiplayerConfig.get();
         if (cfg.autoConnect) wanted = true;
         restart();
@@ -887,7 +897,16 @@ public final class MultiplayerSession {
         return out;
     }
 
+    /** Manual join or link toggle by the player: forget any grace-window Host session id and connect normally. */
+    public void clearHostSessionGuardForManualJoin() {
+        lastHostSessionId = "";
+    }
+
+    public String getLastHostSessionId() { return lastHostSessionId; }
+    public String getHostSessionId() { return hostSessionId; }
+
     public void toggleLink() {
+        clearHostSessionGuardForManualJoin();
         if (wanted || state != State.OFF) {
             wanted = false;
             shutdownAll("they ended the link");
@@ -1138,6 +1157,9 @@ public final class MultiplayerSession {
             clearSessionBlocks();
             stopListening();
             server = new MultiplayerNetworkServer(cfg.port, Math.max(1, cfg.maxPlayers - 1));
+            // New hosting session: fresh in-memory id (never saved), so guests can detect a restarted Host.
+            hostSessionId = java.util.UUID.randomUUID().toString();
+            log.info("Multiplayer: host session id created | persisted=no");
             if (!server.start()) {
                 String err = server.getBindError();
                 server = null;
@@ -1830,6 +1852,14 @@ public final class MultiplayerSession {
         String type = m.type;
         if (MultiplayerProtocol.HELLO_ACK.equals(type)) {
             MultiplayerProtocol.Hello h = MultiplayerProtocol.Hello.fromMessage(m);
+            String answeredSessionId = h.sessionId;
+            if (RiderHostDisconnectController.checkSession(RiderHostDisconnectController.get().isInGrace(),
+                    lastHostSessionId, answeredSessionId) == RiderHostDisconnectController.SessionCheck.SESSION_ENDED) {
+                log.info("Multiplayer: host session guard | result=session-changed action=return-to-single-player");
+                shutdownAll(null);
+                RiderHostDisconnectController.get().onHostSessionEnded(Global.getSector());
+                return;
+            }
             if (h.protocol != MultiplayerProtocol.PROTOCOL_VERSION) {
                 notice("Mod List Mismatch: Host uses a different Multiplayer version ("
                         + h.protocol + ", yours " + MultiplayerProtocol.PROTOCOL_VERSION + ").", 2);
@@ -1850,6 +1880,7 @@ public final class MultiplayerSession {
             if (h.lobbyName != null && !h.lobbyName.trim().isEmpty()) sessionLobbyName = h.lobbyName.trim();
             LiveCombatController.get().setPvpAllowed(sessionPvpEnabled);
             setState(State.LINKED);
+            lastHostSessionId = answeredSessionId == null ? "" : answeredSessionId.trim();
             WorldDriftChecksumController.get().noteGraceWindow("room-join");
             logSessionHeader("guest", getLocalPeerId());
             sendRiderRejoinCheckLocked();
@@ -2202,8 +2233,7 @@ public final class MultiplayerSession {
         partner = null;
         clearRoster();
         if (wasLinked) {
-            notice("Disconnected from Host" + (reason == null ? "" : " (" + friendlyReason(reason) + ")")
-                    + ". Waiting to reconnect...", 2);
+            notice(RiderHostDisconnectController.MSG_LINK_LOST, 2);
         } else if (reason != null && !reason.isEmpty()) {
             log.info("Multiplayer: link closed before greeting completed: " + reason);
         }
@@ -2482,6 +2512,7 @@ public final class MultiplayerSession {
         h.lootSplit = cfg.hostLootSplit;
         h.lobbyName = cfg.lobbyName == null ? "" : cfg.lobbyName.trim();
         h.nodeId = MultiplayerHelperClient.getLocalNodeId();
+        if (isHostSide()) h.sessionId = hostSessionId;
         if (!isHostSide() && com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equalsIgnoreCase(cfg.guestStartChoice)) {
             h.riderOf = HOST_PEER_ID;
             String assigned = RiderFleetController.get().getLocalRiderShipId();

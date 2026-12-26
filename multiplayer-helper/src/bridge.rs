@@ -21,6 +21,30 @@ pub struct Request {
     pub method: String,
     pub path: String,
     pub body: Vec<u8>,
+    /// True when the request carries an Origin header or a Host header that is not loopback.
+    pub forbidden: bool,
+}
+
+/// Localhost bridge hardening: browsers send an Origin header on cross-origin requests, and DNS
+/// rebinding arrives with a foreign Host header. Only plain local requests are accepted.
+/// Host may be absent (HTTP/1.0 style) or 127.0.0.1 / localhost, with an optional :port.
+pub fn is_forbidden_local_request(origin_present: bool, host: Option<&str>) -> bool {
+    if origin_present {
+        return true;
+    }
+    match host {
+        None => false,
+        Some(h) => !is_loopback_host(h),
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    let name = match h.rsplit_once(':') {
+        Some((n, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => n,
+        _ => h.as_str(),
+    };
+    name == "127.0.0.1" || name == "localhost"
 }
 
 /// Binds the bridge. Port 0 picks a free port (used by tests).
@@ -70,13 +94,21 @@ async fn read_request(stream: &mut TcpStream) -> anyhow::Result<Request> {
     let method = parts.next().unwrap_or("").to_ascii_uppercase();
     let path = parts.next().unwrap_or("/").to_string();
     let mut content_length = 0usize;
+    let mut origin_present = false;
+    let mut host: Option<String> = None;
     for line in lines {
-        if let Some((k, v)) = line.split_once(':')
-            && k.trim().eq_ignore_ascii_case("content-length")
-        {
-            content_length = v.trim().parse().unwrap_or(0);
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim();
+            if key.eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse().unwrap_or(0);
+            } else if key.eq_ignore_ascii_case("origin") {
+                origin_present = true;
+            } else if key.eq_ignore_ascii_case("host") {
+                host = Some(v.trim().to_string());
+            }
         }
     }
+    let forbidden = is_forbidden_local_request(origin_present, host.as_deref());
     if content_length > MAX_BODY {
         anyhow::bail!("request body too large");
     }
@@ -89,7 +121,7 @@ async fn read_request(stream: &mut TcpStream) -> anyhow::Result<Request> {
         body.extend_from_slice(&tmp[..n]);
     }
     body.truncate(content_length);
-    Ok(Request { method, path, body })
+    Ok(Request { method, path, body, forbidden })
 }
 
 async fn handle(mut stream: TcpStream, app: SharedApp) -> anyhow::Result<()> {
@@ -97,9 +129,15 @@ async fn handle(mut stream: TcpStream, app: SharedApp) -> anyhow::Result<()> {
         Ok(Ok(r)) => r,
         _ => return Ok(()),
     };
-    let (code, body) = route(&app, &req).await;
+    let (code, body) = if req.forbidden {
+        tracing::debug!("local request rejected: browser origin or non-loopback host");
+        err(403, "Forbidden")
+    } else {
+        route(&app, &req).await
+    };
     let reason = match code {
         200 => "OK",
+        403 => "Forbidden",
         400 => "Bad Request",
         404 => "Not Found",
         405 => "Method Not Allowed",

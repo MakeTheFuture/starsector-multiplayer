@@ -825,6 +825,10 @@ public final class MultiplayerHudPanel {
 
             MultiplayerConfig cfg = MultiplayerConfig.get();
             boolean showSession = session != null && (session.isLinked() || session.isHosting());
+            // Host disconnect grace window: keep the Player List visible with the reconnecting status row.
+            boolean graceStatus = false;
+            try { graceStatus = RiderHostDisconnectController.get().shouldShowDisconnectStatus(); } catch (RuntimeException ignored) {}
+            if (graceStatus) showSession = true;
             boolean show = shouldShowHud(cfg.isShowHudPanel(), showSession,
                     inCampaign, dialogOpen, menuOpen, coreTabOpen, inCombat);
             if (!show) {
@@ -846,6 +850,7 @@ public final class MultiplayerHudPanel {
 
             ScoreSummary localSummary = captureLocalSummary(sector);
             List<PlayerRow> rows = buildRows(sector, session, partner, localSummary);
+            if (graceStatus) rows.add(hostDisconnectStatusRow());
             String sig = signatureOf(rows, cfg.isShowConnectionQuality());
             if (panel == null || !sig.equals(lastSignature)) {
                 rebuildPanel(screen, rows, cfg.isShowConnectionQuality(), sig);
@@ -883,6 +888,12 @@ public final class MultiplayerHudPanel {
             }
         } catch (RuntimeException ignored) {}
         return new ScoreSummary(credits, ships, colonies);
+    }
+
+    /** Player List status row shown while a guest waits for the Host to come back. */
+    public static PlayerRow hostDisconnectStatusRow() {
+        return new PlayerRow(RiderHostDisconnectController.PLAYER_LIST_STATUS, "", false, false,
+                "", "", ConnectionQuality.Level.GOOD);
     }
 
     private List<PlayerRow> buildRows(SectorAPI sector, MultiplayerSession session, PartnerFleetController partner,

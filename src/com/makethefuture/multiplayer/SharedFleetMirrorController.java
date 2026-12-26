@@ -238,6 +238,22 @@ public final class SharedFleetMirrorController {
         if (holds) log.info("Multiplayer: shared fleet lock released after trade | peer=" + me);
     }
 
+    /**
+     * Host disconnect recovery: clears the single-editor lock and any pending trade lock request so no
+     * player is left with a locked Fleet, Cargo, Officers, or trade screen after the Host is gone.
+     */
+    public synchronized void clearLocksForDisconnect() {
+        boolean held = lock.isHeld() || localHoldsLock || tradeLockWanted || tradeLockPending;
+        lock.clear();
+        localHoldsLock = false;
+        lockRequested = false;
+        tradeLockWanted = false;
+        tradeLockDenied = false;
+        tradeLockPending = false;
+        riderEditBaseline = null;
+        if (held) log.info("Multiplayer: shared fleet lock cleared | reason=host-disconnect");
+    }
+
     /** Host side: release the lock if its holder disconnected. */
     public void onPeerDisconnected(String peerId) {
         if (lock.onPeerDisconnected(peerId)) {

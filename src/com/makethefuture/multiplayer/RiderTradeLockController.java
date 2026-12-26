@@ -275,6 +275,18 @@ public final class RiderTradeLockController {
         else log.info("Multiplayer: rider trade hold ended | rider=" + from);
     }
 
+    /**
+     * Host disconnect recovery: drops the rider trade lock state and the Host trade-stationarity hold so
+     * neither side is left with a locked trade UI or an immobile fleet.
+     */
+    public void clearForDisconnect() {
+        boolean had;
+        synchronized (this) { had = holdSent || hostHoldActive || menuLockHeld || !riderTrades.isEmpty(); }
+        reset();
+        synchronized (this) { hostKeptLock = false; }
+        if (had) log.info("Multiplayer: rider trade lock and stationarity hold cleared | reason=host-disconnect");
+    }
+
     /** Host: a rider disconnected; drop any trade hold it had. */
     public void onPeerDisconnected(String peerId) {
         if (peerId == null) return;

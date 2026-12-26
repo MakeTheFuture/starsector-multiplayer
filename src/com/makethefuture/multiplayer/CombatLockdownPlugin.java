@@ -140,6 +140,10 @@ public class CombatLockdownPlugin extends BaseEveryFrameCombatPlugin {
                 session.setHostInCombat(true);
             }
             session.advance();
+            try {
+                // Combat-safe Host disconnect grace timer: held while in combat, resume is still detected.
+                RiderHostDisconnectController.get().advanceDuringCombat();
+            } catch (RuntimeException ignored) {}
             long now = System.currentTimeMillis();
             {
                 // Campaign scripts do not run during combat: keep NPC mirroring alive here too

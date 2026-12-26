@@ -1455,3 +1455,66 @@ fn lobby_ad_rules_default_true_for_older_messages_and_round_trip() {
     assert!(!views[0].shared_surveys);
     assert!(!views[0].loot_split);
 }
+
+
+// ---------------------------------------------------------------------------
+// Localhost bridge hardening (Origin / Host header checks)
+// ---------------------------------------------------------------------------
+
+async fn http_raw(port: u16, headers: &str) -> (u16, String) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let req = format!("GET /health HTTP/1.1\r\n{headers}Content-Length: 0\r\n\r\n");
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut resp = Vec::new();
+    s.read_to_end(&mut resp).await.unwrap();
+    let text = String::from_utf8(resp).unwrap();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    let code: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (code, body.to_string())
+}
+
+#[test]
+fn bridge_header_rules() {
+    use bridge::is_forbidden_local_request as f;
+    assert!(!f(false, Some("127.0.0.1:19421")));
+    assert!(!f(false, Some("127.0.0.1")));
+    assert!(!f(false, Some("localhost:19421")));
+    assert!(!f(false, Some("LocalHost")));
+    assert!(!f(false, None));
+    assert!(f(true, Some("127.0.0.1:19421")));
+    assert!(f(true, None));
+    assert!(f(false, Some("evil.com")));
+    assert!(f(false, Some("evil.com:19421")));
+    assert!(f(false, Some("127.0.0.1.evil.com")));
+    assert!(f(false, Some("192.168.1.10:19421")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_rejects_browser_and_foreign_host_requests() {
+    let saves = temp_dir("bridge-hardening");
+    let app = start_app(&saves, 19420, 19420).await;
+    let listener = bridge::bind(0).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(bridge::serve(listener, app.clone(), rx));
+
+    // Normal local Java requests succeed.
+    let (code, body) = http_raw(port, &format!("Host: 127.0.0.1:{port}\r\n")).await;
+    assert_eq!(code, 200, "{body}");
+    let (code, _) = http_raw(port, &format!("Host: localhost:{port}\r\n")).await;
+    assert_eq!(code, 200);
+    let (code, _) = http_raw(port, "Host: 127.0.0.1\r\n").await;
+    assert_eq!(code, 200);
+
+    // Browser cross-origin request (Origin header) is rejected.
+    let (code, body) = http_raw(port, &format!("Host: 127.0.0.1:{port}\r\nOrigin: http://evil.com\r\n")).await;
+    assert_eq!(code, 403, "{body}");
+    let (code, _) = http_raw(port, &format!("Host: localhost:{port}\r\nOrigin: null\r\n")).await;
+    assert_eq!(code, 403);
+
+    // DNS rebinding / non-loopback Host header is rejected.
+    let (code, body) = http_raw(port, "Host: evil.com\r\n").await;
+    assert_eq!(code, 403, "{body}");
+    let (code, _) = http_raw(port, &format!("Host: evil.com:{port}\r\n")).await;
+    assert_eq!(code, 403);
+}

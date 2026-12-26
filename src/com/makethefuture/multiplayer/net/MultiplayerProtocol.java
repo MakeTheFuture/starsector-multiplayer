@@ -92,6 +92,8 @@ public final class MultiplayerProtocol {
         public String riderShipId = "";
         /** 0.9.0: Stable iroh node ID (or client identity fallback) for session kick/block and reconnect. */
         public String nodeId = "";
+        /** Host: random in-memory id of the current hosting session (never saved). Empty on guest HELLOs. */
+        public String sessionId = "";
 
         public MultiplayerMessage toMessage(String type) {
             MultiplayerMessage m = new MultiplayerMessage(type);
@@ -111,6 +113,7 @@ public final class MultiplayerProtocol {
             if (riderOf != null && !riderOf.isEmpty()) m.put(RiderProtocol.KEY_RIDER_OF, riderOf);
             if (riderShipId != null && !riderShipId.isEmpty()) m.put(RiderProtocol.KEY_RIDER_SHIP_ID, riderShipId);
             if (nodeId != null && !nodeId.isEmpty()) m.put("nid", nodeId);
+            if (sessionId != null && !sessionId.isEmpty()) m.put("sid", sessionId);
             return m;
         }
 
@@ -132,6 +135,7 @@ public final class MultiplayerProtocol {
             h.riderOf = m.get(RiderProtocol.KEY_RIDER_OF, "");
             h.riderShipId = m.get(RiderProtocol.KEY_RIDER_SHIP_ID, "");
             h.nodeId = m.get("nid", "");
+            h.sessionId = m.get("sid", "");
             return h;
         }
     }
