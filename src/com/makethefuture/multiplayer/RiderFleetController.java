@@ -480,7 +480,10 @@ public final class RiderFleetController {
         } else if (session.isLinked()) {
             advanceGuest(sector, session, partnerRegistry);
         } else {
-            if (localRiderActive) {
+            if (localRiderActive && RiderHostDisconnectController.get().shouldHoldRiderState()) {
+                // Host link lost: keep the rider state intact during the reconnect grace window so a
+                // returning Host resumes riding without re-applying anything.
+            } else if (localRiderActive) {
                 onDisconnect();
             } else {
                 releaseRiderNoEngaging("session not linked");
@@ -1247,6 +1250,55 @@ public final class RiderFleetController {
                 m.getStats().getMinCrewMod().modifyMult(MOD_ID, 0f);
             }
         } catch (RuntimeException ignored) {}
+    }
+
+    /**
+     * Guest side: the Host is gone and recovery chose to continue alone (or this player became the new
+     * Host). Releases the rider's local fleet: visible again, normal upkeep, normal NPC engagement,
+     * steering unlocked, camera back on the local fleet, and rider bookkeeping cleared.
+     * Returns false when there is no usable local fleet, so the caller can exit to the main menu.
+     */
+    public boolean releaseRiderToSinglePlayer(SectorAPI sector) {
+        CampaignFleetAPI pf;
+        try {
+            pf = sector == null ? null : sector.getPlayerFleet();
+        } catch (RuntimeException e) {
+            pf = null;
+        }
+        if (pf == null) return false;
+        clearLocalRiderModifiers(sector);
+        try {
+            if (pf.getMemoryWithoutUpdate() != null) {
+                pf.getMemoryWithoutUpdate().unset(MemFlags.MEMORY_KEY_MAKE_NON_HOSTILE);
+                pf.getMemoryWithoutUpdate().unset(MemFlags.MEMORY_KEY_MAKE_ALLOW_DISENGAGE);
+            }
+            pf.clearAssignments();
+            if (pf.getLocation() != null) pf.setMoveDestination(pf.getLocation().x, pf.getLocation().y);
+        } catch (RuntimeException ignored) {}
+        RiderHostDisconnectController.restoreCamera(sector, pf);
+        synchronized (this) {
+            localRiderActive = false;
+            localRiderOf = "";
+            localRiderShipId = "";
+            localRiderShipName = "";
+            localRiderLastFit = "";
+            localRiderHullId = "";
+            localAssignmentApplied = false;
+            rejoinChoiceOffered = false;
+            activeRejoinChoiceDialog = null;
+        }
+        try {
+            boolean hasShip = !pf.getFleetData().getMembersListCopy().isEmpty();
+            return hasShip && !pf.isHidden();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** True when this guest is currently riding, regardless of link state (used at Host link loss). */
+    public synchronized boolean wasRidingBeforeLinkLoss() {
+        if (localRiderActive) return true;
+        return RiderProtocol.CHOICE_RIDER.equalsIgnoreCase(MultiplayerConfig.get().guestStartChoice);
     }
 
     private void clearLocalRiderModifiers(SectorAPI sector) {
