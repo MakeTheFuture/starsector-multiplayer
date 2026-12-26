@@ -72,6 +72,11 @@ public final class LiveBattleDialogPlugin implements InteractionDialogPlugin {
         } catch (RuntimeException e) {
             log.warn("Multiplayer: could not apply own battle losses", e);
         }
+        if (RiderFleetController.get().isLocalRider()) {
+            // Pursuit, ship recovery and salvage stay on the Host's campaign encounter dialog; the rider only
+            // reports its ship state (hull, CR, destroyed) back to the Host.
+            log.info("Multiplayer: rider post-battle | pursuit/recovery/salvage deferred to Host; rider dialog dismissed");
+        }
         if (dialog != null) dialog.dismiss();
     }
 

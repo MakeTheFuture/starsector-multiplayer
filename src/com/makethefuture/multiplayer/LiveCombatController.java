@@ -652,6 +652,10 @@ public final class LiveCombatController {
         if (m == null || !CombatProtocol.isCombatMessage(m.type)) return;
         String type = m.type;
         String id = m.get("id", "");
+        if (RiderCombatParity.isParityMessage(type)) {
+            RiderCombatParity.get().onMessage(m);
+            return;
+        }
         if (CombatProtocol.CB_INVITE.equals(type)) {
             String k = m.get("kind", CombatProtocol.KIND_COOP);
             boolean incomingPvp = CombatProtocol.isPvpKind(k);
@@ -1096,6 +1100,7 @@ public final class LiveCombatController {
         partnerRoster.clear();
         enemyRoster.clear();
         partnerShips.clear();
+        RiderCombatParity.get().resetForBattle("");
         partnerShipSenderT.clear();
         partnerShipSender.clear();
         partnerShipRecvMs.clear();

@@ -152,6 +152,138 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         }
     }
 
+    private final RiderCombatParity.ShipKeyLookup parityLookup = new RiderCombatParity.ShipKeyLookup() {
+        @Override public String keyOfShip(ShipAPI s) { return s == null ? null : keyOf(s); }
+        @Override public ShipAPI shipForKey(String key) { return key == null ? null : byKey.get(key); }
+        @Override public boolean isPilotedByLocalPlayer(String key) {
+            ShipAPI p = engine == null ? null : engine.getPlayerShip();
+            return p != null && key != null && key.equals(keyOf(p));
+        }
+    };
+    private final Set<ShipAPI> riderTakeoverShips = java.util.Collections.newSetFromMap(new IdentityHashMap<ShipAPI, Boolean>());
+    private final Set<ShipAPI> pilotForcedRemote = java.util.Collections.newSetFromMap(new IdentityHashMap<ShipAPI, Boolean>());
+    private ShipAPI lastRiderPilotedShip = null;
+
+    private boolean parityActive(LiveCombatController c, MultiplayerSession session) {
+        return c != null && session != null && session.isLinked() && !c.isPvp()
+                && (session.isHostSide() || RiderCombatParity.localIsRider());
+    }
+
+    private String hostFlagshipId() {
+        try {
+            FleetMemberAPI f = Global.getSector().getPlayerFleet().getFlagship();
+            return f == null || f.getId() == null ? "" : f.getId();
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    /**
+     * Rider Combat Parity frame: seed default pilots, exchange CB_PILOT / CB_ORDERS, keep piloting ownership
+     * consistent with ship-state replication, and revert a rider whose takeover the Host rejected.
+     */
+    private void advanceRiderCombatParity(LiveCombatController c, MultiplayerSession session) {
+        if (!parityActive(c, session) || engine == null) return;
+        try {
+            RiderCombatParity parity = RiderCombatParity.get();
+            parity.resetForBattle(c.getBattleId());
+            parity.seedDefaultPilots(session, session.isHostSide() ? hostFlagshipId() : "");
+            parity.observeRemotePlayerFlags(c.getPartnerShips(), new java.util.function.Function<String, String>() {
+                @Override public String apply(String key) { return c.getPartnerShipSender(key); }
+            });
+            long now = System.currentTimeMillis();
+            boolean shuttle = engine.getShipPlayerIsTransferringCommandFrom() != null
+                    || engine.getShipPlayerIsTransferringCommandTo() != null
+                    || (engine.getPlayerShip() != null && engine.getPlayerShip().isShuttlePod());
+            boolean dialogOpen = engine.getCombatUI() != null && engine.getCombatUI().isShowingDeploymentDialog();
+            ShipAPI curr = engine.getPlayerShip();
+            if (!shuttle && !dialogOpen) {
+                String k = (curr != null && curr.isAlive() && !curr.isHulk()) ? keyOf(curr) : "";
+                parity.noteLocalPilotedShip(c, session, k, now);
+            }
+            Set<String> rejected = parity.processPilotMessages(c, session, parityLookup);
+            reconcilePilotOwnership(c, session, parity);
+            if (RiderCombatParity.localIsRider() && !rejected.isEmpty() && curr != null && rejected.contains(keyOf(curr))) {
+                revertRejectedRiderTakeover(c, curr);
+            }
+            Set<String> piloted = parity.pilotedShipKeys();
+            parity.syncOrders(engine, c, session, parityLookup, piloted, now);
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: rider combat parity error", e);
+        }
+    }
+
+    private void reconcilePilotOwnership(LiveCombatController c, MultiplayerSession session, RiderCombatParity parity) {
+        String me = session.getLocalPeerId();
+        ShipAPI player = engine.getPlayerShip();
+        for (ShipAPI s : new ArrayList<ShipAPI>(engine.getShips())) {
+            if (s == null || s.isFighter() || s.isShuttlePod() || s.getParentStation() != null) continue;
+            if (s.getOwner() != 0) continue;
+            String k = keyOf(s);
+            String pilot = parity.effectivePilotOf(k);
+            if (s == player) {
+                if (riderTakeoverShips.contains(s) || pilotForcedRemote.contains(s)) {
+                    remoteControlled.remove(s);
+                }
+                continue;
+            }
+            if (!pilot.isEmpty() && !pilot.equals(me)) {
+                // Another player pilots this ship: follow that player's ship states.
+                if (!remoteControlled.contains(s)) {
+                    remoteControlled.add(s);
+                    pilotForcedRemote.add(s);
+                }
+                installRemoteMirrorAi(s);
+            } else if (pilot.equals(me)) {
+                if (remoteControlled.contains(s)) remoteControlled.remove(s);
+            } else if (pilotForcedRemote.contains(s)) {
+                // Pilot left: the ship goes back to its normal owner.
+                pilotForcedRemote.remove(s);
+                if (spawnedPartner.contains(k)) {
+                    remoteControlled.add(s);
+                    installRemoteMirrorAi(s);
+                } else {
+                    remoteControlled.remove(s);
+                    if (s.getShipAI() instanceof RemoteMirrorShipAI) s.resetDefaultAI();
+                }
+            } else if (riderTakeoverShips.contains(s) && spawnedPartner.contains(k)) {
+                // Rider left a Host-fleet ship it had taken over: back to the Host's mirrored AI ship.
+                riderTakeoverShips.remove(s);
+                remoteControlled.add(s);
+                installRemoteMirrorAi(s);
+            }
+        }
+    }
+
+    private void revertRejectedRiderTakeover(LiveCombatController c, ShipAPI curr) {
+        log.info("Multiplayer: combat command_transfer | battleId=" + c.getBattleId()
+                + " Host rejected takeover of " + curr.getName() + "; returning control");
+        riderTakeoverShips.remove(curr);
+        ShipAPI back = null;
+        if (lastRiderPilotedShip != null && lastRiderPilotedShip != curr && lastRiderPilotedShip.isAlive()
+                && !lastRiderPilotedShip.isHulk() && engine.getShips().contains(lastRiderPilotedShip)) {
+            back = lastRiderPilotedShip;
+        }
+        if (back == null) {
+            for (ShipAPI s : engine.getShips()) {
+                if (s == null || s == curr || s.getOwner() != 0 || s.isFighter() || s.isShuttlePod()) continue;
+                if (!s.isAlive() || s.isHulk() || !isOwnShip(s) || remoteControlled.contains(s)) continue;
+                back = s;
+                break;
+            }
+        }
+        if (spawnedPartner.contains(keyOf(curr))) {
+            remoteControlled.add(curr);
+            installRemoteMirrorAi(curr);
+        }
+        if (back != null) {
+            remoteControlled.remove(back);
+            back.setControlsLocked(false);
+            engine.setPlayerShipExternal(back);
+            lastObservedPlayerShip = back;
+        }
+    }
+
     private String keyOf(ShipAPI s) {
         String k = keys.get(s);
         if (k != null) return k;
@@ -224,6 +356,13 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     /** True if this game decides what this ship does (so it sends it). */
     private boolean locallyControlled(ShipAPI s, LiveCombatController c) {
         if (remoteControlled.contains(s)) return false;
+        try {
+            MultiplayerSession ps = MultiplayerSession.get();
+            if (parityActive(c, ps) && !s.isFighter()) {
+                String pilot = RiderCombatParity.get().effectivePilotOf(keyOf(s));
+                if (!pilot.isEmpty()) return pilot.equals(ps.getLocalPeerId());
+            }
+        } catch (RuntimeException ignored) {}
         if (isSuppressedHostRiderShip(s)) return false;
         if (s == engine.getPlayerShip()) return true;
         int side = authoritySide(s, c);
@@ -353,6 +492,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 spawnPartnerShipsIfNeeded(c);
                 applyPartnerShips(c);
                 ensureLocalPlayerShipControl(c);
+                advanceRiderCombatParity(c, session);
                 reconcilePartnerDpCompensation();
                 updateDpStatusHud(c);
             }
@@ -704,7 +844,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                     if (st.key.equals(k)) { s = o; break; }
                 }
             }
-            if (s != null && s.getOwner() == 0 && isOwnShip(s)) continue;
+            if (s != null && s.getOwner() == 0 && isOwnShip(s) && !pilotForcedRemote.contains(s)) continue;
             // On-demand spawn for any live remote capital/frigate/enemy ship not yet present locally
             if (s == null && !spawnedPartner.contains(st.key) && !c.isRemoteShipDestroyed(st.key)
                     && shouldSpawnMirroredShip(st.has(CombatProtocol.F_FIGHTER), false,
@@ -753,7 +893,15 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             if (s == engine.getPlayerShip()
                     || s == engine.getShipPlayerIsTransferringCommandFrom()
                     || s == engine.getShipPlayerIsTransferringCommandTo()
-                    || (s.getOwner() == 0 && isOwnShip(s))) continue; // never overwrite local player's own ship or shuttle transfer target
+                    || (s.getOwner() == 0 && isOwnShip(s) && !pilotForcedRemote.contains(s))) continue; // never overwrite local player's own ship or shuttle transfer target
+            if (s.getOwner() == 0 && !c.isPvp()) {
+                String pilot = RiderCombatParity.get().effectivePilotOf(st.key);
+                String sender = c.getPartnerShipSender(st.key);
+                if (!pilot.isEmpty() && sender != null && !sender.isEmpty() && !pilot.equals(sender)
+                        && !pilot.equals(MultiplayerSession.get().getLocalPeerId())) {
+                    continue; // stale state from a client that no longer pilots this ship
+                }
+            }
             remoteControlled.add(s);
             installRemoteMirrorAi(s);
             if (st.has(CombatProtocol.F_FIGHTER)) {
@@ -1056,6 +1204,41 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         } catch (RuntimeException ignored) {}
         concedePanel = null;
         concedeParent = null;
+    }
+
+    @Override
+    public void renderInWorldCoords(ViewportAPI viewport) {
+        if (!active || engine == null || viewport == null) return;
+        try {
+            LiveCombatController c = LiveCombatController.get();
+            MultiplayerSession session = MultiplayerSession.get();
+            if (!parityActive(c, session) || !c.isInLiveBattle()) return;
+            RiderCombatParity parity = RiderCombatParity.get();
+            Map<String, String> pilots = new LinkedHashMap<String, String>();
+            for (String k : parity.pilotedShipKeys()) pilots.put(k, parity.effectivePilotOf(k));
+            if (pilots.isEmpty()) return;
+            GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
+            GL11.glDisable(GL11.GL_TEXTURE_2D);
+            GL11.glEnable(GL11.GL_BLEND);
+            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+            GL11.glLineWidth(2f);
+            for (Map.Entry<String, String> e : pilots.entrySet()) {
+                ShipAPI s = byKey.get(e.getKey());
+                if (s == null || !s.isAlive() || s.isHulk() || e.getValue() == null || e.getValue().isEmpty()) continue;
+                if (!viewport.isNearViewport(s.getLocation(), s.getShieldRadiusEvenIfNoShield() * 2f + 40f)) continue;
+                Color col = PlayerColors.colorForPeer(e.getValue());
+                if (col == null) continue;
+                float r = Math.max(s.getShieldRadiusEvenIfNoShield(), s.getCollisionRadius()) + 12f;
+                GL11.glColor4f(col.getRed() / 255f, col.getGreen() / 255f, col.getBlue() / 255f, 0.55f * viewport.getAlphaMult());
+                GL11.glBegin(GL11.GL_LINE_LOOP);
+                for (int i = 0; i < 40; i++) {
+                    double a = Math.PI * 2.0 * i / 40.0;
+                    GL11.glVertex2f(s.getLocation().x + (float) Math.cos(a) * r, s.getLocation().y + (float) Math.sin(a) * r);
+                }
+                GL11.glEnd();
+            }
+            GL11.glPopAttrib();
+        } catch (RuntimeException ignored) {}
     }
 
     @Override
@@ -1385,6 +1568,30 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             ShipAPI xferTo = engine.getShipPlayerIsTransferringCommandTo();
             boolean shuttleActive = xferFrom != null || xferTo != null || (curr != null && curr.isShuttlePod());
 
+            if (!shuttleActive && curr != null && RiderCombatParity.localIsRider() && !c.isPvp()
+                    && remoteControlled.contains(curr) && curr.isAlive() && !curr.isHulk()
+                    && !riderTakeoverShips.contains(curr)) {
+                MultiplayerSession rs = MultiplayerSession.get();
+                RiderCombatParity parity = RiderCombatParity.get();
+                String k = keyOf(curr);
+                String me = rs.getLocalPeerId();
+                Set<String> riders = RiderCombatParity.riderPeers(rs);
+                boolean fleetShip = RiderCombatParity.isHostFleetShipKey(k, me, false, true, riders,
+                        RiderCombatParity.knownPeers(c, rs));
+                String pilot = parity.effectivePilotOf(k);
+                if (RiderCombatParity.canRiderTakeCommand(true, true, fleetShip, true, false, pilot, me)) {
+                    remoteControlled.remove(curr);
+                    riderTakeoverShips.add(curr);
+                    if (curr.getShipAI() instanceof RemoteMirrorShipAI) curr.resetDefaultAI();
+                    curr.setControlsLocked(false);
+                    log.info("Multiplayer: combat command_transfer | battleId=" + c.getBattleId()
+                            + " rider=" + me + " took command of Host-fleet ship " + k);
+                } else {
+                    log.info("Multiplayer: combat command_transfer | battleId=" + c.getBattleId()
+                            + " rider=" + me + " cannot take " + k + " (hostFleetShip=" + fleetShip
+                            + ", pilotedBy=" + (pilot.isEmpty() ? "-" : pilot) + ")");
+                }
+            }
             if (!shuttleActive && curr != null && curr != lastObservedPlayerShip
                     && curr.isAlive() && !curr.isHulk() && !remoteControlled.contains(curr)) {
                 if (lastObservedPlayerShip != null) {
@@ -1395,7 +1602,15 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             }
 
             boolean missingOrDead = (curr == null || !curr.isAlive() || curr.isHulk());
-            boolean isRemote = (curr != null && remoteControlled.contains(curr));
+            boolean isRemote = (curr != null && remoteControlled.contains(curr) && !riderTakeoverShips.contains(curr));
+            if (!shuttleActive && curr != null && !isRemote && curr.isAlive() && !curr.isHulk()
+                    && RiderCombatParity.localIsRider()) {
+                if (lastRiderPilotedShip != curr && lastRiderPilotedShip != null
+                        && riderTakeoverShips.contains(lastRiderPilotedShip)) {
+                    // handled by reconcilePilotOwnership once the pilot map updates
+                }
+                lastRiderPilotedShip = curr;
+            }
             if (!shouldEnsurePlayerControl(dialogOpen, shuttleActive, missingOrDead, isRemote)) return;
 
             ShipAPI best = null;

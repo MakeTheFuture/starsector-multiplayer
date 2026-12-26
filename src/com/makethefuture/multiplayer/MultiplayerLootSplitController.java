@@ -41,6 +41,24 @@ public final class MultiplayerLootSplitController {
 
     private MultiplayerLootSplitController() {}
 
+    private final java.util.Set<String> loggedRiderExclusions = new java.util.LinkedHashSet<String>();
+
+    /** Pure-ish: true when the peer is riding in the Host's fleet (or is the local rider). */
+    static boolean isRiderPeerForLootSplit(MultiplayerSession session, String peerId) {
+        if (session == null || peerId == null || peerId.isEmpty()) return false;
+        try {
+            if (peerId.equals(session.localPeerId())) return RiderFleetController.get().isLocalRider();
+            return com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(session.getPeerRiderOf(peerId));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private void logRiderExclusion(String peerId) {
+        if (peerId == null || !loggedRiderExclusions.add(peerId)) return;
+        log.info("Multiplayer: loot_split rider_excluded | peer=" + peerId + " (riders share the Host wallet)");
+    }
+
     public long getLastSplitReceivedTotal() { return lastSplitReceivedTotal; }
     public long getLastSplitSentTotal() { return lastSplitSentTotal; }
 
@@ -72,6 +90,18 @@ public final class MultiplayerLootSplitController {
                 && (lc.getPhase() == LiveCombatController.Phase.IN_BATTLE
                     || lc.getPhase() == LiveCombatController.Phase.HOSTING_COOP);
 
+        if (RiderFleetController.get().isLocalRider()) {
+            // Riders share the Host's wallet; splitting to or from them would double-count shared credits.
+            if (trackingCoopBattle || salvageWindowUntilMs > 0L) {
+                trackingCoopBattle = false;
+                salvageWindowUntilMs = 0L;
+                trackedRecipientPeerIds.clear();
+                salvageRecipientPeerIds.clear();
+            }
+            logRiderExclusion(session.localPeerId());
+            return;
+        }
+
         long curCredits = readLocalCredits(sector);
         if (curCredits < 0L) return;
 
@@ -79,7 +109,13 @@ public final class MultiplayerLootSplitController {
             String myPeer = session.localPeerId();
             for (com.makethefuture.multiplayer.net.CombatProtocol.Participant part : lc.getParticipants()) {
                 String pid = part == null ? "" : part.peerId;
-                if (pid != null && !pid.isEmpty() && !pid.equals(myPeer)) trackedRecipientPeerIds.add(pid);
+                if (pid != null && !pid.isEmpty() && !pid.equals(myPeer)) {
+                    if (isRiderPeerForLootSplit(session, pid)) {
+                        logRiderExclusion(pid);
+                        continue;
+                    }
+                    trackedRecipientPeerIds.add(pid);
+                }
             }
             if (!trackingCoopBattle) {
                 String bid = lc.getBattleId();
@@ -200,6 +236,10 @@ public final class MultiplayerLootSplitController {
     /** Called when a LOOT_SPLIT message arrives from a teammate. */
     public long onRemoteLootSplit(SectorAPI sector, MultiplayerSession session, MultiplayerMessage msg) {
         if (sector == null || session == null || !session.isLinked() || !session.isSessionLootSplit() || msg == null) return 0L;
+        if (RiderFleetController.get().isLocalRider()) {
+            logRiderExclusion(session.localPeerId());
+            return 0L;
+        }
         String to = msg.get("to", "").trim();
         if (!to.isEmpty() && !to.equals(session.localPeerId())) return 0L;
         MultiplayerQolProtocol.LootSplitPayout p = MultiplayerQolProtocol.decodeLootSplit(msg);
@@ -286,6 +326,10 @@ public final class MultiplayerLootSplitController {
     /** Called when a LOOT_CARGO_SPLIT message arrives from a teammate. */
     public int onRemoteCargoLootSplit(SectorAPI sector, MultiplayerSession session, MultiplayerMessage msg) {
         if (sector == null || session == null || !session.isLinked() || !session.isSessionLootSplit() || msg == null) return 0;
+        if (RiderFleetController.get().isLocalRider()) {
+            logRiderExclusion(session.localPeerId());
+            return 0;
+        }
         String to = msg.get("to", "").trim();
         if (!to.isEmpty() && !to.equals(session.localPeerId())) return 0;
         String bid = msg.get("bid", "");
