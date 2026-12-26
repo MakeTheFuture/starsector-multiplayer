@@ -58,7 +58,7 @@ public final class SharedFleetProtocol {
 
     /** True for the core tab names FLEET and CARGO (Officers is a sub-panel of FLEET). */
     public static boolean isManagedCoreTab(String coreTabName) {
-        return "FLEET".equals(coreTabName) || "CARGO".equals(coreTabName);
+        return "FLEET".equals(coreTabName) || "CARGO".equals(coreTabName) || "REFIT".equals(coreTabName);
     }
 
     /** Player-facing notice shown when another player holds the fleet edit lock. */

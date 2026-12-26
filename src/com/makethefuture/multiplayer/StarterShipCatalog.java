@@ -268,12 +268,40 @@ public final class StarterShipCatalog {
     }
 
     /** Starter options from the loaded rules whose commanded ship variant exists. Never throws. */
-    public static List<StarterShip> discover() {
+    private static List<StarterShip> cachedDiscover = null;
+    private static String cachedDisplayName = null;
+
+    /**
+     * Starter options from the merged rules.csv, cached after the first successful read so opening the
+     * Multiplayer menu or switching tabs never re-parses rules.csv on the UI thread.
+     */
+    public static synchronized List<StarterShip> discover() {
+        if (cachedDiscover != null) return cachedDiscover;
         try {
-            return filterValid(parse(loadMergedRules()), settingsCheck());
+            if (Global.getSettings() == null) return new ArrayList<StarterShip>();
+            List<StarterShip> found = filterValid(parse(loadMergedRules()), settingsCheck());
+            if (found != null && !found.isEmpty()) {
+                cachedDiscover = Collections.unmodifiableList(new ArrayList<StarterShip>(found));
+                return cachedDiscover;
+            }
+            return found == null ? new ArrayList<StarterShip>() : found;
         } catch (Throwable t) {
             return new ArrayList<StarterShip>();
         }
+    }
+
+    /** Reads the starter options once at application load so the first menu open is instant. */
+    public static void warmCache() {
+        try {
+            discover();
+            defaultStarterDisplayName();
+        } catch (Throwable ignored) {}
+    }
+
+    /** Forgets cached starter options (tests). */
+    public static synchronized void clearCache() {
+        cachedDiscover = null;
+        cachedDisplayName = null;
     }
 
     /**
@@ -303,6 +331,18 @@ public final class StarterShipCatalog {
      * Falls back to FALLBACK_DISPLAY_NAME when the name cannot be resolved. Never throws.
      */
     public static String defaultStarterDisplayName() {
+        synchronized (StarterShipCatalog.class) {
+            if (cachedDisplayName != null) return cachedDisplayName;
+        }
+        String name = computeDefaultStarterDisplayName();
+        synchronized (StarterShipCatalog.class) {
+            // Only cache once the rules were actually read, so an early call cannot pin the fallback.
+            if (cachedDiscover != null) cachedDisplayName = name;
+        }
+        return name;
+    }
+
+    private static String computeDefaultStarterDisplayName() {
         try {
             List<StarterShip> valid = discover();
             String variantId = valid.isEmpty() ? FALLBACK_VARIANT : valid.get(0).flagshipVariantId();

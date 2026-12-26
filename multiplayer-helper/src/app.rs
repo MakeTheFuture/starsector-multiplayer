@@ -1074,6 +1074,20 @@ impl App {
         if let (Some(dir), Some(mtime)) = (&j.save_dir, j.downloaded_mtime) {
             if saves::delete_temp_save_if_unmodified(dir, mtime) {
                 tracing::info!("removed unmodified temporary joined save {}", dir.display());
+                // Never leave Starsector's Continue choice pointing at the deleted folder.
+                if let Some(folder) = dir.file_name().map(|n| n.to_string_lossy().to_string()) {
+                    if let Some(next) = saves::retarget_continue_after_delete(
+                        &self.config.saves_dir,
+                        &folder,
+                        self.config.prefs_path.as_deref(),
+                    ) {
+                        if next.is_empty() {
+                            tracing::info!("cleared Continue choice that pointed at the removed joined save");
+                        } else {
+                            tracing::info!("moved Continue choice off the removed joined save to {next}");
+                        }
+                    }
+                }
             }
         }
         let _ = (&j.room_code, &j.save_name);

@@ -238,6 +238,8 @@ public final class RiderInputGuards {
             if (pf == null || pf.getAbilities() == null) return;
             for (AbilityPlugin a : new ArrayList<AbilityPlugin>(pf.getAbilities().values())) {
                 if (a == null) continue;
+                // Vanilla dims the hotbar icon while an ability is force-disabled; lasts one frame, so re-apply.
+                try { a.forceDisable(); } catch (RuntimeException ignored) {}
                 String id = String.valueOf(a.getId());
                 if (a.isActiveOrInProgress()) {
                     a.deactivate();

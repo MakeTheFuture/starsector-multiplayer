@@ -268,6 +268,52 @@ fn continue_preference_is_read_and_updated() {
     assert!(dir.join("prefs.xml.coop-backup").exists());
 }
 
+#[test]
+fn continue_moves_off_deleted_temporary_joined_save() {
+    let dir = temp_dir("continue_deleted");
+    let saves = dir.join("saves");
+    std::fs::create_dir_all(saves.join("save_Old_1")).unwrap();
+    std::fs::write(saves.join("save_Old_1").join("descriptor.xml"), "<d/>").unwrap();
+    std::fs::create_dir_all(saves.join("save_Temp_9")).unwrap();
+    std::fs::write(saves.join("save_Temp_9").join("descriptor.xml"), "<d/>").unwrap();
+    let prefs = dir.join("prefs.xml");
+    let write_pref = |v: &str| {
+        std::fs::write(&prefs, format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n<!DOCTYPE map SYSTEM \"http://java.sun.com/dtd/preferences.dtd\">
+<map MAP_XML_VERSION=\"1.0\">
+  <entry key=\"continue\" value=\"{v}\"/>
+</map>
+")).unwrap();
+    };
+    assert!(saves::continue_points_at("./saves/save_Temp_9", "save_Temp_9"));
+    assert!(saves::continue_points_at("/games/starsector/./saves/save_Temp_9/", "save_Temp_9"));
+    assert!(saves::continue_points_at(".\\saves\\save_Temp_9", "save_Temp_9"));
+    assert!(!saves::continue_points_at("./saves/save_Temp_9_extra", "save_Temp_9"));
+
+    // Continue points at the temporary save: after deletion it moves to the remaining save.
+    write_pref("./saves/save_Temp_9");
+    std::fs::remove_dir_all(saves.join("save_Temp_9")).unwrap();
+    assert_eq!(
+        saves::retarget_continue_after_delete(&saves, "save_Temp_9", Some(&prefs)).as_deref(),
+        Some("save_Old_1")
+    );
+    assert_eq!(saves::read_continue_pref(&prefs).as_deref(), Some("./saves/save_Old_1"));
+
+    // Continue points elsewhere: untouched.
+    write_pref("./saves/save_Old_1");
+    assert_eq!(saves::retarget_continue_after_delete(&saves, "save_Temp_9", Some(&prefs)), None);
+    assert_eq!(saves::read_continue_pref(&prefs).as_deref(), Some("./saves/save_Old_1"));
+
+    // No save left: Continue is cleared instead of naming the deleted folder.
+    std::fs::remove_dir_all(saves.join("save_Old_1")).unwrap();
+    write_pref("/games/starsector/saves/save_Temp_9");
+    assert_eq!(
+        saves::retarget_continue_after_delete(&saves, "save_Temp_9", Some(&prefs)).as_deref(),
+        Some("")
+    );
+    assert_eq!(saves::read_continue_pref(&prefs).as_deref(), Some(""));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------------------------------------------------------------------------
 // Room codes and passwords
 // ---------------------------------------------------------------------------

@@ -656,6 +656,78 @@ pub fn set_continue_save(folder: &str, prefs_override: Option<&Path>) -> Result<
     Ok(true)
 }
 
+/// Reads Starsector's current "Continue" choice (Linux/macOS preferences file, or the
+/// Windows registry when no override file is given).
+pub fn read_continue_save(prefs_override: Option<&Path>) -> Option<String> {
+    #[cfg(windows)]
+    {
+        if prefs_override.is_none() {
+            return windows_prefs::read_continue();
+        }
+    }
+    let path = match prefs_override {
+        Some(p) => p.to_path_buf(),
+        None => default_linux_prefs_path()?,
+    };
+    read_continue_pref(&path)
+}
+
+/// True when a Continue value such as "./saves/save_X" or an absolute ".../saves/save_X"
+/// names the given save folder.
+pub fn continue_points_at(value: &str, folder: &str) -> bool {
+    if folder.is_empty() {
+        return false;
+    }
+    let v = value.trim().trim_end_matches(['/', '\\']).replace('\\', "/");
+    v.rsplit('/').next() == Some(folder)
+}
+
+fn write_continue_value(value: &str, prefs_override: Option<&Path>) -> Result<bool> {
+    #[cfg(windows)]
+    {
+        if prefs_override.is_none() {
+            return windows_prefs::set_continue(value);
+        }
+    }
+    let path = match prefs_override {
+        Some(p) => p.to_path_buf(),
+        None => match default_linux_prefs_path() {
+            Some(p) => p,
+            None => return Ok(false),
+        },
+    };
+    if !path.is_file() {
+        return Ok(false);
+    }
+    write_continue_pref(&path, value)?;
+    Ok(true)
+}
+
+/// After a temporary joined save was deleted, moves Starsector's Continue choice off that
+/// folder if it still points there: to the newest remaining valid save, or to an empty
+/// value when no save is left. Returns the new Continue folder ("" when cleared), or
+/// None when Continue did not point at the deleted save or could not be updated.
+pub fn retarget_continue_after_delete(
+    saves_dir: &Path,
+    deleted_folder: &str,
+    prefs_override: Option<&Path>,
+) -> Option<String> {
+    let current = read_continue_save(prefs_override)?;
+    if !continue_points_at(&current, deleted_folder) {
+        return None;
+    }
+    let next = list_saves(saves_dir)
+        .into_iter()
+        .find(|s| s.valid && s.name != deleted_folder && check_save_name(&s.name).is_ok() && s.name != "common")
+        .map(|s| s.name)
+        .unwrap_or_default();
+    let value = if next.is_empty() { String::new() } else { format!("./saves/{next}") };
+    match write_continue_value(&value, prefs_override) {
+        Ok(true) => Some(next),
+        _ => None,
+    }
+}
+
 /// Windows stores Java preferences in the registry under
 /// `HKCU\Software\JavaSoft\Prefs\com\fs\starfarer`. Ready for `cfg(windows)`.
 #[cfg(windows)]
@@ -664,6 +736,23 @@ pub mod windows_prefs {
     use std::process::Command;
 
     pub const REG_KEY: &str = r"HKCU\Software\JavaSoft\Prefs\com\fs\starfarer";
+
+    pub fn read_continue() -> Option<String> {
+        let out = Command::new("reg").args(["query", REG_KEY, "/v", "continue"]).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            let t = line.trim();
+            if t.starts_with("continue") {
+                if let Some(i) = t.find("REG_SZ") {
+                    return Some(t[i + "REG_SZ".len()..].trim().to_string());
+                }
+            }
+        }
+        None
+    }
 
     pub fn set_continue(value: &str) -> Result<bool> {
         let status = Command::new("reg")

@@ -118,6 +118,7 @@ public final class SharedFleetMirrorController {
     /** Host fleet captured when a rider acquired the lock; Host edits are reverted to it while the rider edits. */
     private Snapshot riderEditBaseline = null;
     private boolean hostDeniedNoticeShown = false;
+    private boolean hostWasOnBlockedScreen = false;
     private long lastHostRevertLogMs = 0L;
 
     private final List<MultiplayerMessage> inbox = new ArrayList<MultiplayerMessage>();
@@ -669,6 +670,7 @@ public final class SharedFleetMirrorController {
         if (!SharedFleetProtocol.hostBlockedByRiderLock(lock)) {
             riderEditBaseline = null;
             hostDeniedNoticeShown = false;
+            hostWasOnBlockedScreen = false;
             return;
         }
         CampaignFleetAPI fleet = sector.getPlayerFleet();
@@ -685,13 +687,17 @@ public final class SharedFleetMirrorController {
             notice(sector, SharedFleetProtocol.hostLockedByRiderNotice(lock.holderName()));
             log.info("Multiplayer: shared fleet Host edit blocked | holder=" + lock.holderPeerId() + " tab=" + tab);
         }
-        if (!editingScreen) hostDeniedNoticeShown = false;
+        // Only re-arm the notice when the Host leaves the blocked screen. Passive campaign upkeep ticks
+        // (fuel, supplies, CR) while the Host is outside the fleet screens must not re-show it.
+        if (!editingScreen && hostWasOnBlockedScreen) hostDeniedNoticeShown = false;
+        hostWasOnBlockedScreen = editingScreen;
         try {
             String now = SharedFleetProtocol.encodeSnapshot(capture(fleet, riderEditBaseline.seq));
             String base = SharedFleetProtocol.encodeSnapshot(riderEditBaseline);
             if (!now.equals(base)) {
                 apply(fleet, riderEditBaseline, false);
-                if (!hostDeniedNoticeShown) {
+                // Passive upkeep changes outside the fleet screens are reverted silently.
+                if (editingScreen && !hostDeniedNoticeShown) {
                     hostDeniedNoticeShown = true;
                     notice(sector, SharedFleetProtocol.hostLockedByRiderNotice(lock.holderName()));
                 }

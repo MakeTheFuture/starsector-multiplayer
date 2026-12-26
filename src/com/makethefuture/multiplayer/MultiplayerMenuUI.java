@@ -1518,6 +1518,38 @@ public final class MultiplayerMenuUI {
         return out;
     }
 
+    static final String MISSING_SAVE_NOTE = "That save is no longer on this computer. Choose another save.";
+
+    /** True when the named save folder is still listed by the Multiplayer Helper (fresh read). */
+    private boolean saveExistsNow(String saveName) {
+        String n = clean(saveName).trim();
+        if (n.isEmpty()) return false;
+        if (helper == null) return true; // cannot check; DirectSaveLoader still fails cleanly on a missing save
+        boolean[] fresh = new boolean[1];
+        List<MultiplayerHelperClient.Save> live = helper.refreshSavesNow(fresh);
+        if (!fresh[0]) return true; // helper did not answer; do not block a save that may well exist
+        return findSaveByName(selectableSaveList(live), n) != null;
+    }
+
+    /** Pure: true when the Host's selected save is New Game or still present in the given save list. */
+    public static boolean hostSelectionAvailable(List<MultiplayerHelperClient.Save> saves, String selected) {
+        if (selected == null || selected.trim().isEmpty() || NEW_GAME.equals(selected)) return true;
+        if (saves == null) return false;
+        for (MultiplayerHelperClient.Save sv : saves) {
+            if (sv != null && selected.equals(sv.name) && isSelectableSave(sv)) return true;
+        }
+        return false;
+    }
+
+    private static List<MultiplayerHelperClient.Save> selectableSaveList(List<MultiplayerHelperClient.Save> saves) {
+        List<MultiplayerHelperClient.Save> out = new ArrayList<MultiplayerHelperClient.Save>();
+        if (saves == null) return out;
+        for (MultiplayerHelperClient.Save sv : saves) {
+            if (isSelectableSave(sv)) out.add(sv);
+        }
+        return out;
+    }
+
     private static MultiplayerHelperClient.Save findSaveByName(List<MultiplayerHelperClient.Save> saves, String name) {
         if (saves == null || name == null || name.isEmpty()) return null;
         for (MultiplayerHelperClient.Save s : saves) {
@@ -2036,7 +2068,18 @@ public final class MultiplayerMenuUI {
             String name = clean(roomName).trim();
             if (name.isEmpty()) name = "Multiplayer Game";
             MultiplayerConfig.savePlayerName(playerName);
-            MultiplayerHelperClient.Save chosen = findSaveByName(selectableSaves(helper.snapshot()), selectedSave);
+            // Check the live save list: a temporary joined save may have been cleaned up since the last refresh.
+            boolean[] fresh = new boolean[1];
+            List<MultiplayerHelperClient.Save> liveSaves = selectableSaveList(helper.refreshSavesNow(fresh));
+            if (fresh[0] && !NEW_GAME.equals(selectedSave) && findSaveByName(liveSaves, selectedSave) == null) {
+                log.info("Multiplayer: host start refused, selected save is no longer on this computer: " + selectedSave);
+                selectedSave = NEW_GAME;
+                hostNote = MISSING_SAVE_NOTE;
+                hostNoteError = true;
+                buildOverlayContents();
+                return;
+            }
+            MultiplayerHelperClient.Save chosen = findSaveByName(liveSaves, selectedSave);
             String hostName = MultiplayerConfig.sanitizePlayerName(playerName);
             if (hostName.isEmpty() && chosen != null) hostName = captainOf(chosen).trim();
             if (hostName.isEmpty()) hostName = clean(MultiplayerConfig.get().callsign).trim();
@@ -2075,8 +2118,15 @@ public final class MultiplayerMenuUI {
                 // 0.6.0: keep this window's choice even if the other window rewrites the shared settings file.
                 MultiplayerConfig.pinWindowConnection(MultiplayerConfig.ROLE_OFFICER, "127.0.0.1", port, clean(joinPassword));
                 MultiplayerSession.get().onMenuSettingsSaved();
-                if (Global.getCurrentState() == GameState.TITLE && DirectSaveLoader.loadSave(r.saveName)) {
-                    closeOverlay();
+                if (Global.getCurrentState() == GameState.TITLE) {
+                    if (!saveExistsNow(r.saveName)) {
+                        joinedReady = false;
+                        joinNote = MISSING_SAVE_NOTE;
+                        joinNoteError = true;
+                        log.info("Multiplayer: not loading joined save, it is no longer on this computer: " + r.saveName);
+                    } else if (DirectSaveLoader.loadSave(r.saveName)) {
+                        closeOverlay();
+                    }
                 }
             } else {
                 joinedReady = false;
@@ -2093,9 +2143,14 @@ public final class MultiplayerMenuUI {
                 MultiplayerSession.get().onMenuSettingsSaved();
                 String saveToLoad = (r.saveName != null && !r.saveName.trim().isEmpty())
                         ? r.saveName.trim() : clean(selectedSave).trim();
-                if (!saveToLoad.isEmpty() && Global.getCurrentState() == GameState.TITLE
-                        && DirectSaveLoader.loadSave(saveToLoad)) {
-                    closeOverlay();
+                if (!saveToLoad.isEmpty() && Global.getCurrentState() == GameState.TITLE) {
+                    if (!saveExistsNow(saveToLoad)) {
+                        hostNote = MISSING_SAVE_NOTE;
+                        hostNoteError = true;
+                        log.info("Multiplayer: not loading hosted save, it is no longer on this computer: " + saveToLoad);
+                    } else if (DirectSaveLoader.loadSave(saveToLoad)) {
+                        closeOverlay();
+                    }
                 }
             } else {
                 hostNote = r.error.isEmpty() ? "Could not start hosting." : r.error;

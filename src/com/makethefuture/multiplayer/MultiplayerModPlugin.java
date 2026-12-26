@@ -18,6 +18,7 @@ public class MultiplayerModPlugin extends BaseModPlugin {
 
     @Override
     public void onApplicationLoad() throws Exception {
+        StarterShipCatalog.warmCache();
         MultiplayerConfig cfg = MultiplayerConfig.get();
         log.info("Multiplayer " + MOD_VERSION + " loaded. Role setting: " + cfg.effectiveRoleSetting()
                 + ", port " + cfg.port + ", host " + cfg.hostAddress);

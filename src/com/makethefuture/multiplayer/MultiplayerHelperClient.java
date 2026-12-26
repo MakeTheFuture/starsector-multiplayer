@@ -515,6 +515,43 @@ public final class MultiplayerHelperClient {
             }
         }
 
+        /**
+         * Re-reads this computer's save list from the Multiplayer Helper right now (localhost, short timeout)
+         * and returns it, so a save deleted since the last background refresh is not offered or loaded.
+         * Returns the last known list when the helper cannot be reached.
+         */
+        public List<Save> refreshSavesNow() {
+            refreshSavesNow(null);
+            synchronized (lock) {
+                return new ArrayList<Save>(saves);
+            }
+        }
+
+        /**
+         * Like {@link #refreshSavesNow()}, and sets {@code fresh[0]} to true only when the helper answered
+         * with a fresh save list, so callers can tell a deleted save from an unreachable helper.
+         */
+        public List<Save> refreshSavesNow(boolean[] fresh) {
+            boolean got = false;
+            try {
+                Response r = request(port, "GET", "/saves", null, READ_TIMEOUT_MS);
+                if (r.code == 200) {
+                    got = true;
+                    List<Save> parsed = parseSaves(r.body);
+                    synchronized (lock) {
+                        saves = parsed;
+                    }
+                    publish();
+                }
+            } catch (Exception e) {
+                // keep the last known list
+            }
+            if (fresh != null && fresh.length > 0) fresh[0] = got;
+            synchronized (lock) {
+                return new ArrayList<Save>(saves);
+            }
+        }
+
         private void pollOnce() {
             boolean ok = false;
             try {
