@@ -468,6 +468,8 @@ public final class RiderFleetController {
             advanceHost(sector, session);
         } else if (session.isLinked()) {
             advanceGuest(sector, session, partnerRegistry);
+            RiderInputGuards.clearRiderCourses(sector);
+            RiderInputGuards.suppressRiderAbilities(sector);
         } else if (localRiderActive) {
             onDisconnect();
         }
