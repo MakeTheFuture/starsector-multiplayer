@@ -62,6 +62,38 @@ public final class MultiplayerToastOverlay {
         expiresAtMs = nowMs + Math.max(250L, durationMs);
     }
 
+    /** Pure: reconnecting countdown banner text, e.g. "Host disconnected — reconnecting... 24s". */
+    public static String countdownText(long elapsedMs, long windowMs) {
+        long left = windowMs - Math.max(0L, elapsedMs);
+        long secs = Math.max(0L, (left + 999L) / 1000L);
+        return "Host disconnected — reconnecting... " + secs + "s";
+    }
+
+    /** Countdown text while a guest waits for the Host to come back, otherwise null. */
+    public static String hostDisconnectCountdownText() {
+        try {
+            RiderHostDisconnectController d = RiderHostDisconnectController.get();
+            if (!d.isInGrace()) return null;
+            return countdownText(d.getGraceElapsedMs(), RiderHostDisconnectController.GRACE_WINDOW_MS);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Pure: left edge of the banner, centred in the gap between the screen centre and the left edge
+     * of the top-right Player List, so it never sits under vanilla's "Game paused" banner.
+     */
+    public static float bannerLeft(float screenW, float playerListLeft, float bannerW) {
+        float centre = screenW * 0.5f;
+        float gapRight = Math.max(centre, playerListLeft - 8f);
+        float mid = (centre + gapRight) * 0.5f;
+        float left = mid - bannerW * 0.5f;
+        if (left + bannerW > playerListLeft - 8f) left = playerListLeft - 8f - bannerW;
+        if (left < 8f) left = 8f;
+        return left;
+    }
+
     /** 0.9.0: Returns the currently active toast text for diagnostics/tests. */
     public String getCurrentText() {
         return activeMessage(currentText, expiresAtMs, System.currentTimeMillis());
@@ -83,7 +115,11 @@ public final class MultiplayerToastOverlay {
             CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
             boolean blocked = ui != null && (ui.isShowingDialog() || ui.getCurrentInteractionDialog() != null
                     || ui.isShowingMenu() || ui.getCurrentCoreTab() != null);
-            String want = (inCampaign && !blocked && session != null && session.isLinked())
+            // 1.1.0: the 30-second Host disconnect countdown has top priority in this banner slot and
+            // must stay visible while the guest is not linked during reconnect recovery.
+            String countdown = hostDisconnectCountdownText();
+            String want = countdown != null ? (inCampaign ? countdown : null)
+                    : (inCampaign && !blocked && session != null && session.isLinked())
                     ? activeMessage(currentText, expiresAtMs, nowMs) : null;
             if (want == null) {
                 removePanel();
@@ -105,7 +141,9 @@ public final class MultiplayerToastOverlay {
         float sw = Global.getSettings().getScreenWidth();
         float w = Math.min(sw - 32f, Math.max(260f, text.length() * 7.5f + 36f));
         float h = 28f;
-        float left = Math.max(12f, (sw - w) * 0.5f);
+        float playerListLeft = sw - MultiplayerHudPanel.MARGIN_RIGHT
+                - Math.min(MultiplayerHudPanel.PANEL_WIDTH, Math.max(320f, sw - MultiplayerHudPanel.MARGIN_RIGHT * 2f));
+        float left = bannerLeft(sw, playerListLeft, w);
         float top = 46f;
 
         CustomPanelAPI p = Global.getSettings().createCustom(w, h, new ToastBgPlugin());

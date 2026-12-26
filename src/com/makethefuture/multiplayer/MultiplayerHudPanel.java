@@ -40,7 +40,7 @@ import com.fs.starfarer.api.util.Misc;
 public final class MultiplayerHudPanel {
     private static final Logger log = Global.getLogger(MultiplayerHudPanel.class);
 
-    public static final float PANEL_WIDTH = 648f;
+    public static final float PANEL_WIDTH = 700f;
     public static final float MINIMIZED_SIZE = 22f;
     /** 0.10.1: top summary line ("Players (N)  |  Colonies: K") above the column headings. */
     public static final float HEADER_HEIGHT = 16f;
@@ -49,6 +49,14 @@ public final class MultiplayerHudPanel {
     public static final float ROW_HEIGHT_COMPACT = 20f;
     public static final float SUMMARY_HEIGHT = 0f;
     public static final float PAD_TOP_BOTTOM = 10f;
+    /** 1.1.0: compact one-line time-control footer under the player rows. */
+    public static final float FOOTER_HEIGHT = 16f;
+    /** 1.1.0: width of each narrow time-control icon column (Pause/Play and Speed-Up). */
+    public static final float TIME_ICON_W = 18f;
+    /** 1.1.0: width reserved left of each player name for the fleet-captain / co-pilot icon. */
+    public static final float ROLE_ICON_W = 14f;
+    /** 1.1.0: extra indent for ride-along co-pilot rows. */
+    public static final float RIDER_INDENT = 8f;
     public static final float MARGIN_RIGHT = 8f;
     /** Top-right corner margin matching MARGIN_RIGHT so the Players panel stays tucked in the corner. */
     public static final float MARGIN_TOP = 8f;
@@ -286,6 +294,9 @@ public final class MultiplayerHudPanel {
         public final float xSup, wSup;
         public final float xShip, wShip;
         public final float xPing, wPing;
+        /** 1.1.0: Pause/Play icon column and Speed-Up icon column, right after Status. */
+        public final float xPause, wPause;
+        public final float xSpeed, wSpeed;
         public final float minBtnX, minBtnW;
         public final boolean showLatency;
 
@@ -297,10 +308,12 @@ public final class MultiplayerHudPanel {
 
             this.wDist = 72f;
             this.wCred = 54f;
-            this.wSup = 76f; // fits the widest "count (days)" text, e.g. "9.9K (99+d)" (69px in the small font)
+            this.wSup = 84f; // fits the widest "count (days)" text, e.g. "9.9K (99+d)", with margin so it never clips
             this.wShip = 28f;
             this.wPing = showLatency ? 48f : 0f;
-            float fixed = wDist + wCred + wSup + wShip + wPing;
+            this.wPause = TIME_ICON_W;
+            this.wSpeed = TIME_ICON_W;
+            float fixed = wDist + wCred + wSup + wShip + wPing + wPause + wSpeed;
             float flex = Math.max(120f, innerW - fixed);
             float statusW = Math.min(Math.max(80f, Math.round(flex * 0.28f)), flex * 0.36f);
             float playerW = Math.round((flex - statusW) * 0.58f);
@@ -311,7 +324,9 @@ public final class MultiplayerHudPanel {
 
             this.xPlayer = padX;
             this.xStatus = xPlayer + wPlayer;
-            this.xLoc = xStatus + wStatus;
+            this.xPause = xStatus + wStatus;
+            this.xSpeed = xPause + wPause;
+            this.xLoc = xSpeed + wSpeed;
             this.xDist = xLoc + wLoc;
             this.xCred = xDist + wDist;
             this.xSup = xCred + wCred;
@@ -374,7 +389,7 @@ public final class MultiplayerHudPanel {
         int rows = Math.max(1, playerCount);
         float rowH = showLatency ? ROW_HEIGHT : ROW_HEIGHT_COMPACT;
         float w = Math.min(PANEL_WIDTH, Math.max(320f, screenW - MARGIN_RIGHT * 2f));
-        float h = HEADER_HEIGHT + COL_HEADER_HEIGHT + rows * rowH + PAD_TOP_BOTTOM;
+        float h = HEADER_HEIGHT + COL_HEADER_HEIGHT + rows * rowH + FOOTER_HEIGHT + PAD_TOP_BOTTOM;
         float maxH = Math.max(COL_HEADER_HEIGHT + rowH, screenH * 0.50f);
         if (h > maxH) h = maxH;
         float x = Math.max(MARGIN_RIGHT, screenW - w - MARGIN_RIGHT);
@@ -397,7 +412,9 @@ public final class MultiplayerHudPanel {
         if (localTopY < HEADER_HEIGHT || localTopY > HEADER_HEIGHT + COL_HEADER_HEIGHT + 6f) return null;
         if (localX >= lay.minBtnX && localX <= lay.minBtnX + lay.minBtnW + 4f) return "Minimize player list";
         if (localX >= lay.xPlayer && localX < lay.xStatus) return "Player";
-        if (localX >= lay.xStatus && localX < lay.xLoc) return "Status";
+        if (localX >= lay.xStatus && localX < lay.xPause) return "Status";
+        if (localX >= lay.xPause && localX < lay.xSpeed) return "Pause requests and who is ready to resume";
+        if (localX >= lay.xSpeed && localX < lay.xLoc) return "Who is holding Shift to speed up";
         if (localX >= lay.xLoc && localX < lay.xDist) return "Location (green = hosting local area)";
         if (localX >= lay.xDist && localX < lay.xCred) return "Distance from your fleet";
         if (localX >= lay.xCred && localX < lay.xSup) return "Credits";
@@ -934,7 +951,10 @@ public final class MultiplayerHudPanel {
         boolean selfFollowing = FollowPartnerController.get().isFollowing();
         String selfLoc = localLocationName(sector);
         CampaignSpeedAndPauseController sp = CampaignSpeedAndPauseController.get();
-        String selfTag = formatPlayerStatusTag(selfBattle, selfFollowing, sp.isPeerSpeedingUp(myPeerId), sp.isSpeedUpActive(), sp.isSharedPaused());
+        boolean selfRider = com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(selfRiderOf);
+        // 1.1.0: the rider's own row shows Co-Pilot too, matching what the Host and other players see.
+        String selfTag = selfRider && !selfBattle ? "Co-Pilot"
+                : formatPlayerStatusTag(selfBattle, selfFollowing, sp.isPeerSpeedingUp(myPeerId), sp.isSpeedUpActive(), sp.isSharedPaused());
         float selfFuel = -1f, selfSup = -1f;
         float selfSupplies = -1f, selfSupplyDays = -1f;
         boolean selfSos = MapPingController.get().isLocalDistressActive(System.currentTimeMillis());
@@ -950,7 +970,7 @@ public final class MultiplayerHudPanel {
             }
         } catch (RuntimeException ignored) {}
         rows.add(PlayerRow.withSupplies(withPeerId(new PlayerRow(selfName, selfTag, selfBattle, selfFollowing,
-                true, localIsAuth, selfLoc, "--", "You", ConnectionQuality.Level.GOOD,
+                true, localIsAuth, selfLoc, selfRider ? "Aboard" : "--", "You", ConnectionQuality.Level.GOOD,
                 localSummary.credits, localSummary.ships, localSummary.colonies, selfFuel, selfSup, selfSos),
                 myPeerId, selfRiderOf), selfSupplies, selfSupplyDays));
 
@@ -974,7 +994,8 @@ public final class MultiplayerHudPanel {
             boolean isRider = com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(rp.riderOf);
             String pTag = isRider && !inBattle ? "Co-Pilot"
                     : formatPlayerStatusTag(inBattle, peerFollowing, sp.isPeerSpeedingUp(rp.id), sp.isSpeedUpActive(), sp.isSharedPaused());
-            String distText = isRider && session.getMyPeerId().equals(rp.riderOf) ? "Aboard" : locDist[1];
+            // 1.1.0: never show a raw distance to a rider's hidden position, on any player's screen.
+            String distText = isRider ? "Aboard" : locDist[1];
             rows.add(PlayerRow.withSupplies(withPeerId(new PlayerRow(rp.name, pTag, inBattle, peerFollowing || isRider,
                     false, peerIsAuth, locDist[0], distText, lat, rp.quality.level(),
                     rp.credits, isRider ? 1 : rp.ships, rp.colonies, rp.fuelRatio, rp.supplyRatio, rp.distress),
@@ -986,9 +1007,9 @@ public final class MultiplayerHudPanel {
     }
 
     private static String formatPlayerStatusTag(boolean inBattle, boolean following, boolean speedingUp, boolean active2x, boolean paused) {
+        // 1.1.0: pause and speed-up requests live in their own icon columns, so Status stays free for
+        // Co-Pilot, In Battle, Docked, Reconnecting and the other activity cues.
         if (inBattle) return "In Battle";
-        if (paused) return "Paused";
-        if (speedingUp) return active2x ? ">> 2x" : (following ? ">> Follow" : ">> Ready");
         return following ? "Following" : "Ready";
     }
 
@@ -1131,7 +1152,8 @@ public final class MultiplayerHudPanel {
      */
     public static String rowNameText(PlayerRow r) {
         if (r == null) return "";
-        if (r.riderChild) return "\u2514 " + r.name;
+        // 1.1.0: rider rows are marked by indent + a drawn co-pilot icon, never a text branch glyph.
+        if (r.riderChild) return r.name;
         if (isRoomHost(r)) return clip(r.name, 8) + " [Host]";
         return r.name;
     }
@@ -1241,8 +1263,10 @@ public final class MultiplayerHudPanel {
         for (PlayerRow r : rows) {
             sb.append('|').append(playerLine(r, showLatency))
               .append('#').append(displayStatusText(r))
-              .append('#').append(formatSuppliesCell(r)).append('@').append(supplyLevel(rowSupplyDays(r)));
+              .append('#').append(formatSuppliesCell(r)).append('@').append(supplyLevel(rowSupplyDays(r)))
+              .append('#').append(r.riderOf);
         }
+        sb.append('|').append(TimeControlView.capture().signature());
         return sb.toString();
     }
 
@@ -1273,7 +1297,7 @@ public final class MultiplayerHudPanel {
         ColumnLayout lay = computeColumnLayout(b.width, showLatency);
 
         float y = 5f;
-        HudBgPlugin bg = new HudBgPlugin(lay, y + HEADER_HEIGHT + 8f, rows);
+        HudBgPlugin bg = new HudBgPlugin(lay, y + HEADER_HEIGHT + 8f, rows, TimeControlView.capture());
         CustomPanelAPI p = Global.getSettings().createCustom(b.width, b.height, bg);
 
         // 0.10.1: shared colony count shown once in the top summary line (colonies are shared by all players).
@@ -1296,6 +1320,7 @@ public final class MultiplayerHudPanel {
         }
         y += COL_HEADER_HEIGHT;
 
+        TimeControlView tv = TimeControlView.capture();
         for (PlayerRow r : rows) {
             String statusText = displayStatusText(r);
             String locText = splitLocation(r.locationLine);
@@ -1313,13 +1338,14 @@ public final class MultiplayerHudPanel {
                 y += ROW_HEIGHT;
                 continue;
             }
-            String nameCell = isRoomHost(r) && !r.riderChild ? rowNameText(r) : clip(rowNameText(r), r.riderChild ? 16 : 15);
-            addCell(p, lay.xPlayer, y, lay.wPlayer, ROW_HEIGHT, nameCell, rowNameColor(r), Fonts.DEFAULT_SMALL);
+            String nameCell = isRoomHost(r) && !r.riderChild ? rowNameText(r) : clip(rowNameText(r), 15);
+            float nameIndent = nameIndent(r);
+            addCell(p, lay.xPlayer + nameIndent, y, Math.max(20f, lay.wPlayer - nameIndent), ROW_HEIGHT, nameCell, rowNameColor(r), Fonts.DEFAULT_SMALL);
             addCell(p, lay.xStatus, y, lay.wStatus, ROW_HEIGHT, clip(statusText, 12), displayStatusColor(r), Fonts.DEFAULT_SMALL);
             addCell(p, lay.xLoc, y, lay.wLoc, ROW_HEIGHT, clip(locText, 12), locationColor(r.isAuthority), Fonts.DEFAULT_SMALL);
             addCell(p, lay.xDist, y, lay.wDist, ROW_HEIGHT, clip(distText, 8), DIST_COLOR, Fonts.DEFAULT_SMALL);
             addCell(p, lay.xCred, y, lay.wCred, ROW_HEIGHT, clip(credText, 6), GOLD_CREDITS, Fonts.DEFAULT_SMALL);
-            addCell(p, lay.xSup, y, lay.wSup, ROW_HEIGHT, clip(formatSuppliesCell(r), 10), suppliesColor(r), Fonts.DEFAULT_SMALL);
+            addCell(p, lay.xSup, y, lay.wSup, ROW_HEIGHT, clip(formatSuppliesCell(r), 14), suppliesColor(r), Fonts.DEFAULT_SMALL);
             addCell(p, lay.xShip, y, lay.wShip, ROW_HEIGHT, clip(shipText, 3), SHIPS_COLOR, Fonts.DEFAULT_SMALL);
             if (showLatency) {
                 addCell(p, lay.xPing, y, lay.wPing, ROW_HEIGHT, clip(pingText, 7),
@@ -1327,6 +1353,8 @@ public final class MultiplayerHudPanel {
             }
             y += ROW_HEIGHT;
         }
+        addCell(p, lay.xPlayer, y, Math.max(60f, lay.minBtnX - lay.xPlayer - 4f), FOOTER_HEIGHT,
+                tv.footer, FOOTER_COLOR, Fonts.DEFAULT_SMALL);
 
         p.getPosition().inTR(MARGIN_RIGHT, MARGIN_TOP);
         screen.addComponent(p);
@@ -1334,6 +1362,74 @@ public final class MultiplayerHudPanel {
         panel = p;
         lastSignature = sig;
         failed = false;
+    }
+
+    private static final Color FOOTER_COLOR = new Color(170, 200, 215);
+
+    /** True when this Player List row belongs to a ride-along co-pilot. */
+    public static boolean isRiderRow(PlayerRow r) {
+        return r != null && ((r.riderOf != null && !r.riderOf.trim().isEmpty()) || r.riderChild);
+    }
+
+    /** Left offset of the name text: room for the role icon, plus a subtle indent for co-pilots. */
+    public static float nameIndent(PlayerRow r) {
+        return ROLE_ICON_W + (isRiderRow(r) ? RIDER_INDENT : 0f);
+    }
+
+    public static final int ICON_NONE = 0;
+    public static final int ICON_PAUSE = 1;
+    public static final int ICON_PLAY = 2;
+    public static final int ICON_SPEED = 3;
+    public static final int ICON_DASH = 4;
+
+    /**
+     * Pure: Pause/Play column icon for one row.
+     * Running: amber pause when the captain asks to pause, otherwise blank.
+     * Paused: amber pause while the captain still holds pause, bright green play when ready to resume.
+     * Co-pilots: muted dash (they follow the Host).
+     */
+    public static int pauseColumnIcon(boolean rider, boolean sharedPaused, boolean pauseVote) {
+        if (rider) return ICON_DASH;
+        if (sharedPaused) return pauseVote ? ICON_PAUSE : ICON_PLAY;
+        return pauseVote ? ICON_PAUSE : ICON_NONE;
+    }
+
+    /** Pure: Speed-Up column icon for one row. */
+    public static int speedColumnIcon(boolean rider, boolean speedingUp) {
+        if (rider) return ICON_DASH;
+        return speedingUp ? ICON_SPEED : ICON_NONE;
+    }
+
+    /** Snapshot of campaign time-control votes used to draw the icon columns and footer. */
+    static final class TimeControlView {
+        final java.util.Map<String, CampaignSpeedAndPauseController.PeerVote> votes;
+        final boolean paused;
+        final String footer;
+        TimeControlView(java.util.Map<String, CampaignSpeedAndPauseController.PeerVote> votes, boolean paused, String footer) {
+            this.votes = votes; this.paused = paused; this.footer = footer;
+        }
+        static TimeControlView capture() {
+            try {
+                CampaignSpeedAndPauseController sp = CampaignSpeedAndPauseController.get();
+                return new TimeControlView(sp.getLastVotes(), sp.isSharedPaused(), sp.currentFooterText());
+            } catch (RuntimeException e) {
+                return new TimeControlView(java.util.Collections.<String, CampaignSpeedAndPauseController.PeerVote>emptyMap(), false, "1x Normal");
+            }
+        }
+        boolean pauseVote(String peerId) {
+            CampaignSpeedAndPauseController.PeerVote v = peerId == null ? null : votes.get(peerId);
+            return v != null && v.pauseVote;
+        }
+        boolean speeding(String peerId) {
+            try { return CampaignSpeedAndPauseController.get().isPeerSpeedingUp(peerId); } catch (RuntimeException e) { return false; }
+        }
+        String signature() {
+            StringBuilder sb = new StringBuilder(paused ? "P" : "R").append(footer);
+            for (java.util.Map.Entry<String, CampaignSpeedAndPauseController.PeerVote> e : votes.entrySet()) {
+                sb.append('|').append(e.getKey()).append(e.getValue().pauseVote ? 'p' : '-').append(speeding(e.getKey()) ? 'f' : '-');
+            }
+            return sb.toString();
+        }
     }
 
     private void showHeaderTooltip(String text, float screenCenterX, float screenTopY) {
@@ -1517,11 +1613,17 @@ public final class MultiplayerHudPanel {
         private final ColumnLayout lay;
         private final float iconTopOffset;
         private final List<PlayerRow> rows;
+        private final TimeControlView time;
 
         HudBgPlugin(ColumnLayout lay, float iconTopOffset, List<PlayerRow> rows) {
+            this(lay, iconTopOffset, rows, TimeControlView.capture());
+        }
+
+        HudBgPlugin(ColumnLayout lay, float iconTopOffset, List<PlayerRow> rows, TimeControlView time) {
             this.lay = lay;
             this.iconTopOffset = iconTopOffset;
             this.rows = rows == null ? java.util.Collections.<PlayerRow>emptyList() : rows;
+            this.time = time == null ? TimeControlView.capture() : time;
         }
 
         @Override public void positionChanged(PositionAPI position) { this.pos = position; }
@@ -1672,6 +1774,62 @@ public final class MultiplayerHudPanel {
                     GL11.glLineWidth(1f);
                 }
 
+                // 1.1.0: role icons left of each name, plus Pause/Play and Speed-Up icon columns.
+                if (rows != null) {
+                    float headerCy = (y + h) - (HEADER_HEIGHT + COL_HEADER_HEIGHT * 0.5f) - 1f;
+                    GL11.glColor4f(0.49f, 0.78f, 0.88f, 0.9f * a);
+                    drawPauseBars(x + lay.xPause + lay.wPause * 0.5f, headerCy, 0.8f);
+                    drawFastForward(x + lay.xSpeed + lay.wSpeed * 0.5f, headerCy, 0.8f);
+                    for (int ri = 0; ri < rows.size(); ri++) {
+                        PlayerRow rr = rows.get(ri);
+                        if (rr == null || isHostDisconnectStatusRow(rr) || "_waiting".equals(rr.peerId)) continue;
+                        float rcy = (y + h) - (rowsTopOffset() + ri * ROW_HEIGHT + ROW_HEIGHT * 0.5f);
+                        boolean rider = isRiderRow(rr);
+                        float ix = x + lay.xPlayer + 5f + (rider ? RIDER_INDENT : 0f);
+                        if (rider) {
+                            GL11.glColor4f(0.55f, 0.72f, 0.80f, 0.85f * a);
+                            GL11.glLineWidth(1.4f);
+                            GL11.glBegin(GL11.GL_LINE_STRIP);
+                            GL11.glVertex2f(ix - 3.5f, rcy - 3.5f); GL11.glVertex2f(ix, rcy + 0.5f); GL11.glVertex2f(ix + 3.5f, rcy - 3.5f);
+                            GL11.glEnd();
+                            GL11.glBegin(GL11.GL_LINE_STRIP);
+                            GL11.glVertex2f(ix - 3.5f, rcy + 0.5f); GL11.glVertex2f(ix, rcy + 4.5f); GL11.glVertex2f(ix + 3.5f, rcy + 0.5f);
+                            GL11.glEnd();
+                        } else {
+                            GL11.glColor4f(0.70f, 0.90f, 1.0f, 0.95f * a);
+                            GL11.glBegin(GL11.GL_TRIANGLES);
+                            GL11.glVertex2f(ix, rcy + 5f);
+                            GL11.glVertex2f(ix - 4f, rcy - 4f);
+                            GL11.glVertex2f(ix + 4f, rcy - 4f);
+                            GL11.glEnd();
+                        }
+                        int pi = pauseColumnIcon(rider, time.paused, time.pauseVote(rr.peerId));
+                        float pcx = x + lay.xPause + lay.wPause * 0.5f;
+                        if (pi == ICON_PAUSE) {
+                            GL11.glColor4f(1.0f, 0.72f, 0.25f, 0.98f * a);
+                            drawPauseBars(pcx, rcy, 1f);
+                        } else if (pi == ICON_PLAY) {
+                            GL11.glColor4f(0.35f, 1.0f, 0.45f, 0.98f * a);
+                            GL11.glBegin(GL11.GL_TRIANGLES);
+                            GL11.glVertex2f(pcx - 3.5f, rcy + 5f); GL11.glVertex2f(pcx - 3.5f, rcy - 5f); GL11.glVertex2f(pcx + 4.5f, rcy);
+                            GL11.glEnd();
+                        } else if (pi == ICON_DASH) {
+                            GL11.glColor4f(0.55f, 0.62f, 0.68f, 0.7f * a);
+                            drawDash(pcx, rcy);
+                        }
+                        int si = speedColumnIcon(rider, time.speeding(rr.peerId));
+                        float scx = x + lay.xSpeed + lay.wSpeed * 0.5f;
+                        if (si == ICON_SPEED) {
+                            GL11.glColor4f(0.35f, 0.90f, 1.0f, 0.98f * a);
+                            drawFastForward(scx, rcy, 1f);
+                        } else if (si == ICON_DASH) {
+                            GL11.glColor4f(0.55f, 0.62f, 0.68f, 0.7f * a);
+                            drawDash(scx, rcy);
+                        }
+                    }
+                    GL11.glLineWidth(1f);
+                }
+
                 // Top-right minimize triangle (points up-right to collapse)
                 float mx = x + lay.minBtnX + lay.minBtnW * 0.5f;
                 GL11.glColor4f(0.60f, 0.88f, 0.98f, 0.92f * a);
@@ -1684,6 +1842,31 @@ public final class MultiplayerHudPanel {
                 GL11.glPopAttrib();
             }
         }
+    }
+
+    private static void drawPauseBars(float cx, float cy, float k) {
+        float bw = 2.2f * k, bh = 5f * k, gap = 1.6f * k;
+        GL11.glBegin(GL11.GL_QUADS);
+        GL11.glVertex2f(cx - gap - bw, cy - bh); GL11.glVertex2f(cx - gap, cy - bh);
+        GL11.glVertex2f(cx - gap, cy + bh); GL11.glVertex2f(cx - gap - bw, cy + bh);
+        GL11.glVertex2f(cx + gap, cy - bh); GL11.glVertex2f(cx + gap + bw, cy - bh);
+        GL11.glVertex2f(cx + gap + bw, cy + bh); GL11.glVertex2f(cx + gap, cy + bh);
+        GL11.glEnd();
+    }
+
+    private static void drawFastForward(float cx, float cy, float k) {
+        float tw = 4.5f * k, th = 4.5f * k;
+        GL11.glBegin(GL11.GL_TRIANGLES);
+        GL11.glVertex2f(cx - tw, cy + th); GL11.glVertex2f(cx - tw, cy - th); GL11.glVertex2f(cx, cy);
+        GL11.glVertex2f(cx, cy + th); GL11.glVertex2f(cx, cy - th); GL11.glVertex2f(cx + tw, cy);
+        GL11.glEnd();
+    }
+
+    private static void drawDash(float cx, float cy) {
+        GL11.glLineWidth(1.5f);
+        GL11.glBegin(GL11.GL_LINES);
+        GL11.glVertex2f(cx - 3.5f, cy); GL11.glVertex2f(cx + 3.5f, cy);
+        GL11.glEnd();
     }
 
     /** Compact square shown when the Player List HUD is minimized; click to restore. */

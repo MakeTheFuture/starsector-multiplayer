@@ -52,9 +52,17 @@ public final class CampaignSpeedAndPauseController {
         public final boolean pauseVote;
         public final boolean blocked;
         public final String followingPeerId; // null or "" if not following anyone
+        /** 1.1.0: ride-along co-pilots follow the Host and never vote on campaign time. */
+        public final boolean rider;
 
         public PeerVote(String peerId, String name, boolean explicitSpeedUp, boolean pauseVote,
                         boolean blocked, String followingPeerId) {
+            this(peerId, name, explicitSpeedUp, pauseVote, blocked, followingPeerId, false);
+        }
+
+        public PeerVote(String peerId, String name, boolean explicitSpeedUp, boolean pauseVote,
+                        boolean blocked, String followingPeerId, boolean rider) {
+            this.rider = rider;
             this.peerId = peerId == null ? "" : peerId;
             this.name = (name == null || name.isEmpty()) ? "Player" : name;
             this.explicitSpeedUp = explicitSpeedUp;
@@ -103,14 +111,19 @@ public final class CampaignSpeedAndPauseController {
             return new Consensus(0, Collections.<String>emptySet(), false, "",
                     Collections.<String>emptySet(), false, "", false);
         }
-        int total = peers.size();
+        // 1.1.0 Time-Control Matrix: only fleet captains (Host + Own-Fleet players) vote on campaign time.
+        Map<String, PeerVote> captains = new LinkedHashMap<String, PeerVote>();
+        for (PeerVote pv : peers.values()) {
+            if (pv != null && !pv.rider) captains.put(pv.peerId, pv);
+        }
+        int total = captains.size();
         boolean anyBlocked = false;
         Set<String> speedVoters = new HashSet<String>();
         Set<String> pauseVoters = new HashSet<String>();
         String firstRemoteSpeed = "";
         String firstRemotePause = "";
 
-        for (PeerVote pv : peers.values()) {
+        for (PeerVote pv : captains.values()) {
             if (pv.blocked) anyBlocked = true;
             if (pv.explicitSpeedUp && !pv.blocked) {
                 speedVoters.add(pv.peerId);
@@ -126,12 +139,12 @@ public final class CampaignSpeedAndPauseController {
             }
         }
 
-        // Transitive leader -> follower auto-voting (bounded by total players for cycle safety).
+        // Transitive leader -> follower auto-voting (bounded by total captains for cycle safety).
         boolean changed = true;
         int guard = 0;
         while (changed && guard++ <= total) {
             changed = false;
-            for (PeerVote pv : peers.values()) {
+            for (PeerVote pv : captains.values()) {
                 if (pv.blocked || speedVoters.contains(pv.peerId)) continue;
                 if (pv.followingPeerId != null && speedVoters.contains(pv.followingPeerId)) {
                     speedVoters.add(pv.peerId);
@@ -140,10 +153,19 @@ public final class CampaignSpeedAndPauseController {
             }
         }
 
-        boolean speedActive = total >= 2 && !anyBlocked && !sharedPaused && speedVoters.size() == total;
-        boolean allPause = total >= 2 && !anyBlocked && pauseVoters.size() == total;
+        // Several captains: everyone must agree. One captain (solo, or Host with riders only): Host decides alone.
+        boolean speedActive = total >= 1 && !anyBlocked && !sharedPaused && speedVoters.size() == total;
+        boolean allPause = total >= 1 && !anyBlocked && pauseVoters.size() == total;
         return new Consensus(total, speedVoters, speedActive, firstRemoteSpeed,
                 pauseVoters, allPause, firstRemotePause, anyBlocked);
+    }
+
+    /**
+     * Pure: while the shared campaign pause is active, it ends only once every fleet captain has
+     * cleared their pause vote (consensus to unpause). With one captain, that captain resumes alone.
+     */
+    public static boolean allCaptainsReadyToResume(Consensus c) {
+        return c != null && c.totalPlayers >= 1 && !c.anyBlocked && c.pauseCount == 0;
     }
 
     private boolean localShiftHeld = false;
@@ -194,21 +216,28 @@ public final class CampaignSpeedAndPauseController {
     }
 
     /** Called by MultiplayerHotkeyListener (or test harness) when the local player presses Space in open campaign flight. */
+    /** True when the local player is a ride-along co-pilot (exempt from campaign time votes). */
+    public static boolean localIsRider() {
+        try {
+            String r = RiderFleetController.get().getLocalRiderOf();
+            return r != null && !r.isEmpty();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     public synchronized void onSpacePressed(SectorAPI sector, MultiplayerSession session, long nowMs) {
         if (session == null || !session.isLinked()) return;
+        // 1.1.0: ride-along co-pilots follow the Host's campaign pause automatically and never vote.
+        if (localIsRider()) return;
         if (sharedPaused) {
-            // Any single player pressing Space while paused immediately resumes for everyone!
-            sharedPaused = false;
-            localPauseVote = false;
-            suppressPauseUntilMs = nowMs + 1500L;
-            if (sector != null) {
-                try { sector.setPaused(false); } catch (RuntimeException ignored) {}
-            }
-            String me = MultiplayerSession.localPlayerDisplayName();
-            MultiplayerMessage m = new MultiplayerMessage(MSG_RESUME).put("name", me);
-            session.send(m);
-            lastResumeSentMs = nowMs;
-            showNotice(me + " resumed the game", 3000L, nowMs);
+            // Consensus to unpause: Space marks this fleet captain ready to resume (pressing again
+            // takes it back). The campaign resumes only once every fleet captain is ready.
+            localPauseVote = !localPauseVote;
+            try {
+                MultiplayerMessage st = LocalFleetState.capture(LocalFleetState.FLYING);
+                if (st != null) session.sendFleetState(st);
+            } catch (RuntimeException ignored) {}
             return;
         }
         // Toggle local pause vote
@@ -222,7 +251,10 @@ public final class CampaignSpeedAndPauseController {
 
     /** Called when a remote peer sends COOP_PAUSE_RESUME. */
     public synchronized void handleRemoteResume(String who, SectorAPI sector, long nowMs) {
-        boolean wasPausedOrVoted = sharedPaused || localPauseVote;
+        // 1.1.0: campaign unpause is fleet-captain consensus, carried by each captain's pause vote.
+        // A legacy resume message no longer forces everyone out of the shared pause.
+        if (sharedPaused) return;
+        boolean wasPausedOrVoted = localPauseVote;
         sharedPaused = false;
         localPauseVote = false;
         suppressPauseUntilMs = nowMs + 1500L;
@@ -364,8 +396,9 @@ public final class CampaignSpeedAndPauseController {
         String myName = MultiplayerSession.localPlayerDisplayName();
         String myFollowTarget = FollowPartnerController.get().isFollowing()
                 ? FollowPartnerController.get().getFollowingPeerId(session) : null;
+        boolean localRider = localIsRider();
         votes.put(myId, new PeerVote(myId, myName, isLocalSpeedUpRequested() && !localHardBlocked,
-                localPauseVote && !localHardBlocked, localHardBlocked, myFollowTarget));
+                isLocalPauseVoted() && !localHardBlocked && !localRider, localHardBlocked && !localRider, myFollowTarget, localRider));
 
         for (MultiplayerSession.RemotePeer rp : peers) {
             MultiplayerMessage st = rp.lastState;
@@ -376,7 +409,8 @@ public final class CampaignSpeedAndPauseController {
             boolean rFol = st != null && st.getBool("fol", false);
             String rFolTo = (rFol && st != null) ? st.get("folTo", "") : "";
             if (rFol && rFolTo.isEmpty()) rFolTo = MultiplayerSession.HOST_PEER_ID;
-            votes.put(rp.id, new PeerVote(rp.id, rp.name, rFf, rPv, rBlocked, rFol ? rFolTo : null));
+            boolean rRider = com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(rp.riderOf);
+            votes.put(rp.id, new PeerVote(rp.id, rp.name, rFf, rPv && !rRider, rBlocked && !rRider, rFol ? rFolTo : null, rRider));
         }
 
         Consensus c = evaluate(votes, myId, sharedPaused);
@@ -391,21 +425,27 @@ public final class CampaignSpeedAndPauseController {
                 // Someone entered combat/menu -> drop shared pause cleanly
                 sharedPaused = false;
                 localPauseVote = false;
+            } else if (allCaptainsReadyToResume(c)) {
+                sharedPaused = false;
+                localPauseVote = false;
+                suppressPauseUntilMs = nowMs + 1500L;
+                try { sector.setPaused(false); } catch (RuntimeException ignored) {}
+                showNotice("Everyone is ready — resuming", 2500L, nowMs);
             } else {
                 try { if (!sector.isPaused()) sector.setPaused(true); } catch (RuntimeException ignored) {}
-                showPersistentBanner("Game paused — press Space to resume", nowMs);
+                showPersistentBanner(pausedBannerText(c, localRider), nowMs);
             }
         } else if (c.allVotedPause && nowMs >= suppressPauseUntilMs) {
             sharedPaused = true;
             speedUpActive = false;
             applyCampaignSpeed(sector, false);
             try { sector.setPaused(true); } catch (RuntimeException ignored) {}
-            showPersistentBanner("Game paused — press Space to resume", nowMs);
+            showPersistentBanner(pausedBannerText(c, localRider), nowMs);
             return;
         }
 
-        // Shared Speed-Up state machine (Item 10: solo play is ALWAYS unrestricted!)
-        if (c.totalPlayers <= 1) {
+        // Shared Speed-Up state machine: solo play (nobody else linked) is ALWAYS unrestricted!
+        if (peers.isEmpty()) {
             speedUpActive = false;
             restoreSpeedMult();
         } else {
@@ -440,26 +480,51 @@ public final class CampaignSpeedAndPauseController {
             }
         }
 
-        // Update top-of-screen in-place banner (never spam campaign log)
+        // Update the in-place banner (never spam campaign log)
         if (!sharedPaused && nowMs >= bannerHoldUntilMs) {
             if (speedUpActive) {
-                showPersistentBanner("Shared speed-up active (2x)", nowMs);
+                showPersistentBanner("2x speed active", nowMs);
             } else if (c.pauseCount > 0 && c.totalPlayers >= 2) {
-                if (localPauseVote) {
-                    showPersistentBanner("Pause requested — waiting for all players (" + c.pauseCount + "/" + c.totalPlayers + ")", nowMs);
-                } else {
-                    String who = c.firstRemotePauseName.isEmpty() ? "Your partner" : c.firstRemotePauseName;
-                    showPersistentBanner(who + " wants to pause — press Space to pause together (" + c.pauseCount + "/" + c.totalPlayers + ")", nowMs);
-                }
+                showPersistentBanner(c.pauseCount + " of " + c.totalPlayers + " want to pause — press Space", nowMs);
             } else if (c.speedUpCount > 0 && c.totalPlayers >= 2) {
-                if (isLocalSpeedUpRequested() || effectiveSpeedVoters.contains(myId)) {
-                    showPersistentBanner("Speed-up requested — waiting for all players (" + c.speedUpCount + "/" + c.totalPlayers + ")", nowMs);
-                } else {
-                    String who = c.firstRemoteSpeedUpName.isEmpty() ? "Your partner" : c.firstRemoteSpeedUpName;
-                    showPersistentBanner(who + " wants to speed up — hold Shift to fast-forward together (" + c.speedUpCount + "/" + c.totalPlayers + ")", nowMs);
-                }
+                showPersistentBanner(c.speedUpCount + " of " + c.totalPlayers + " holding Shift for 2x", nowMs);
             }
         }
+        lastVotes = votes;
+        lastCaptainCount = c.totalPlayers;
+    }
+
+    /** Pure: banner while the shared campaign pause is active. */
+    public static String pausedBannerText(Consensus c, boolean localRider) {
+        if (c == null || c.totalPlayers <= 1) return "Game paused — press Space to resume";
+        int ready = Math.max(0, c.totalPlayers - c.pauseCount);
+        String t = "Paused — " + ready + " of " + c.totalPlayers + " ready to resume";
+        return localRider ? t : t + " — press Space";
+    }
+
+    private Map<String, PeerVote> lastVotes = Collections.emptyMap();
+    private int lastCaptainCount = 1;
+
+    /** Snapshot of the latest campaign time-control votes (for the Player List columns and footer). */
+    public synchronized Map<String, PeerVote> getLastVotes() { return lastVotes; }
+    public synchronized int getCaptainCount() { return lastCaptainCount; }
+
+    /** Pure: one-line Player List footer summarising the campaign time-control state. */
+    public static String footerText(boolean sharedPaused, boolean speedUpActive, int pauseCount,
+                                    int speedUpCount, int captains) {
+        if (sharedPaused) {
+            if (captains <= 1) return "Paused";
+            int ready = Math.max(0, captains - pauseCount);
+            return "Paused — " + ready + "/" + captains + " ready to resume";
+        }
+        if (speedUpActive) return "2x Speed active";
+        if (pauseCount > 0 && captains >= 2) return pauseCount + "/" + captains + " want to pause";
+        if (speedUpCount > 0 && captains >= 2) return speedUpCount + "/" + captains + " holding Shift for 2x";
+        return "1x Normal";
+    }
+
+    public synchronized String currentFooterText() {
+        return footerText(sharedPaused, speedUpActive, lastPauseCount, lastSpeedUpCount, lastCaptainCount);
     }
 
     private boolean isHardBlocked(SectorAPI sector) {

@@ -35,6 +35,7 @@ public class CombatLockdownPlugin extends BaseEveryFrameCombatPlugin {
     private long lastPauseNoticeMs = 0L;
     private long lastSpeedNoticeMs = 0L;
     private boolean lastCombatSpeedActive = false;
+    private String lastCombatPauseNotice = "";
 
     /**
      * Pure decision: lift a combat pause? Only while linked with lockdown on, the battle paused,
@@ -119,8 +120,11 @@ public class CombatLockdownPlugin extends BaseEveryFrameCombatPlugin {
                         if (e == null || e.isConsumed() || !e.isKeyboardEvent() || !e.isKeyDownEvent()) continue;
                         if (e.getEventValue() == Keyboard.KEY_SPACE) {
                             e.consume();
-                            if (engine.isPaused()) engine.setPaused(false);
-                            showPauseBlockedNotice();
+                            // 1.1.0 Time-Control Matrix: co-op combat pauses for anyone; PvP needs everyone.
+                            if (!e.isRepeat()) {
+                                CombatPauseController.get().onSpacePressed(session, LiveCombatController.get(),
+                                        System.currentTimeMillis());
+                            }
                         }
                     }
                 }
@@ -213,12 +217,22 @@ public class CombatLockdownPlugin extends BaseEveryFrameCombatPlugin {
                 engine.getCombatUI().addMessage(0, "Multiplayer: Live multiplayer battle active (hold Shift together to speed up).");
             }
 
-            if (shouldBlockCombatPause(true, MultiplayerConfig.get().combatLockdown, inLive,
-                    engine.isPaused(), isShowingDeploymentDialog(), false)) {
-                engine.setPaused(false);
-                if (!pausedNoticeShown) {
-                    pausedNoticeShown = true;
-                    showPauseBlockedNotice();
+            boolean sharedCombatPaused = CombatPauseController.get().advance(session, lc, now);
+            if (!isShowingDeploymentDialog() && !engine.isCombatOver()) {
+                if (sharedCombatPaused) {
+                    if (!engine.isPaused()) engine.setPaused(true);
+                    String notice = CombatPauseController.get().currentNotice(lc.isPvp());
+                    if (!notice.equals(lastCombatPauseNotice)) {
+                        lastCombatPauseNotice = notice;
+                        try { engine.getCombatUI().addMessage(0, "Multiplayer: " + notice); } catch (RuntimeException ignored) {}
+                    }
+                } else {
+                    lastCombatPauseNotice = "";
+                    // Not agreed/requested: lift any vanilla pause (Escape menu, focus loss) as before.
+                    if (shouldBlockCombatPause(true, MultiplayerConfig.get().combatLockdown, inLive,
+                            engine.isPaused(), isShowingDeploymentDialog(), false)) {
+                        engine.setPaused(false);
+                    }
                 }
             }
 
@@ -230,7 +244,13 @@ public class CombatLockdownPlugin extends BaseEveryFrameCombatPlugin {
             } catch (Throwable ignored) {}
             lc.setLocalCombatSpeedVote(shiftDown);
 
-            if (lc.isCombatSpeedUpConsensus()) {
+            // 1.1.0: combat speed-up is disabled in PvP (real or simulated).
+            boolean speedAllowed = CombatPauseController.combatSpeedUpAllowed(lc.isPvp());
+            if (!speedAllowed && shiftDown && now - lastSpeedNoticeMs >= 4000L) {
+                lastSpeedNoticeMs = now;
+                try { engine.getCombatUI().addMessage(0, "Multiplayer: Speed-up is off in PvP battles."); } catch (RuntimeException ignored) {}
+            }
+            if (speedAllowed && lc.isCombatSpeedUpConsensus()) {
                 applyCombatSpeedTarget(2.0f);
                 if (!lastCombatSpeedActive) {
                     lastCombatSpeedActive = true;

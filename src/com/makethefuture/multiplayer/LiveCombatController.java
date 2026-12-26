@@ -665,6 +665,10 @@ public final class LiveCombatController {
         if (m == null || !CombatProtocol.isCombatMessage(m.type)) return;
         String type = m.type;
         String id = m.get("id", "");
+        if (CombatPauseController.MSG_TIME.equals(type)) {
+            CombatPauseController.get().onRemote(m);
+            return;
+        }
         if (RiderCombatParity.isParityMessage(type)) {
             RiderCombatParity.get().onMessage(m);
             return;
