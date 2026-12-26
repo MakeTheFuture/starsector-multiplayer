@@ -591,7 +591,7 @@ public final class MarketEconomyProtocol {
     private static float parseFloat(String s, float def) {
         try {
             if (s == null || s.isEmpty()) return def;
-            float v = Float.parseFloat(s.trim());
+            float v = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(s.trim());
             return (Float.isNaN(v) || Float.isInfinite(v)) ? def : v;
         } catch (NumberFormatException e) {
             return def;

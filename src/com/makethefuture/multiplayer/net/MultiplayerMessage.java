@@ -81,6 +81,32 @@ public final class MultiplayerMessage {
         }
     }
 
+    /**
+     * 1.1.0 security: parses a float and rejects NaN / Infinity (which Float.parseFloat accepts) with
+     * NumberFormatException, so callers' existing fallbacks apply.
+     */
+    public static float parseFiniteFloat(String s) {
+        float f = Float.parseFloat(s == null ? "" : s.trim());
+        if (Float.isNaN(f) || Float.isInfinite(f)) throw new NumberFormatException("non-finite number");
+        return f;
+    }
+
+    /** 1.1.0 security: parses a double and rejects NaN / Infinity with NumberFormatException. */
+    public static double parseFiniteDouble(String s) {
+        double d = Double.parseDouble(s == null ? "" : s.trim());
+        if (Double.isNaN(d) || Double.isInfinite(d)) throw new NumberFormatException("non-finite number");
+        return d;
+    }
+
+    /** 1.1.0 security: finite float, or def when missing, malformed, NaN or infinite. */
+    public static float parseFiniteFloat(String s, float def) {
+        try {
+            return parseFiniteFloat(s);
+        } catch (RuntimeException e) {
+            return def;
+        }
+    }
+
     public boolean getBool(String key, boolean def) {
         String v = fields.get(key);
         if (v == null) return def;

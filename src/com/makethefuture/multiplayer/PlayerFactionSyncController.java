@@ -487,7 +487,7 @@ public final class PlayerFactionSyncController {
                         if (eq <= 0) continue;
                         String sk = pair.substring(0, eq).trim();
                         float lvl = 0f;
-                        try { lvl = Float.parseFloat(pair.substring(eq + 1).trim()); } catch (NumberFormatException ignored) {}
+                        try { lvl = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(pair.substring(eq + 1).trim()); } catch (NumberFormatException ignored) {}
                         if (!sk.isEmpty() && lvl > 0f) p.getStats().setSkillLevel(sk, lvl);
                     }
                 }

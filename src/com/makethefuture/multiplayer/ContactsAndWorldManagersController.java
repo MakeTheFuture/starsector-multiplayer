@@ -310,7 +310,7 @@ public final class ContactsAndWorldManagersController {
                         if (eq <= 0) continue;
                         String sk = pair.substring(0, eq);
                         float lvl = 0f;
-                        try { lvl = Float.parseFloat(pair.substring(eq + 1)); } catch (NumberFormatException ignored) {}
+                        try { lvl = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(pair.substring(eq + 1)); } catch (NumberFormatException ignored) {}
                         if (!sk.isEmpty() && lvl > 0f) p.getStats().setSkillLevel(sk, lvl);
                     }
                 }

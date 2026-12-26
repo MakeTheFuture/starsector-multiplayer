@@ -92,7 +92,7 @@ public final class FactionRepProtocol {
             String id = unescapeField(f.get(0));
             if (id.isEmpty()) continue;
             try {
-                out.add(new FactionStanding(id, Float.parseFloat(f.get(1))));
+                out.add(new FactionStanding(id, com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(1))));
             } catch (NumberFormatException e) {
                 // Skip malformed entry.
             }
@@ -135,8 +135,8 @@ public final class FactionRepProtocol {
             try {
                 out.add(new FactionDelta(
                         id,
-                        Float.parseFloat(f.get(1)),
-                        Float.parseFloat(f.get(2))));
+                        com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(1)),
+                        com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(2))));
             } catch (NumberFormatException e) {
                 // Skip malformed entry.
             }

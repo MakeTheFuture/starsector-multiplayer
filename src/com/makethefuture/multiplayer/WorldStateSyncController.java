@@ -1035,7 +1035,7 @@ public final class WorldStateSyncController {
                 } else if (e.type == 'i') {
                     mem.set(e.key, Long.valueOf(Long.parseLong(e.value)));
                 } else if (e.type == 'f') {
-                    mem.set(e.key, Float.valueOf(Float.parseFloat(e.value)));
+                    mem.set(e.key, Float.valueOf(com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(e.value)));
                 } else if (e.type == 's') {
                     mem.set(e.key, e.value);
                 }
@@ -1137,7 +1137,7 @@ public final class WorldStateSyncController {
             if (eq <= 0 || eq >= part.length() - 1) continue;
             String skillId = part.substring(0, eq);
             try {
-                float lvl = Float.parseFloat(part.substring(eq + 1));
+                float lvl = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(part.substring(eq + 1));
                 if (Math.abs(stats.getSkillLevel(skillId) - lvl) > 0.1f) {
                     stats.setSkillLevel(skillId, lvl);
                 }

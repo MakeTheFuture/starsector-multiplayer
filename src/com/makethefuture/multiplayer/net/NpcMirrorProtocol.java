@@ -136,8 +136,8 @@ public final class NpcMirrorProtocol {
             if (id.isEmpty()) continue;
             try {
                 int posture = p.size() >= 8 ? Integer.parseInt(p.get(7)) : 0;
-                NpcState s = new NpcState(id, Float.parseFloat(p.get(1)), Float.parseFloat(p.get(2)),
-                        Float.parseFloat(p.get(3)), Float.parseFloat(p.get(4)), Float.parseFloat(p.get(5)),
+                NpcState s = new NpcState(id, com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(1)), com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(2)),
+                        com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(3)), com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(4)), com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(5)),
                         !"0".equals(p.get(6)), posture);
                 out.add(s);
             } catch (NumberFormatException e) {

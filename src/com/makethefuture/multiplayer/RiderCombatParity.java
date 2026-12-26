@@ -633,7 +633,7 @@ public final class RiderCombatParity {
             String[] xy = sig.substring(3).split(",");
             if (xy.length != 2) return null;
             try {
-                Vector2f at = new Vector2f(Float.parseFloat(xy[0]), Float.parseFloat(xy[1]));
+                Vector2f at = new Vector2f(com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(xy[0]), com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(xy[1]));
                 for (AssignmentInfo ai : tm.getAllAssignments()) {
                     if (ai != null && ai.getTarget() != null && !(ai.getTarget() instanceof DeployedFleetMemberAPI)
                             && !(ai.getTarget() instanceof BattleObjectiveAPI) && ai.getTarget().getLocation() != null

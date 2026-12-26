@@ -304,7 +304,7 @@ public final class SharedFleetProtocol {
     }
 
     private static String at(List<String> f, int i) { return i < f.size() ? d(f.get(i)) : ""; }
-    private static float pf(String s) { try { return Float.parseFloat(s.trim()); } catch (RuntimeException e) { return 0f; } }
+    private static float pf(String s) { try { return com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(s.trim()); } catch (RuntimeException e) { return 0f; } }
     private static long pl(String s) { try { return Long.parseLong(s.trim()); } catch (RuntimeException e) { return 0L; } }
     private static int pi(String s) { try { return Integer.parseInt(s.trim()); } catch (RuntimeException e) { return 0; } }
 

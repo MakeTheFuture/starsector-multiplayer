@@ -1242,7 +1242,7 @@ public final class CustomEntitySyncController {
 
     static float pf(String s, float def) {
         try {
-            float v = Float.parseFloat(s);
+            float v = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(s);
             return Float.isNaN(v) || Float.isInfinite(v) ? def : v;
         } catch (RuntimeException e) {
             return def;

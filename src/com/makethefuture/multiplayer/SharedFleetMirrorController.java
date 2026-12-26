@@ -394,7 +394,7 @@ public final class SharedFleetMirrorController {
                 for (String sk : o.skills) {
                     int eq = sk.indexOf('=');
                     if (eq <= 0) continue;
-                    try { p.getStats().setSkillLevel(sk.substring(0, eq), Float.parseFloat(sk.substring(eq + 1))); }
+                    try { p.getStats().setSkillLevel(sk.substring(0, eq), com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(sk.substring(eq + 1))); }
                     catch (RuntimeException ignored) {}
                 }
             }
@@ -484,7 +484,7 @@ public final class SharedFleetMirrorController {
                             p.getStats().setLevel(Math.max(1, o.level));
                             for (String sk : o.skills) {
                                 int eq = sk.indexOf('=');
-                                if (eq > 0) p.getStats().setSkillLevel(sk.substring(0, eq), Float.parseFloat(sk.substring(eq + 1)));
+                                if (eq > 0) p.getStats().setSkillLevel(sk.substring(0, eq), com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(sk.substring(eq + 1)));
                             }
                         } catch (RuntimeException ignored) {}
                     }

@@ -1791,6 +1791,20 @@ public final class RiderFleetController {
                                          MultiplayerSession.RemotePeer rp, String request, String ships,
                                          boolean rejoinPath) {
         if (rp == null || rp.id == null) return;
+        if (RiderProtocol.JOIN_REQUEST_FIRST.equals(request == null || request.isEmpty() ? RiderProtocol.JOIN_REQUEST_FIRST : request)
+                && isPreApprovedRiderNode(session == null ? "" : session.getPeerNodeId(rp.id))) {
+            // 1.1.0: the Host already approved this rider (by stable nodeId) before the save download.
+            PendingJoinRequest pre = new PendingJoinRequest();
+            pre.peerId = rp.id;
+            pre.riderName = rp.name == null ? "" : rp.name;
+            pre.request = RiderProtocol.JOIN_REQUEST_FIRST;
+            pre.ships = ships == null ? "" : ships;
+            SectorAPI sec = null;
+            try { sec = Global.getSector(); } catch (RuntimeException ignored) {}
+            log.info("Multiplayer: rider " + rp.id + " was approved before the save download; in-game approval skipped");
+            approveJoinRequestOnHost(sec, session, hostFleet, rp, pre, new ArrayList<String>(), true);
+            return;
+        }
         synchronized (this) {
             if (pendingJoinRequests.containsKey(rp.id)) return;
             PendingJoinRequest p = new PendingJoinRequest();
@@ -2381,5 +2395,123 @@ public final class RiderFleetController {
             rejoinChoiceOffered = true;
             log.info("Multiplayer: rider ship options shown again after the Host declined");
         }
+    }
+
+    // ------------------------------------------------------------------ 1.1.0 pre-download rider approval
+
+    /** Host side: nodeIds the Host approved before the save download (skip the in-game approval for them). */
+    private final Set<String> preApprovedRiderNodeIds = new LinkedHashSet<String>();
+    private final java.util.ArrayDeque<MultiplayerHelperClient.PendingRiderApproval> preDownloadQueue =
+            new java.util.ArrayDeque<MultiplayerHelperClient.PendingRiderApproval>();
+    private volatile List<MultiplayerHelperClient.PendingRiderApproval> preDownloadLatest = null;
+    private volatile boolean preDownloadPollInFlight = false;
+    private long preDownloadLastPollMs = 0L;
+    private RiderHostApprovalDialogPlugin activePreDownloadDialog = null;
+    private MultiplayerHelperClient.PendingRiderApproval activePreDownloadRequest = null;
+    private String decidedPreDownloadNode = "";
+    private boolean decidedPreDownloadAllow = false;
+    static final long PRE_DOWNLOAD_POLL_INTERVAL_MS = 1000L;
+
+    /** Pure: true when this rider nodeId was already approved before downloading the save. */
+    public synchronized boolean isPreApprovedRiderNode(String nodeId) {
+        return nodeId != null && !nodeId.trim().isEmpty() && preApprovedRiderNodeIds.contains(nodeId.trim());
+    }
+
+    public synchronized void rememberPreApprovedRiderNode(String nodeId) {
+        if (nodeId != null && !nodeId.trim().isEmpty()) preApprovedRiderNodeIds.add(nodeId.trim());
+    }
+
+    /** Host side, campaign frame: poll riders waiting for approval before the save download and ask the Host. */
+    public void pollPreDownloadRiderApprovals(SectorAPI sector, MultiplayerSession session) {
+        if (sector == null || session == null || !session.isHostSide()) return;
+        if (!HostNewGameFlow.isHostingRoom() && !session.isHosting()) return;
+        long now = System.currentTimeMillis();
+        if (!preDownloadPollInFlight && now - preDownloadLastPollMs >= PRE_DOWNLOAD_POLL_INTERVAL_MS) {
+            preDownloadLastPollMs = now;
+            preDownloadPollInFlight = true;
+            MultiplayerHelperClient.fetchPendingRiderApprovalsAsync(new MultiplayerHelperClient.PendingApprovalsCallback() {
+                public void done(boolean ok, List<MultiplayerHelperClient.PendingRiderApproval> pending) {
+                    if (ok) preDownloadLatest = pending;
+                    preDownloadPollInFlight = false;
+                }
+            });
+        }
+        List<MultiplayerHelperClient.PendingRiderApproval> latest = preDownloadLatest;
+        if (latest != null) {
+            preDownloadLatest = null;
+            synchronized (this) {
+                Set<String> stillPending = new LinkedHashSet<String>();
+                for (MultiplayerHelperClient.PendingRiderApproval p : latest) stillPending.add(p.nodeId);
+                java.util.Iterator<MultiplayerHelperClient.PendingRiderApproval> it = preDownloadQueue.iterator();
+                while (it.hasNext()) {
+                    if (!stillPending.contains(it.next().nodeId)) it.remove();
+                }
+                for (MultiplayerHelperClient.PendingRiderApproval p : latest) {
+                    boolean queued = false;
+                    for (MultiplayerHelperClient.PendingRiderApproval q : preDownloadQueue) {
+                        if (q.nodeId.equals(p.nodeId)) queued = true;
+                    }
+                    if (!queued && (activePreDownloadRequest == null || !activePreDownloadRequest.nodeId.equals(p.nodeId))) {
+                        preDownloadQueue.add(p);
+                    }
+                }
+            }
+        }
+
+        String dNode;
+        boolean dAllow;
+        synchronized (this) {
+            dNode = decidedPreDownloadNode;
+            dAllow = decidedPreDownloadAllow;
+            decidedPreDownloadNode = "";
+        }
+        if (dNode != null && !dNode.isEmpty()) {
+            if (dAllow) rememberPreApprovedRiderNode(dNode);
+            MultiplayerHelperClient.sendRiderApprovalDecisionAsync(dNode, dAllow);
+            log.info("Multiplayer: host " + (dAllow ? "approved" : "declined") + " a rider before the save download");
+            activePreDownloadDialog = null;
+            activePreDownloadRequest = null;
+        }
+
+        CampaignUIAPI ui = sector.getCampaignUI();
+        if (activePreDownloadDialog != null) {
+            InteractionDialogAPI cur = ui == null ? null : ui.getCurrentInteractionDialog();
+            if (cur == null || cur.getPlugin() != activePreDownloadDialog) {
+                if (!activePreDownloadDialog.wasDecided() && activePreDownloadRequest != null) {
+                    synchronized (this) { preDownloadQueue.addFirst(activePreDownloadRequest); }
+                }
+                activePreDownloadDialog = null;
+                activePreDownloadRequest = null;
+            }
+            return;
+        }
+        if (activeApprovalDialog != null || activeDisconnectDialog != null) return;
+        MultiplayerHelperClient.PendingRiderApproval next;
+        synchronized (this) { next = preDownloadQueue.poll(); }
+        if (next == null) return;
+        if (ui == null || ui.getCurrentInteractionDialog() != null || ui.isShowingMenu() || sector.isInNewGameAdvance()) {
+            synchronized (this) { preDownloadQueue.addFirst(next); }
+            return;
+        }
+        RiderHostApprovalDialogPlugin.Request v = new RiderHostApprovalDialogPlugin.Request();
+        v.peerId = PRE_DOWNLOAD_PREFIX + next.nodeId;
+        v.riderName = next.playerName;
+        v.requestedShip = "";
+        RiderHostApprovalDialogPlugin d = new RiderHostApprovalDialogPlugin(v);
+        if (ui.showInteractionDialog(d, sector.getPlayerFleet())) {
+            activePreDownloadDialog = d;
+            activePreDownloadRequest = next;
+            log.info("Multiplayer: rider approval dialog shown before save download for '"
+                    + RiderProtocol.riderDisplayName(next.playerName) + "'");
+        } else {
+            synchronized (this) { preDownloadQueue.addFirst(next); }
+        }
+    }
+
+    static final String PRE_DOWNLOAD_PREFIX = "predownload:";
+
+    synchronized void onPreDownloadApprovalDecision(String nodeId, boolean allow) {
+        decidedPreDownloadNode = nodeId == null ? "" : nodeId;
+        decidedPreDownloadAllow = allow;
     }
 }

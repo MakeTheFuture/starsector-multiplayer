@@ -125,6 +125,12 @@ public final class PvpFleetStrengthOverlay extends BaseEveryFrameCombatPlugin {
         return panel;
     }
 
+    /** 1.1.0: LWJGL mouse coordinates are in pixels; UI coordinates are pixels / screen scale. */
+    public static float scaledMouse(float pixel, float scale) {
+        if (!(scale > 0f) || Float.isInfinite(scale)) return pixel;
+        return pixel / scale;
+    }
+
     private void updateLabelPanels(PvpFleetStrength.Layout lay) {
         try {
             if (Global.getSettings().getScreenPanel() == null || lay.barsLabel == null) return;
@@ -132,8 +138,13 @@ public final class PvpFleetStrengthOverlay extends BaseEveryFrameCombatPlugin {
             if (sliderLabelPanel == null) sliderLabelPanel = makeLabelPanel(lay.sliderLabel, PvpFleetStrength.SLIDER_LABEL, true);
             int hover = -1;
             if (org.lwjgl.input.Mouse.isCreated()) {
-                float mx = org.lwjgl.input.Mouse.getX();
-                float my = org.lwjgl.input.Mouse.getY();
+                float scale = 1f;
+                try {
+                    float sc = Global.getSettings().getScreenScaleMult();
+                    if (sc > 0f && !Float.isNaN(sc) && !Float.isInfinite(sc)) scale = sc;
+                } catch (RuntimeException ignored) {}
+                float mx = scaledMouse(org.lwjgl.input.Mouse.getX(), scale);
+                float my = scaledMouse(org.lwjgl.input.Mouse.getY(), scale);
                 hover = PvpFleetStrength.hoverTarget(lay, mx, my);
             }
             String want = hover >= 0 ? PvpFleetStrength.BARS_TOOLTIP : (hover == -2 ? PvpFleetStrength.SLIDER_TOOLTIP : null);

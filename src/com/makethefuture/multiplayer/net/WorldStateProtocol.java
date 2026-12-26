@@ -384,8 +384,8 @@ public final class WorldStateProtocol {
             float tariff;
             try {
                 size = Integer.parseInt(f.get(3));
-                stability = Float.parseFloat(f.get(4));
-                tariff = Float.parseFloat(f.get(5));
+                stability = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(4));
+                tariff = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(5));
             } catch (NumberFormatException e) {
                 continue;
             }
@@ -1093,7 +1093,7 @@ public final class WorldStateProtocol {
     }
 
     private static float parseFloatSafe(String s, float def) {
-        try { return Float.parseFloat(s); } catch (NumberFormatException e) { return def; }
+        try { return com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(s); } catch (NumberFormatException e) { return def; }
     }
 
     private static String fmt1(float v) {

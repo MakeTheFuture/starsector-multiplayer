@@ -540,7 +540,7 @@ public final class CombatProtocol {
 
     static float flt(String s, float def) {
         try {
-            float v = Float.parseFloat(s.trim());
+            float v = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(s.trim());
             return Float.isNaN(v) || Float.isInfinite(v) ? def : v;
         } catch (RuntimeException e) {
             return def;
@@ -696,7 +696,7 @@ public final class CombatProtocol {
             String idx = entry.substring(0, sep).trim();
             if (idx.isEmpty()) continue;
             try {
-                float deg = Float.parseFloat(entry.substring(sep + 1).trim());
+                float deg = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(entry.substring(sep + 1).trim());
                 int rotated = Math.round(normalizeAngle(deg + 180f)) % 360;
                 if (sb.length() > 0) sb.append('~');
                 sb.append(idx).append(':').append(rotated);

@@ -64,6 +64,7 @@ public class MultiplayerModPlugin extends BaseModPlugin {
 
         MultiplayerHelperClient.setDefaultPortFromConfig(MultiplayerConfig.get().helperPort);
         MultiplayerSession.get().onCampaignLoaded();
+        HostNewGameFlow.onCampaignLoaded();
         // Clicks on shown Commander NPC fleets open the normal encounter, unless that fleet is busy.
         MultiplayerCampaignPlugin.register(sector);
 
@@ -97,6 +98,7 @@ public class MultiplayerModPlugin extends BaseModPlugin {
     @Override
     public void afterGameSave() {
         if (script != null) script.afterSave();
+        HostNewGameFlow.onAfterGameSave();
         NpcMirrorController.get().afterSave();
         CustomEntitySyncController.get().afterSave();
         NpcBattleController.get().afterSave();
@@ -111,6 +113,7 @@ public class MultiplayerModPlugin extends BaseModPlugin {
     @Override
     public void onGameSaveFailed() {
         if (script != null) script.afterSave();
+        HostNewGameFlow.onGameSaveFailed();
         NpcMirrorController.get().afterSave();
         CustomEntitySyncController.get().afterSave();
         NpcBattleController.get().afterSave();

@@ -200,7 +200,7 @@ public final class MirrorShipFactory {
             String id = entry.substring(0, eq).trim();
             if (id.isEmpty()) continue;
             try {
-                float lvl = Float.parseFloat(entry.substring(eq + 1).trim());
+                float lvl = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(entry.substring(eq + 1).trim());
                 if (!Float.isNaN(lvl) && !Float.isInfinite(lvl) && lvl > 0f) {
                     out.put(id, Float.valueOf(lvl));
                 }
@@ -253,7 +253,7 @@ public final class MirrorShipFactory {
             if (sep <= 0) continue;
             try {
                 int idx = Integer.parseInt(entry.substring(0, sep).trim());
-                float deg = Float.parseFloat(entry.substring(sep + 1).trim());
+                float deg = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(entry.substring(sep + 1).trim());
                 if (idx >= 0 && !Float.isNaN(deg) && !Float.isInfinite(deg)) {
                     out.put(Integer.valueOf(idx), Float.valueOf(CombatProtocol.normalizeAngle(deg)));
                 }
@@ -272,14 +272,14 @@ public final class MirrorShipFactory {
             String key = p[0].trim();
             if (key.isEmpty()) continue;
             try {
-                float h = Float.parseFloat(p[1].trim());
-                float a = Float.parseFloat(p[2].trim());
+                float h = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p[1].trim());
+                float a = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p[2].trim());
                 int fl = Integer.parseInt(p[3].trim());
                 ModuleStateData md = new ModuleStateData(key, clamp01(h), clamp01(a), fl);
                 if (p.length >= 6) {
                     try {
-                        md.hardFlux = Float.parseFloat(p[4].trim());
-                        md.softFlux = Float.parseFloat(p[5].trim());
+                        md.hardFlux = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p[4].trim());
+                        md.softFlux = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p[5].trim());
                     } catch (NumberFormatException ignored) {}
                 }
                 if (p.length >= 7) md.weaponAngles = p[6].trim().replace('/', '~').replace('@', ':');

@@ -522,8 +522,8 @@ public final class MultiplayerProtocol {
             if (f.size() > 5) try { p.ships = Integer.parseInt(f.get(5)); } catch (NumberFormatException ignored) {}
             if (f.size() > 6) try { p.colonies = Integer.parseInt(f.get(6)); } catch (NumberFormatException ignored) {}
             if (f.size() > 7) p.loc = f.get(7);
-            if (f.size() > 8) try { p.x = Float.parseFloat(f.get(8)); } catch (NumberFormatException ignored) {}
-            if (f.size() > 9) try { p.y = Float.parseFloat(f.get(9)); } catch (NumberFormatException ignored) {}
+            if (f.size() > 8) try { p.x = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(8)); } catch (NumberFormatException ignored) {}
+            if (f.size() > 9) try { p.y = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(9)); } catch (NumberFormatException ignored) {}
             if (f.size() > 10) try { int fp = Integer.parseInt(f.get(10)); p.fuelRatio = fp < 0 ? -1f : Math.min(1f, fp / 100f); } catch (NumberFormatException ignored) {}
             if (f.size() > 11) try { int sp = Integer.parseInt(f.get(11)); p.supplyRatio = sp < 0 ? -1f : Math.min(1f, sp / 100f); } catch (NumberFormatException ignored) {}
             if (f.size() > 12) p.distress = "1".equals(f.get(12)) || "true".equalsIgnoreCase(f.get(12));
@@ -595,7 +595,7 @@ public final class MultiplayerProtocol {
             if (bar <= 0 || bar + 1 >= p.length()) continue;
             String id = p.substring(0, bar);
             try {
-                float ang = Float.parseFloat(p.substring(bar + 1));
+                float ang = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.substring(bar + 1));
                 if (!Float.isNaN(ang) && !Float.isInfinite(ang)) out.put(id, ang);
             } catch (NumberFormatException ignored) {}
         }

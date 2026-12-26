@@ -188,6 +188,6 @@ public final class SpaceEntitiesProtocol {
     }
 
     private static float parseFloat(String s) {
-        try { return Float.parseFloat(s.trim()); } catch (NumberFormatException e) { return 0f; }
+        try { return com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(s.trim()); } catch (NumberFormatException e) { return 0f; }
     }
 }

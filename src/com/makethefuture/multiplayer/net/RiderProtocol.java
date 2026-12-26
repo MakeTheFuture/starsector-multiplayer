@@ -765,7 +765,7 @@ public final class RiderProtocol {
             String id = part.substring(0, eq).trim();
             if (id.isEmpty()) continue;
             try {
-                float lvl = Float.parseFloat(part.substring(eq + 1).trim());
+                float lvl = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(part.substring(eq + 1).trim());
                 if (lvl > 0f) out.put(id, Float.valueOf(Math.min(2f, lvl)));
             } catch (NumberFormatException ignored) {}
         }

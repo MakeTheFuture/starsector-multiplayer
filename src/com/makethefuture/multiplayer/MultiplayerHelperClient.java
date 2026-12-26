@@ -316,25 +316,33 @@ public final class MultiplayerHelperClient {
         }
     }
 
-    static String hostStartBody(String roomName, String hostName, String saveName, boolean isPublic,
+    public static String hostStartBody(String roomName, String hostName, String saveName, boolean isPublic,
                                 String password, String starsectorVersion) throws JSONException {
         return hostStartBody(roomName, hostName, saveName, isPublic, password, starsectorVersion, true);
     }
 
-    static String hostStartBody(String roomName, String hostName, String saveName, boolean isPublic,
+    public static String hostStartBody(String roomName, String hostName, String saveName, boolean isPublic,
                                 String password, String starsectorVersion, boolean pvpEnabled) throws JSONException {
         return hostStartBody(roomName, hostName, saveName, isPublic, password, starsectorVersion, pvpEnabled, 4);
     }
 
-    static String hostStartBody(String roomName, String hostName, String saveName, boolean isPublic,
+    public static String hostStartBody(String roomName, String hostName, String saveName, boolean isPublic,
                                 String password, String starsectorVersion, boolean pvpEnabled, int maxPlayers) throws JSONException {
         return hostStartBody(roomName, hostName, saveName, isPublic, password, starsectorVersion, pvpEnabled, maxPlayers,
                 true, true, true);
     }
 
-    static String hostStartBody(String roomName, String hostName, String saveName, boolean isPublic,
+    public static String hostStartBody(String roomName, String hostName, String saveName, boolean isPublic,
                                 String password, String starsectorVersion, boolean pvpEnabled, int maxPlayers,
                                 boolean sharedRadar, boolean sharedSurveys, boolean lootSplit) throws JSONException {
+        return hostStartBody(roomName, hostName, saveName, isPublic, password, starsectorVersion, pvpEnabled, maxPlayers,
+                sharedRadar, sharedSurveys, lootSplit, false);
+    }
+
+    public static String hostStartBody(String roomName, String hostName, String saveName, boolean isPublic,
+                                String password, String starsectorVersion, boolean pvpEnabled, int maxPlayers,
+                                boolean sharedRadar, boolean sharedSurveys, boolean lootSplit,
+                                boolean holdPublish) throws JSONException {
         JSONObject o = new JSONObject();
         o.put("roomName", roomName == null ? "" : roomName);
         o.put("hostName", hostName == null ? "" : hostName);
@@ -348,16 +356,25 @@ public final class MultiplayerHelperClient {
         o.put("sharedSurveys", sharedSurveys);
         o.put("lootSplit", lootSplit);
         o.put("maxPlayers", Math.max(2, Math.min(8, maxPlayers)));
+        if (holdPublish) o.put("holdPublish", true);
         attachLocalModParityFields(o, starsectorVersion);
         return o.toString();
     }
 
-    static String joinBody(String roomCode, String password) throws JSONException {
+    public static String joinBody(String roomCode, String password) throws JSONException {
+        return joinBody(roomCode, password, false, null);
+    }
+
+    public static String joinBody(String roomCode, String password, boolean riderRequested, String playerName) throws JSONException {
         JSONObject o = new JSONObject();
         o.put("roomCode", roomCode == null ? "" : roomCode.trim());
         o.put("password", password == null ? "" : password);
         o.put("modListHash", "");
         attachLocalModParityFields(o, null);
+        if (riderRequested) {
+            o.put("riderRequested", true);
+            o.put("playerName", playerName == null ? "" : playerName.trim());
+        }
         return o.toString();
     }
 
@@ -653,6 +670,20 @@ public final class MultiplayerHelperClient {
             runAction("host", "/host/start", body, HOST_READ_TIMEOUT_MS);
         }
 
+        /** 1.1.0: starts hosting; with holdPublish the room stays unpublished until /host/publish (Host New Game). */
+        public void hostStart(String roomName, String hostName, String saveName, boolean isPublic,
+                              String password, String starsectorVersion, boolean pvpEnabled, int maxPlayers,
+                              boolean sharedRadar, boolean sharedSurveys, boolean lootSplit, boolean holdPublish) {
+            String body;
+            try {
+                body = hostStartBody(roomName, hostName, saveName, isPublic, password, starsectorVersion, pvpEnabled, maxPlayers,
+                        sharedRadar, sharedSurveys, lootSplit, holdPublish);
+            } catch (JSONException e) {
+                body = "{}";
+            }
+            runAction("host", "/host/start", body, HOST_READ_TIMEOUT_MS);
+        }
+
         public void hostStop() {
             runAction("stop", "/host/stop", "{}", READ_TIMEOUT_MS * 4);
         }
@@ -661,6 +692,17 @@ public final class MultiplayerHelperClient {
             String body;
             try {
                 body = joinBody(roomCode, password);
+            } catch (JSONException e) {
+                body = "{}";
+            }
+            runAction("join", "/join", body, JOIN_READ_TIMEOUT_MS);
+        }
+
+        /** 1.1.0: joins; a rider asks the Host for approval before the save is downloaded. */
+        public void join(String roomCode, String password, boolean riderRequested, String playerName) {
+            String body;
+            try {
+                body = joinBody(roomCode, password, riderRequested, playerName);
             } catch (JSONException e) {
                 body = "{}";
             }
@@ -712,6 +754,128 @@ public final class MultiplayerHelperClient {
     }
 
     private static volatile ExecutorService extraPool;
+
+    /** 1.1.0 callback for background helper calls. */
+    public interface SimpleCallback {
+        void done(boolean ok);
+    }
+
+    private static void postBackground(final String path, final String body, final SimpleCallback cb) {
+        final int port = activePort();
+        try {
+            extras().execute(new Runnable() {
+                public void run() {
+                    boolean ok = false;
+                    try {
+                        Response r = request(port, "POST", path, body == null ? "{}" : body, HOST_READ_TIMEOUT_MS);
+                        ok = r.code >= 200 && r.code < 300 && new JSONObject(r.body).optBoolean("ok", false);
+                    } catch (Exception e) {
+                        ok = false;
+                    }
+                    if (cb != null) cb.done(ok);
+                }
+            });
+        } catch (RuntimeException e) {
+            if (cb != null) cb.done(false);
+        }
+    }
+
+    static String saveNameBody(String saveName) {
+        try {
+            JSONObject o = new JSONObject();
+            if (saveName != null && !saveName.trim().isEmpty()) o.put("saveName", saveName.trim());
+            return o.toString();
+        } catch (JSONException e) {
+            return "{}";
+        }
+    }
+
+    /** 1.1.0: publishes a held room (Host New Game flow) with the newest save. */
+    public static void publishHeldRoomAsync(SimpleCallback cb) {
+        postBackground("/host/publish", saveNameBody(null), cb);
+    }
+
+    /** 1.1.0: refreshes the shared save_zip after the Host saves. */
+    public static void refreshHostedSaveAsync() {
+        postBackground("/host/refresh-save", saveNameBody(null), null);
+    }
+
+    /** 1.1.0: stops hosting (used to clear a held room after a cancelled New Game). */
+    public static void stopHostingAsync() {
+        postBackground("/host/stop", "{}", null);
+    }
+
+    /** 1.1.0: one rider waiting for the Host's approval before downloading the save. */
+    public static final class PendingRiderApproval {
+        public final long requestId;
+        public final String nodeId;
+        public final String playerName;
+        public PendingRiderApproval(long requestId, String nodeId, String playerName) {
+            this.requestId = requestId;
+            this.nodeId = nodeId == null ? "" : nodeId;
+            this.playerName = playerName == null ? "" : playerName;
+        }
+    }
+
+    public interface PendingApprovalsCallback {
+        void done(boolean ok, List<PendingRiderApproval> pending);
+    }
+
+    public static List<PendingRiderApproval> parsePendingApprovals(String json) throws JSONException {
+        List<PendingRiderApproval> out = new ArrayList<PendingRiderApproval>();
+        JSONObject o = new JSONObject(json == null ? "" : json);
+        JSONArray arr = o.optJSONArray("pending");
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject p = arr.optJSONObject(i);
+            if (p == null) continue;
+            String node = p.optString("nodeId", "").trim();
+            if (node.isEmpty()) continue;
+            out.add(new PendingRiderApproval(p.optLong("requestId", 0L), node, p.optString("playerName", "")));
+        }
+        return out;
+    }
+
+    /** 1.1.0: polls riders waiting for approval before the save download (GET /host/pending-rider-approvals). */
+    public static void fetchPendingRiderApprovalsAsync(final PendingApprovalsCallback cb) {
+        final int port = activePort();
+        try {
+            extras().execute(new Runnable() {
+                public void run() {
+                    boolean ok = false;
+                    List<PendingRiderApproval> list = new ArrayList<PendingRiderApproval>();
+                    try {
+                        Response r = request(port, "GET", "/host/pending-rider-approvals", null, READ_TIMEOUT_MS);
+                        if (r.code == 200) {
+                            list = parsePendingApprovals(r.body);
+                            ok = true;
+                        }
+                    } catch (Exception e) {
+                        ok = false;
+                    }
+                    if (cb != null) cb.done(ok, list);
+                }
+            });
+        } catch (RuntimeException e) {
+            if (cb != null) cb.done(false, new ArrayList<PendingRiderApproval>());
+        }
+    }
+
+    public static String riderDecisionBody(String nodeId, boolean allow) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("nodeId", nodeId == null ? "" : nodeId.trim());
+            o.put("allow", allow);
+            return o.toString();
+        } catch (JSONException e) {
+            return "{}";
+        }
+    }
+
+    /** 1.1.0: sends the Host's allow/deny decision for a rider waiting before the save download. */
+    public static void sendRiderApprovalDecisionAsync(String nodeId, boolean allow) {
+        postBackground("/host/rider-approval-decision", riderDecisionBody(nodeId, allow), null);
+    }
 
     static String textBody(String key, String value) {
         try {

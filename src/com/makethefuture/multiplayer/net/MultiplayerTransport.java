@@ -115,6 +115,37 @@ public final class MultiplayerTransport {
         }
     }
 
+    /** 1.1.0 security: warn once per connection when a line reaches 75% of the maximum line length. */
+    public static final int LINE_HIGH_WATERMARK = MultiplayerProtocol.MAX_LINE_CHARS * 3 / 4;
+    private static final long REJECT_LOG_INTERVAL_MS = 10_000L;
+    private boolean lineWatermarkWarned = false;
+    private long lastRejectLogMs = 0L;
+    private int suppressedRejectLogs = 0;
+
+    private void noteLineLength(String remote, int len) {
+        if (!lineWatermarkWarned && len >= LINE_HIGH_WATERMARK) {
+            lineWatermarkWarned = true;
+            LOG.warn("Multiplayer: incoming line length high-watermark from " + remote + ": " + len
+                    + " chars >= 75% of cap " + MultiplayerProtocol.MAX_LINE_CHARS);
+        }
+    }
+
+    /** Rate-limited (10 s) one-line warning when a line exceeds the cap, with a suppressed count. */
+    private void noteLineRejected(String remote, int len) {
+        long now = System.currentTimeMillis();
+        if (lastRejectLogMs != 0L && now - lastRejectLogMs < REJECT_LOG_INTERVAL_MS) {
+            suppressedRejectLogs++;
+            return;
+        }
+        LOG.warn("Multiplayer: rejected oversized line from " + remote + ": " + len + " chars > cap "
+                + MultiplayerProtocol.MAX_LINE_CHARS + " (suppressed " + suppressedRejectLogs + " earlier)");
+        lastRejectLogMs = now;
+        suppressedRejectLogs = 0;
+    }
+
+    private static final org.apache.log4j.Logger LOG =
+            org.apache.log4j.Logger.getLogger(MultiplayerTransport.class);
+
     private void readLoop() {
         try {
             InputStream in = socket.getInputStream();
@@ -148,9 +179,11 @@ public final class MultiplayerTransport {
                         }
                     } else {
                         if (bufLen >= MultiplayerProtocol.MAX_LINE_CHARS) {
+                            noteLineRejected(remoteAddress, bufLen + 1);
                             close("Partner sent an oversized message");
                             return;
                         }
+                        noteLineLength(remoteAddress, bufLen + 1);
                         if (bufLen == buf.length) {
                             int nextCap = Math.min(buf.length * 2, MultiplayerProtocol.MAX_LINE_CHARS);
                             byte[] grown = new byte[nextCap];

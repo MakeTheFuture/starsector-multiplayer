@@ -161,9 +161,9 @@ public final class HyperspaceProtocol {
                 sp.id = id;
                 sp.name = unescapeField(f.get(1));
                 sp.burnLevel = Integer.parseInt(f.get(2));
-                sp.baseWidth = Float.parseFloat(f.get(3));
-                sp.widthForMaxSpeed = Float.parseFloat(f.get(4));
-                sp.accelerationMult = Float.parseFloat(f.get(5));
+                sp.baseWidth = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(3));
+                sp.widthForMaxSpeed = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(4));
+                sp.accelerationMult = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(5));
                 sp.slowDown = "1".equals(f.get(6));
                 sp.despawning = "1".equals(f.get(7));
                 String segBlob = f.get(8);
@@ -173,10 +173,10 @@ public final class HyperspaceProtocol {
                         List<String> p = split(segRec, ':');
                         if (p.size() < 4) continue;
                         sp.segments.add(new SlipSegment(
-                                Float.parseFloat(p.get(0)),
-                                Float.parseFloat(p.get(1)),
-                                Float.parseFloat(p.get(2)),
-                                Float.parseFloat(p.get(3))));
+                                com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(0)),
+                                com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(1)),
+                                com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(2)),
+                                com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(3))));
                     }
                 }
                 out.add(sp);
@@ -266,9 +266,9 @@ public final class HyperspaceProtocol {
                         Integer.parseInt(f.get(0)),
                         Integer.parseInt(f.get(1)),
                         Integer.parseInt(f.get(2)),
-                        Float.parseFloat(f.get(3)),
-                        Float.parseFloat(f.get(4)),
-                        Float.parseFloat(f.get(5))));
+                        com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(3)),
+                        com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(4)),
+                        com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(5))));
             } catch (NumberFormatException e) {
                 // Skip malformed record.
             }
@@ -388,9 +388,9 @@ public final class HyperspaceProtocol {
                 JumpPointSpec jp = new JumpPointSpec();
                 jp.id = id;
                 jp.name = unescapeField(f.get(1));
-                jp.x = Float.parseFloat(f.get(2));
-                jp.y = Float.parseFloat(f.get(3));
-                jp.radius = Float.parseFloat(f.get(4));
+                jp.x = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(2));
+                jp.y = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(3));
+                jp.radius = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(4));
                 jp.starAnchor = "1".equals(f.get(5));
                 jp.gasGiantAnchor = "1".equals(f.get(6));
                 jp.destLocId = unescapeField(f.get(7));

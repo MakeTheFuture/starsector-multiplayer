@@ -134,10 +134,10 @@ public final class Phase2Protocol {
             s.name = NpcMirrorProtocol.unescapeField(p.get(3));
             s.faction = NpcMirrorProtocol.unescapeField(p.get(4));
             try {
-                s.x = Float.parseFloat(p.get(5));
-                s.y = Float.parseFloat(p.get(6));
-                s.facing = Float.parseFloat(p.get(7));
-                s.radius = Float.parseFloat(p.get(8));
+                s.x = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(5));
+                s.y = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(6));
+                s.facing = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(7));
+                s.radius = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(8));
             } catch (NumberFormatException ex) {
                 continue;
             }
@@ -343,7 +343,7 @@ public final class Phase2Protocol {
     public static float parseRepDelta(String s) {
         if (s == null || s.trim().isEmpty()) return 0f;
         try {
-            return clampRepDelta(Float.parseFloat(s.trim()));
+            return clampRepDelta(com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(s.trim()));
         } catch (NumberFormatException e) {
             return 0f;
         }

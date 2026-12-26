@@ -352,4 +352,93 @@ public final class DirectSaveLoader {
             return "";
         }
     }
+
+    private static MethodHandle mhTitleIsShowingDialog;
+    private static Object titleDialogState;
+
+    /**
+     * 1.1.0: whether the main-menu screen is showing a dialog (New Game, Load Game, ...), or null when unknown.
+     */
+    public static Boolean titleScreenShowingDialog() {
+        try {
+            ensureLoadHandles();
+            if (mhAppDriverInstance == null || mhGetCurrentState == null) return null;
+            Object driver = mhAppDriverInstance.invoke();
+            if (driver == null) return null;
+            Object state = mhGetCurrentState.invoke(driver);
+            if (state == null) return null;
+            if (!"com.fs.starfarer.title.TitleScreenState".equals(state.getClass().getName())) return null;
+            synchronized (DirectSaveLoader.class) {
+                if (mhTitleIsShowingDialog == null || titleDialogState != state.getClass()) {
+                    mhTitleIsShowingDialog = MethodHandles.publicLookup().findVirtual(state.getClass(), "isShowingDialog",
+                            MethodType.methodType(boolean.class));
+                    titleDialogState = state.getClass();
+                }
+            }
+            return Boolean.valueOf((boolean) mhTitleIsShowingDialog.invoke(state));
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 1.1.0: presses the vanilla main-menu "New Game" button, exactly as a click would: finds the button by
+     * its label, reads its listener (the main menu widget) and calls actionPerformed(source, button).
+     * Uses only public MethodHandles lookups, which work on both Linux and Windows.
+     */
+    public static boolean triggerVanillaNewGame(UIPanelAPI screen) {
+        try {
+            UIPanelAPI menu = findMainMenuButtonPanel(screen);
+            if (menu == null) menu = findMainMenuButtonPanel(lastTitleScreen);
+            ButtonAPI button = findNewGameButton(menu, 0);
+            if (button == null) {
+                log.info("Multiplayer: vanilla New Game button not found on the main menu");
+                return false;
+            }
+            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+            Object listener = null;
+            try {
+                MethodHandle getListener = lookup.findVirtual(button.getClass(), "getListener",
+                        MethodType.methodType(Class.forName("com.fs.starfarer.ui.Objectsuper")));
+                listener = getListener.invoke(button);
+            } catch (Throwable t) {
+                listener = null;
+            }
+            if (listener == null) {
+                log.info("Multiplayer: vanilla New Game button has no reachable listener");
+                return false;
+            }
+            MethodHandle action = lookup.findVirtual(listener.getClass(), "actionPerformed",
+                    MethodType.methodType(void.class, Object.class, Object.class));
+            action.invoke(listener, button, button);
+            log.info("Multiplayer: triggered vanilla New Game from the main menu");
+            return true;
+        } catch (Throwable t) {
+            log.warn("Multiplayer: could not trigger vanilla New Game", t);
+            return false;
+        }
+    }
+
+    private static ButtonAPI findNewGameButton(UIPanelAPI panel, int depth) {
+        if (panel == null || depth > 5) return null;
+        List<UIComponentAPI> children;
+        try {
+            children = panel.getChildrenCopy2();
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (children == null) return null;
+        for (UIComponentAPI c : children) {
+            if (c instanceof ButtonAPI && "New Game".equalsIgnoreCase(safeButtonText((ButtonAPI) c))) {
+                return (ButtonAPI) c;
+            }
+        }
+        for (UIComponentAPI c : children) {
+            if (c instanceof UIPanelAPI) {
+                ButtonAPI b = findNewGameButton((UIPanelAPI) c, depth + 1);
+                if (b != null) return b;
+            }
+        }
+        return null;
+    }
 }

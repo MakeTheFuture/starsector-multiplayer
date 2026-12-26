@@ -285,6 +285,10 @@ public final class MultiplayerMenuUI {
     private boolean hostPvp = true;
     private int hostMaxPlayers = 4;
     private String selectedSave = NEW_GAME;
+    /** 1.1.0: once the Host picks a save by hand, the newest-save default no longer overrides it. */
+    private boolean hostSaveChosenByUser = false;
+    private boolean hostSaveDefaultApplied = false;
+    private boolean pendingHostNewGame = false;
     private int savePage = 0;
     private String hostNote = "";
     private boolean hostNoteError = false;
@@ -326,6 +330,7 @@ public final class MultiplayerMenuUI {
     public static void tick() {
         try {
             if (instance == null) instance = new MultiplayerMenuUI();
+            HostNewGameFlow.tickTitle();
             instance.update();
             ModMismatchDialog.tick();
         } catch (RuntimeException e) {
@@ -1385,7 +1390,23 @@ public final class MultiplayerMenuUI {
     }
 
     /** 0.7.0: Two-pane host setup (left: 4-column Saves table, right: Selected Save + aligned Host Settings with PvE/PvP toggle). */
+    /** 1.1.0: default the Host tab to the newest save; New Game only when there are no saves. */
+    public static String defaultHostSave(List<MultiplayerHelperClient.Save> saves) {
+        String newest = HostNewGameFlow.newestSaveName(saves);
+        return newest.isEmpty() ? NEW_GAME : newest;
+    }
+
+    private void applyHostSaveDefault(MultiplayerHelperClient.Snapshot snap) {
+        if (hostSaveChosenByUser || snap == null || !snap.checked) return;
+        List<MultiplayerHelperClient.Save> saves = selectableSaves(snap);
+        if (!hostSaveDefaultApplied || (NEW_GAME.equals(selectedSave) && !saves.isEmpty())) {
+            selectedSave = defaultHostSave(saves);
+            hostSaveDefaultApplied = true;
+        }
+    }
+
     private void buildHostTabTwoPane(TooltipMakerAPI left, TooltipMakerAPI right, float leftW, float rightW, MultiplayerHelperClient.Snapshot snap) {
+        applyHostSaveDefault(snap);
         boolean on = online(snap);
         float rowW = leftW - 14f;
         headingWithIcon(left, "graphics/icons/intel/fleet_log.png", "Choose a Save to Share", 0f, rowW);
@@ -1886,6 +1907,7 @@ public final class MultiplayerMenuUI {
         }
         if (id != null && id.startsWith(SAVE_PREFIX)) {
             selectedSave = id.substring(SAVE_PREFIX.length());
+            hostSaveChosenByUser = true;
             buildOverlayContents();
             return;
         }
@@ -2054,7 +2076,8 @@ public final class MultiplayerMenuUI {
                     }
                 }
             }
-            helper.join(code, clean(joinPassword));
+            boolean rider = com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equals(joinFleetChoice);
+            helper.join(code, clean(joinPassword), rider, MultiplayerConfig.sanitizePlayerName(playerName));
         }
         buildOverlayContents();
     }
@@ -2073,7 +2096,7 @@ public final class MultiplayerMenuUI {
             List<MultiplayerHelperClient.Save> liveSaves = selectableSaveList(helper.refreshSavesNow(fresh));
             if (fresh[0] && !NEW_GAME.equals(selectedSave) && findSaveByName(liveSaves, selectedSave) == null) {
                 log.info("Multiplayer: host start refused, selected save is no longer on this computer: " + selectedSave);
-                selectedSave = NEW_GAME;
+                selectedSave = defaultHostSave(liveSaves);
                 hostNote = MISSING_SAVE_NOTE;
                 hostNoteError = true;
                 buildOverlayContents();
@@ -2091,8 +2114,10 @@ public final class MultiplayerMenuUI {
             LiveCombatController.get().setPvpAllowed(hostPvp);
             hostNote = "Starting your game...";
             MultiplayerConfig hcfg = MultiplayerConfig.get();
+            boolean newGame = NEW_GAME.equals(selectedSave);
+            pendingHostNewGame = newGame;
             helper.hostStart(name, hostName, selectedSave, hostPublic, clean(hostPassword), version, hostPvp, hostMaxPlayers,
-                    hcfg.hostSharedRadar, hcfg.hostSharedSurveys, hcfg.hostLootSplit);
+                    hcfg.hostSharedRadar, hcfg.hostSharedSurveys, hcfg.hostLootSplit, newGame);
         }
         buildOverlayContents();
     }
@@ -2135,8 +2160,22 @@ public final class MultiplayerMenuUI {
             }
         } else if ("host".equals(action)) {
             if (r.ok) {
+                HostNewGameFlow.setHostingRoom(true);
                 hostedRoomCode = r.roomCode;
                 hostNote = "";
+                if (pendingHostNewGame) {
+                    pendingHostNewGame = false;
+                    HostNewGameFlow.beginHeldNewGame();
+                    closeOverlay();
+                    if (!DirectSaveLoader.triggerVanillaNewGame(attachedTo)) {
+                        HostNewGameFlow.setHostingRoom(false);
+                        if (helper != null) helper.hostStop();
+                        HostNewGameFlow.machine().reset();
+                        hostNote = "Could not open New Game. Please click New Game on the main menu.";
+                        hostNoteError = true;
+                    }
+                    return;
+                }
                 int port = r.localGamePort > 0 ? r.localGamePort : MultiplayerConfig.get().port;
                 MultiplayerConfig.saveMenuSettings(MultiplayerConfig.ROLE_COMMANDER, MultiplayerConfig.get().hostAddress, port, clean(hostPassword));
                 MultiplayerConfig.pinWindowConnection(MultiplayerConfig.ROLE_COMMANDER, MultiplayerConfig.get().hostAddress, port, clean(hostPassword));
@@ -2153,10 +2192,12 @@ public final class MultiplayerMenuUI {
                     }
                 }
             } else {
+                pendingHostNewGame = false;
                 hostNote = r.error.isEmpty() ? "Could not start hosting." : r.error;
                 hostNoteError = true;
             }
         } else if ("stop".equals(action)) {
+            if (r.ok) HostNewGameFlow.setHostingRoom(false);
             hostedRoomCode = "";
             hostNote = r.ok ? "Stopped hosting." : (r.error.isEmpty() ? "Could not stop hosting." : r.error);
             hostNoteError = !r.ok;

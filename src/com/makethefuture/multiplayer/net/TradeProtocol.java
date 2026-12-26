@@ -358,7 +358,7 @@ public final class TradeProtocol {
                     long c = Long.parseLong(un(f.get(1)).trim());
                     if (c > 0) b.entries.add(Entry.credits(c));
                 } else if ("i".equals(k) && f.size() >= 5) {
-                    double n = Double.parseDouble(un(f.get(4)).trim());
+                    double n = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteDouble(un(f.get(4)).trim());
                     if (n > 0 && !Double.isInfinite(n)) b.entries.add(Entry.item(un(f.get(1)), un(f.get(2)), un(f.get(3)), n));
                 } else if ("s".equals(k) && f.size() >= 4) {
                     String v = un(f.get(1));

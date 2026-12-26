@@ -106,6 +106,16 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
             }
             session.advance();
             try {
+                HostNewGameFlow.tickCampaign(sector);
+            } catch (RuntimeException e) {
+                log.warn("Multiplayer: host New Game flow error", e);
+            }
+            try {
+                RiderFleetController.get().pollPreDownloadRiderApprovals(sector, session);
+            } catch (RuntimeException e) {
+                log.warn("Multiplayer: rider approval polling error", e);
+            }
+            try {
                 RiderHostDisconnectController.get().advance(sector);
             } catch (RuntimeException e) {
                 log.warn("Multiplayer: host disconnect recovery error", e);

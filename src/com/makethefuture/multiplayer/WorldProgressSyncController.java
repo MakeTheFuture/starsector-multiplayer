@@ -515,7 +515,7 @@ public final class WorldProgressSyncController {
             }
         } else if (WorldProgressProtocol.MEM_FLOAT.equals(d.valType)) {
             try {
-                mem.set(d.key, Float.valueOf(Float.parseFloat(d.value)));
+                mem.set(d.key, Float.valueOf(com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(d.value)));
             } catch (NumberFormatException ignored) {
             }
         } else {

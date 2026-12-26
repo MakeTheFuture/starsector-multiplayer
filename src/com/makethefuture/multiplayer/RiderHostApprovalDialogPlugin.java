@@ -136,13 +136,22 @@ public final class RiderHostApprovalDialogPlugin implements InteractionDialogPlu
         opts.addOption(LABEL_BACK, OPT_BACK, "Go back without deciding.");
     }
 
+    private void reportDecision(String peerId, boolean approved, List<String> shelvePicks) {
+        if (peerId != null && peerId.startsWith(RiderFleetController.PRE_DOWNLOAD_PREFIX)) {
+            RiderFleetController.get().onPreDownloadApprovalDecision(
+                    peerId.substring(RiderFleetController.PRE_DOWNLOAD_PREFIX.length()), approved);
+            return;
+        }
+        RiderFleetController.get().onHostApprovalDecision(peerId, approved, shelvePicks);
+    }
+
     @Override
     public void optionSelected(String optionText, Object optionData) {
         String id = String.valueOf(optionData);
         if (OPT_DECLINE.equals(id)) {
             decided = true;
             approved = false;
-            RiderFleetController.get().onHostApprovalDecision(request.peerId, false, shelvePicks);
+            reportDecision(request.peerId, false, shelvePicks);
             if (dialog != null) dialog.dismiss();
             return;
         }
@@ -153,7 +162,7 @@ public final class RiderHostApprovalDialogPlugin implements InteractionDialogPlu
             }
             decided = true;
             approved = true;
-            RiderFleetController.get().onHostApprovalDecision(request.peerId, true, shelvePicks);
+            reportDecision(request.peerId, true, shelvePicks);
             if (dialog != null) dialog.dismiss();
             return;
         }
@@ -167,7 +176,7 @@ public final class RiderHostApprovalDialogPlugin implements InteractionDialogPlu
             if (shelvePicks.size() >= request.shelveNeeded) {
                 decided = true;
                 approved = true;
-                RiderFleetController.get().onHostApprovalDecision(request.peerId, true, shelvePicks);
+                reportDecision(request.peerId, true, shelvePicks);
                 if (dialog != null) dialog.dismiss();
             } else {
                 showShelveChoice();

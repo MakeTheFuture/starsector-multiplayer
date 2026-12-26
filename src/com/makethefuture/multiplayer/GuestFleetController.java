@@ -112,7 +112,7 @@ public final class GuestFleetController {
             if (line.isEmpty()) continue;
             try {
                 if (line.startsWith("credits=")) {
-                    double c = Double.parseDouble(line.substring("credits=".length()).trim());
+                    double c = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteDouble(line.substring("credits=".length()).trim());
                     if (!Double.isNaN(c) && c >= 0) {
                         r.credits = (long) Math.floor(c);
                         r.hasCredits = true;
@@ -136,7 +136,7 @@ public final class GuestFleetController {
                     if (p.length < 4) continue;
                     String type = p[1].trim();
                     String id = p[2].trim();
-                    double count = Double.parseDouble(p[3].trim());
+                    double count = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteDouble(p[3].trim());
                     if (type.isEmpty() || id.isEmpty() || !(count > 0) || Double.isInfinite(count)) continue;
                     String data = "";
                     if ("SPECIAL".equals(type)) {
