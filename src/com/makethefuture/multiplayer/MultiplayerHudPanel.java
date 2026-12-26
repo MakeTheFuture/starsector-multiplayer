@@ -1464,6 +1464,7 @@ public final class MultiplayerHudPanel {
         screen.addComponent(p);
         attachedTo = screen;
         panel = p;
+        raiseTooltip(tooltipPanel);
         lastSignature = sig;
         failed = false;
     }
@@ -1539,6 +1540,7 @@ public final class MultiplayerHudPanel {
         screen.addComponent(p);
         attachedTo = screen;
         panel = p;
+        raiseTooltip(tooltipPanel);
         lastSignature = sig;
         failed = false;
     }
@@ -1692,6 +1694,10 @@ public final class MultiplayerHudPanel {
             if (contentH > 0f && !Float.isNaN(contentH) && !Float.isInfinite(contentH)) {
                 th = Math.max(TOOLTIP_LINE_H, contentH + TOOLTIP_PAD_TOP + TOOLTIP_PAD_BOTTOM);
             }
+            // Keep every hover tooltip below the Player List so it never overlaps the panel's own rows,
+            // headers, or icons (header tooltips used to open over the player rows).
+            float pb = panelBottomY();
+            if (!Float.isNaN(pb) && pb - 2f < screenTopY) screenTopY = pb - 2f;
             float left = Math.max(8f, Math.min(sw - tw - 8f, screenCenterX - tw * 0.5f));
             float topOffset = Math.min(sh - th - 8f, Math.max(8f, sh - screenTopY + 4f));
 
@@ -1702,6 +1708,7 @@ public final class MultiplayerHudPanel {
             tp.addUIElement(tm).inTL(6f, TOOLTIP_PAD_TOP);
             tp.getPosition().inTL(left, topOffset);
             attachedTo.addComponent(tp);
+            raiseTooltip(tp);
             tooltipPanel = tp;
             activeTooltipText = text;
             activeTooltipCenterX = screenCenterX;
@@ -1711,6 +1718,30 @@ public final class MultiplayerHudPanel {
         }
     }
 
+
+    /**
+     * Keeps the hover tooltip above every other screen child. The Player List panel is removed and re-added on
+     * routine data updates (status, ping, time icons) while a tooltip stays open, which put the re-added panel
+     * (and its row text) on top of the tooltip.
+     */
+    private void raiseTooltip(CustomPanelAPI tp) {
+        if (tp == null || attachedTo == null) return;
+        // NOTE: the panel API's raise-to-top call is unusable here: in 0.98.5a it re-parents the component into the
+        // screen panel's parent (it recurses with the child instead of itself), which left the tooltip UNDER the
+        // Player List. Removing and re-adding on the same parent appends it last, so it renders on top.
+        try {
+            attachedTo.removeComponent(tp);
+            attachedTo.addComponent(tp);
+        } catch (RuntimeException ignored) {}
+    }
+
+    /** Bottom edge (UI y) of the Player List panel, or NaN when it is not attached. */
+    private float panelBottomY() {
+        try {
+            if (panel != null && panel.getPosition() != null) return panel.getPosition().getY();
+        } catch (RuntimeException ignored) {}
+        return Float.NaN;
+    }
 
     /** Font measurer for the small HUD font, or null when unavailable (falls back to an estimate). */
     private static TextWidth hudFontMeasurer() {
@@ -1917,12 +1948,11 @@ public final class MultiplayerHudPanel {
         @Override public void processInput(List<InputEventAPI> events) {
             if (pos == null || events == null) return;
             float px = pos.getX(), py = pos.getY(), pw = pos.getWidth(), ph = pos.getHeight();
-            float scale = uiScale();
             for (InputEventAPI e : events) {
                 if (e == null || e.isConsumed()) continue;
                 if (e.isMouseMoveEvent() || e.isMouseDownEvent()) {
-                    float mx = e.getX() / scale;
-                    float my = e.getY() / scale;
+                    float mx = e.getX(); // InputEventAPI coords are already UI-scaled by the game
+                    float my = e.getY();
                     float localX = mx - px;
                     float localTopY = (py + ph) - my;
                     boolean insidePanel = localX >= 0f && localX <= pw && localTopY >= 0f && localTopY <= ph;
@@ -2227,12 +2257,11 @@ public final class MultiplayerHudPanel {
         @Override public void processInput(List<InputEventAPI> events) {
             if (pos == null || events == null) return;
             float px = pos.getX(), py = pos.getY(), pw = pos.getWidth(), ph = pos.getHeight();
-            float scale = uiScale();
             for (InputEventAPI e : events) {
                 if (e == null || e.isConsumed()) continue;
                 if (e.isMouseMoveEvent() || e.isMouseDownEvent()) {
-                    float mx = e.getX() / scale;
-                    float my = e.getY() / scale;
+                    float mx = e.getX(); // InputEventAPI coords are already UI-scaled by the game
+                    float my = e.getY();
                     boolean inside = mx >= px && mx <= px + pw && my >= py && my <= py + ph;
                     if (e.isMouseDownEvent() && e.isLMBDownEvent() && inside) {
                         e.consume();
@@ -2299,7 +2328,7 @@ public final class MultiplayerHudPanel {
                 GL11.glDisable(GL11.GL_TEXTURE_2D);
                 GL11.glEnable(GL11.GL_BLEND);
                 GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-                GL11.glColor4f(0.03f, 0.07f, 0.12f, 0.95f * a);
+                GL11.glColor4f(0.03f, 0.07f, 0.12f, 1.0f * a);
                 GL11.glBegin(GL11.GL_QUADS);
                 GL11.glVertex2f(x, y); GL11.glVertex2f(x + w, y);
                 GL11.glVertex2f(x + w, y + h); GL11.glVertex2f(x, y + h);
