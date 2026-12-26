@@ -1158,6 +1158,20 @@ public final class RiderFleetController {
         }
     }
 
+    /** Pure: returning-rider rejoin choice applies ONLY when the player selected Ride in Host's Fleet on the Join screen. */
+    public static boolean shouldOfferReturningRiderChoice(String guestStartChoice, RememberedShipStatus st) {
+        if (!RiderProtocol.CHOICE_RIDER.equalsIgnoreCase(guestStartChoice)) return false;
+        return RiderRejoinChoiceDialogPlugin.shouldOffer(st);
+    }
+
+    private boolean tryAutoResumeReturningRider(MultiplayerSession session, RememberedShipStatus st) {
+        if (!RiderRejoinChoiceDialogPlugin.rejoinEnabled(st)) return false;
+        rejoinChoiceOffered = true;
+        session.sendRiderRejoinChoice(RiderRejoinChoiceDialogPlugin.CHOICE_REJOIN, "");
+        log.info("Multiplayer: returning rider auto-resumed previous ship '" + st.shipName + "' seamlessly");
+        return true;
+    }
+
     private RiderRejoinChoiceDialogPlugin activeRejoinChoiceDialog = null;
     private boolean rejoinChoiceOffered = false;
     private boolean rejoinChoiceWasLinked = false;
@@ -1191,7 +1205,8 @@ public final class RiderFleetController {
         }
         if (rejoinChoiceOffered) return;
         RememberedShipStatus st = session.getRiderRejoinStatus();
-        if (!RiderRejoinChoiceDialogPlugin.shouldOffer(st)) return;
+        if (!shouldOfferReturningRiderChoice(MultiplayerConfig.get().guestStartChoice, st)) return;
+        if (tryAutoResumeReturningRider(session, st)) return;
         CampaignUIAPI ui = sector.getCampaignUI();
         if (ui == null || ui.isShowingMenu() || sector.getPlayerFleet() == null) return;
         // Vanilla help pop-ups (for example the over-capacity cargo warning) set isShowingDialog()

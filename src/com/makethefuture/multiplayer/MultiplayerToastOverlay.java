@@ -84,6 +84,14 @@ public final class MultiplayerToastOverlay {
      * Pure: left edge of the banner, centred in the gap between the screen centre and the left edge
      * of the top-right Player List, so it never sits under vanilla's "Game paused" banner.
      */
+    /** 1.1.0: bottom-center clearance above Starsector's ability bar / action buttons at 100%/125%/150% UI scaling. */
+    public static final float BOTTOM_CENTER_Y = 116f;
+
+    /** Pure: left edge for the bottom-center Multiplayer status banner (centered horizontally on screen). */
+    public static float bannerBottomCenterLeft(float screenW, float bannerW) {
+        return Math.max(8f, (screenW - bannerW) * 0.5f);
+    }
+
     public static float bannerLeft(float screenW, float playerListLeft, float bannerW) {
         float centre = screenW * 0.5f;
         float gapRight = Math.max(centre, playerListLeft - 8f);
@@ -141,17 +149,15 @@ public final class MultiplayerToastOverlay {
         float sw = Global.getSettings().getScreenWidth();
         float w = Math.min(sw - 32f, Math.max(260f, text.length() * 7.5f + 36f));
         float h = 28f;
-        float playerListLeft = sw - MultiplayerHudPanel.MARGIN_RIGHT
-                - Math.min(MultiplayerHudPanel.PANEL_WIDTH, Math.max(320f, sw - MultiplayerHudPanel.MARGIN_RIGHT * 2f));
-        float left = bannerLeft(sw, playerListLeft, w);
-        float top = 46f;
+        float left = bannerBottomCenterLeft(sw, w);
+        float bottomY = BOTTOM_CENTER_Y;
 
         CustomPanelAPI p = Global.getSettings().createCustom(w, h, new ToastBgPlugin());
         TooltipMakerAPI tm = p.createUIElement(w - 16f, h - 6f, false);
         tm.setParaFont(Fonts.DEFAULT_SMALL);
         tm.addPara(text, new Color(255, 220, 120), 0f).setAlignment(Alignment.MID);
         p.addUIElement(tm).inTL(8f, 5f);
-        p.getPosition().inTL(left, top);
+        p.getPosition().inBL(left, bottomY);
         screen.addComponent(p);
         attachedTo = screen;
         panel = p;

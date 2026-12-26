@@ -236,6 +236,11 @@ public final class MultiplayerSession {
     private String lastKickMessage = "";
 
     public synchronized String getLastKickMessage() { return lastKickMessage == null ? "" : lastKickMessage; }
+    public synchronized String consumeLastKickMessage() {
+        String m = lastKickMessage == null ? "" : lastKickMessage;
+        lastKickMessage = "";
+        return m;
+    }
     public synchronized boolean isNodeBlockedForSession(String nodeId) {
         return nodeId != null && !nodeId.trim().isEmpty() && blockedNodeIds.contains(nodeId.trim());
     }
@@ -540,8 +545,11 @@ public final class MultiplayerSession {
         List<RemotePeer> out = new ArrayList<RemotePeer>();
         if (isHostSide()) {
             for (PeerConn p : peers.values()) {
-                if (p.transport != null && p.transport.isOpen() && p.greeted) {
-                    out.add(new RemotePeer(p.id, p.displayName(), p.status, p.lastState, p.quality,
+                if (p != null && p.id != null && !p.id.trim().isEmpty()
+                        && p.transport != null && p.transport.isOpen() && p.greeted) {
+                    String dn = p.displayName();
+                    if (dn == null || dn.trim().isEmpty()) continue;
+                    out.add(new RemotePeer(p.id, dn, p.status, p.lastState, p.quality,
                             p.credits, p.ships, p.colonies, p.quality.getPingMs(), p.loc, p.x, p.y,
                             p.fuelRatio, p.supplyRatio, p.distress, p.riderOf, p.riderShipId, p.supplies, p.supplyDays,
                             p.nodeId));
@@ -2034,7 +2042,9 @@ public final class MultiplayerSession {
                 partnerHullsChanged = true;
             }
         } else if (MultiplayerProtocol.FLEET_STATE.equals(type)) {
-            String pid = m.get("peer", HOST_PEER_ID);
+            String pid = m.get("peer", HOST_PEER_ID).trim();
+            if (pid.isEmpty()) pid = HOST_PEER_ID;
+            if (myPeerId != null && myPeerId.equals(pid)) return; // never mirror self as a remote peer
             if (m.get("peer", "").isEmpty()) m.put("peer", pid);
             partnerFleetQueue.add(m);
             if (HOST_PEER_ID.equals(pid) || latestPartnerFleet == null) {
@@ -2056,12 +2066,16 @@ public final class MultiplayerSession {
             float sn = m.getFloat("supn", prev != null ? prev.supplies : -1f);
             float sd = m.getFloat("supd", prev != null ? prev.supplyDays : -1f);
             boolean sos = m.getBool("sos", false);
-            RemotePeer relayedPeer = new RemotePeer(pid, name, m.get("status", ""), m, q,
-                    cr, sh, col, pm, m.get("loc", ""), m.getFloat("x", 0f), m.getFloat("y", 0f), fr, sr, sos,
-                    m.get(com.makethefuture.multiplayer.net.RiderProtocol.KEY_RIDER_OF, prev != null ? prev.riderOf : ""),
-                    m.get(com.makethefuture.multiplayer.net.RiderProtocol.KEY_RIDER_SHIP_ID, prev != null ? prev.riderShipId : ""),
-                    sn, sd);
-            joinerRemotePeers.put(pid, relayedPeer);
+            // Only update peers that are either the Host or already present in the authoritative roster
+            // (prevents departed/kicked peers' in-flight FLEET_STATE packets from creating ghost rows).
+            if (HOST_PEER_ID.equals(pid) || prev != null) {
+                RemotePeer relayedPeer = new RemotePeer(pid, name, m.get("status", ""), m, q,
+                        cr, sh, col, pm, m.get("loc", ""), m.getFloat("x", 0f), m.getFloat("y", 0f), fr, sr, sos,
+                        m.get(com.makethefuture.multiplayer.net.RiderProtocol.KEY_RIDER_OF, prev != null ? prev.riderOf : ""),
+                        m.get(com.makethefuture.multiplayer.net.RiderProtocol.KEY_RIDER_SHIP_ID, prev != null ? prev.riderShipId : ""),
+                        sn, sd);
+                joinerRemotePeers.put(pid, relayedPeer);
+            }
         } else if (CombatProtocol.isCombatMessage(type)) {
             enqueueBounded(liveCombatQueue, m, 400);
         } else if (TradeProtocol.isTradeMessage(type)) {
@@ -2195,7 +2209,8 @@ public final class MultiplayerSession {
     private void applyRosterOnJoinerLocked(List<MultiplayerProtocol.PeerSummary> entries) {
         Map<String, RemotePeer> next = new LinkedHashMap<String, RemotePeer>();
         for (MultiplayerProtocol.PeerSummary ps : entries) {
-            if (ps.id == null || ps.id.isEmpty()) continue;
+            if (ps.id == null || ps.id.trim().isEmpty()) continue;
+            if (ps.name == null || ps.name.trim().isEmpty()) continue; // skip empty/uninitialized ghost rows
             if (myPeerId != null && myPeerId.equals(ps.id)) continue; // skip self
             RemotePeer prev = joinerRemotePeers.get(ps.id);
             ConnectionQuality q;
@@ -2436,6 +2451,8 @@ public final class MultiplayerSession {
         lastSentHulls = null;
         peerHulls.clear();
         joinerRemotePeers.clear();
+        riderRejoinStatus = new com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus();
+        riderRejoinChoice = "";
         myCanonicalName = "";
         worldAuthorityPeerId = HOST_PEER_ID;
         worldAuthorityName = "";

@@ -588,7 +588,7 @@ public final class MirrorShipFactory {
                 for (int i = 0; i < ws.size(); i++) {
                     WeaponAPI w = ws.get(i);
                     if (w == null) continue;
-                    if (i < 30 && w.isFiring()) firing |= (1 << i);
+                    if (i < 30 && isWeaponActivelyFiring(w)) firing |= (1 << i);
                     if (w.usesAmmo()) {
                         if (ammoSb.length() > 0) ammoSb.append('~');
                         ammoSb.append(i).append(':').append(Math.max(0, w.getAmmo()));
@@ -617,7 +617,7 @@ public final class MirrorShipFactory {
                     WeaponGroupAPI grp = groups.get(gi);
                     if (grp == null) continue;
                     for (WeaponAPI gw : grp.getWeaponsCopy()) {
-                        if (gw != null && gw.isFiring()) { firingGroups |= (1 << gi); break; }
+                        if (isWeaponActivelyFiring(gw)) { firingGroups |= (1 << gi); break; }
                     }
                 }
             }
@@ -1110,12 +1110,13 @@ public final class MirrorShipFactory {
             @Override public void applyWeaponFiringBits(String firingBits, int firingMask, int firingGroupsMask) {
                 if (firingBits != null && !firingBits.isEmpty()) {
                     try {
+                        s.setHoldFire(false);
+                        s.setHoldFireOneFrame(false);
                         List<WeaponAPI> ws = s.getAllWeapons();
                         if (ws != null) {
                             for (int wi = 0; wi < ws.size(); wi++) {
                                 if (bitAt(firingBits, wi)) {
-                                    WeaponAPI w = ws.get(wi);
-                                    if (w != null) w.setForceFireOneFrame(true);
+                                    forceFireMirroredWeapon(s, ws.get(wi));
                                 }
                             }
                         }
@@ -1229,13 +1230,16 @@ public final class MirrorShipFactory {
             }
             @Override public void applyWeaponFiring(int firingMask, int firingGroupsMask) {
                 try {
+                    if (firingMask != 0 || firingGroupsMask != 0) {
+                        s.setHoldFire(false);
+                        s.setHoldFireOneFrame(false);
+                    }
                     if (firingMask != 0) {
                         List<WeaponAPI> ws = s.getAllWeapons();
                         if (ws != null) {
                             for (int wi = 0; wi < ws.size() && wi < 30; wi++) {
                                 if ((firingMask & (1 << wi)) != 0) {
-                                    WeaponAPI w = ws.get(wi);
-                                    if (w != null) w.setForceFireOneFrame(true);
+                                    forceFireMirroredWeapon(s, ws.get(wi));
                                 }
                             }
                         }
@@ -1247,7 +1251,7 @@ public final class MirrorShipFactory {
                                     WeaponGroupAPI grp = groups.get(gi);
                                     if (grp != null) {
                                         for (WeaponAPI w : grp.getWeaponsCopy()) {
-                                            if (w != null) w.setForceFireOneFrame(true);
+                                            forceFireMirroredWeapon(s, w);
                                         }
                                     }
                                 }
@@ -1587,12 +1591,76 @@ public final class MirrorShipFactory {
         }
     }
 
+    /** True when a weapon is firing, mid-burst, or charging up to fire on this frame. */
+    public static boolean isWeaponActivelyFiring(WeaponAPI w) {
+        if (w == null) return false;
+        try {
+            if (w.isFiring() || w.isInBurst()) return true;
+            return w.getChargeLevel() > 0f && w.getCooldownRemaining() <= 0f;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** Pure: ORs two hex firing bitsets so single-frame rapid-fire shots latched between ticks are preserved. */
+    public static String mergeFiringBits(String a, String b) {
+        if (a == null || a.isEmpty()) return b == null ? "" : b;
+        if (b == null || b.isEmpty()) return a;
+        int len = Math.max(a.length(), b.length());
+        char[] out = new char[len];
+        boolean any = false;
+        for (int n = 0; n < len; n++) {
+            int va = n < a.length() ? Math.max(0, Character.digit(a.charAt(n), 16)) : 0;
+            int vb = n < b.length() ? Math.max(0, Character.digit(b.charAt(n), 16)) : 0;
+            int v = (va | vb) & 0xf;
+            if (v != 0) any = true;
+            out[n] = Character.forDigit(v, 16);
+        }
+        if (!any) return "";
+        int end = len;
+        while (end > 1 && out[end - 1] == '0') end--;
+        return new String(out, 0, end);
+    }
+
+    /** Pure: true when tiny residual cooldown jitter between 20Hz ticks would swallow a synced weapon shot. */
+    public static boolean shouldClearMirrorCooldown(float cooldownRemaining, float cooldownTotal) {
+        if (cooldownRemaining <= 0f || Float.isNaN(cooldownRemaining)) return false;
+        float cap = cooldownTotal > 0f ? Math.min(0.18f, cooldownTotal * 0.45f) : 0.12f;
+        return cooldownRemaining <= cap;
+    }
+
+    /** Forces a mirrored weapon to visibly fire this frame without being suppressed by cooldown jitter, 0-ammo, or flux cap. */
+    static void forceFireMirroredWeapon(ShipAPI s, WeaponAPI w) {
+        if (s == null || w == null) return;
+        try {
+            w.setForceNoFireOneFrame(false);
+            if (w.usesAmmo() && w.getAmmo() <= 0) {
+                w.setAmmo(1);
+            }
+            if (s.getFluxTracker() != null && !s.getFluxTracker().isOverloaded() && !s.getFluxTracker().isVenting()) {
+                float mf = s.getFluxTracker().getMaxFlux();
+                float cost = w.getFluxCostToFire();
+                if (mf > 0f && cost > 0f && s.getFluxTracker().getCurrFlux() + cost > mf) {
+                    float targetCurr = Math.max(0f, mf - cost - 1f);
+                    if (s.getFluxTracker().getHardFlux() > targetCurr) {
+                        s.getFluxTracker().setHardFlux(targetCurr);
+                    }
+                    s.getFluxTracker().setCurrFlux(targetCurr);
+                }
+            }
+            if (shouldClearMirrorCooldown(w.getCooldownRemaining(), w.getCooldown())) {
+                w.setRemainingCooldownTo(0f);
+            }
+            w.setForceFireOneFrame(true);
+        } catch (RuntimeException ignored) {}
+    }
+
     static String captureFiringBits(ShipAPI s) {
         try {
             List<WeaponAPI> ws = s.getAllWeapons();
             if (ws == null) return "";
             boolean[] b = new boolean[ws.size()];
-            for (int i = 0; i < ws.size(); i++) b[i] = ws.get(i) != null && ws.get(i).isFiring();
+            for (int i = 0; i < ws.size(); i++) b[i] = isWeaponActivelyFiring(ws.get(i));
             return encodeBits(b);
         } catch (RuntimeException e) {
             return "";

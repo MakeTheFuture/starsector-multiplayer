@@ -74,7 +74,7 @@ public final class PvpFleetStrengthOverlay extends BaseEveryFrameCombatPlugin {
         try {
             LiveCombatController c = LiveCombatController.get();
             if (c == null) return;
-            boolean enabled = MultiplayerConfig.get().isShowPvpFleetStrength();
+            boolean enabled = PvpFleetStrength.ENABLED_FOR_RELEASE && MultiplayerConfig.get().isShowPvpFleetStrength();
             boolean over = false;
             try { over = engine.isCombatOver(); } catch (RuntimeException ignored) {}
             boolean show = PvpFleetStrength.shouldShow(enabled, c.isPvp(), c.isInLiveBattle(), over);

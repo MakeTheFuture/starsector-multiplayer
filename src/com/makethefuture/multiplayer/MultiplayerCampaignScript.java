@@ -30,6 +30,8 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
     private String lastSentStatus = null;
     private boolean wasLinked = false;
     private String bannerText = null;
+    private long lastSlowTickLogMs = 0L;
+    public static final long SLOW_TICK_THRESHOLD_MS = 15L;
     private boolean done = false;
 
     // 0.5.0: always-visible connection quality line (only while linked).
@@ -159,7 +161,9 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
             } else {
                 session.drainPartnerFleetUpdates();
             }
+            long tickStartNs = System.nanoTime();
             partnerRegistry.advance(session.getRemotePeers());
+            long tPartnerMs = (System.nanoTime() - tickStartNs) / 1_000_000L;
             if (!linked) RiderFleetController.get().advance(partnerRegistry);
             if (!linked) SharedFleetMirrorController.get().advance(Global.getSector());
             if (!linked) {
@@ -270,11 +274,22 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
             }
 
             showNotices(sector, session);
+            showChatLines(sector, session);
             showTradeAndFleetNotes(sector);
             updateQualityLine(sector, session);
             MultiplayerHudPanel.get().tick(sector, session, partnerRegistry);
             // 0.9.0: Shared Campaign Speed-Up & Shared Campaign Pause
+            long tBeforeHudNs = System.nanoTime();
             CampaignSpeedAndPauseController.get().advance(sector, session, localBlocked, amount);
+            long totalTickMs = (System.nanoTime() - tickStartNs) / 1_000_000L;
+            if (totalTickMs >= SLOW_TICK_THRESHOLD_MS && now - lastSlowTickLogMs >= 2000L) {
+                lastSlowTickLogMs = now;
+                long tHudSpeedMs = (System.nanoTime() - tBeforeHudNs) / 1_000_000L;
+                log.info("Multiplayer: slow_tick | totalMs=" + totalTickMs
+                        + " partnerMs=" + tPartnerMs + " speedMs=" + tHudSpeedMs
+                        + " peers=" + session.getRemotePeers().size()
+                        + " ff=" + CampaignSpeedAndPauseController.get().isSpeedUpActive());
+            }
             MultiplayerToastOverlay.get().tick(sector, session, now);
             MultiplayerChatUI.tick();
             updateBanner(sector, session);
@@ -430,6 +445,20 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
         if (level == ConnectionQuality.Level.SLOW) return new Color(250, 90, 80);
         if (level == ConnectionQuality.Level.RELAY) return new Color(255, 180, 70);
         return new Color(150, 150, 150);
+    }
+
+    private void showChatLines(SectorAPI sector, MultiplayerSession session) {
+        List<String> lines = session.drainChatLines();
+        if (lines.isEmpty()) return;
+        CampaignUIAPI ui = sector.getCampaignUI();
+        if (ui == null) return;
+        Color chatColor = new Color(135, 230, 255);
+        for (String line : lines) {
+            if (line == null || line.trim().isEmpty()) continue;
+            try {
+                ui.addMessage("[Chat] " + line, chatColor);
+            } catch (RuntimeException ignored) {}
+        }
     }
 
     private void showNotices(SectorAPI sector, MultiplayerSession session) {

@@ -73,6 +73,10 @@ public final class MultiplayerChatUI {
         filter = f == null ? ChatFilter.ALL : f;
         INSTANCE.renderedSerial = -1;
         INSTANCE.refreshHistoryIfNeeded();
+            if (INSTANCE.pendingScrollToBottom && INSTANCE.logElement != null) {
+                scrollLogElementToBottom(INSTANCE.logElement);
+                INSTANCE.pendingScrollToBottom = false;
+            }
     }
 
     /** Pure: left edge of filter tab i inside the chat bar. */
@@ -167,6 +171,7 @@ public final class MultiplayerChatUI {
     private static long lastSendMs = 0L;
     private static final long DUPLICATE_SEND_GUARD_MS = 50L;
     private int renderedSerial = -1;
+    private boolean pendingScrollToBottom = false;
     /** Single-Enter fix: Enter / Esc key state and field focus seen on the previous frame. */
     private boolean enterWasDown = false;
     private boolean escWasDown = false;
@@ -396,6 +401,8 @@ public final class MultiplayerChatUI {
             // Scrollable session chat history log
             logElement = buildHistoryElement(panel);
             panel.addUIElement(logElement).inTL(8f, LOG_TOP);
+            scrollLogElementToBottom(logElement);
+            pendingScrollToBottom = true;
 
             // Bottom input row (use Global.getSettings().createTextField for full Starsector compatibility)
             float btnW = 68f;
@@ -484,17 +491,6 @@ public final class MultiplayerChatUI {
                 }
             }
         }
-        // Scroll to the newest message at the bottom
-        try {
-            if (el.getExternalScroller() != null) {
-                float contentH = el.getHeightSoFar();
-                if (contentH > LOG_H) {
-                    el.getExternalScroller().setYOffset(contentH - LOG_H);
-                }
-            }
-        } catch (RuntimeException ignored) {
-            // Stubbed UI tests or Starsector builds without scroller offset
-        }
         return el;
     }
 
@@ -509,6 +505,24 @@ public final class MultiplayerChatUI {
             if (logElement != null) bar.removeComponent(logElement);
             logElement = buildHistoryElement(bar);
             bar.addUIElement(logElement).inTL(8f, LOG_TOP);
+            scrollLogElementToBottom(logElement);
+            pendingScrollToBottom = true;
+        } catch (RuntimeException ignored) {}
+    }
+
+    /** Pure: computes the bottom scroll Y offset so the newest chat message is always visible. */
+    public static float computeBottomScrollOffset(float contentHeight, float viewportHeight) {
+        if (Float.isNaN(contentHeight) || Float.isNaN(viewportHeight)) return 0f;
+        return Math.max(0f, contentHeight - viewportHeight);
+    }
+
+    private static void scrollLogElementToBottom(TooltipMakerAPI el) {
+        if (el == null) return;
+        try {
+            if (el.getExternalScroller() != null) {
+                float off = computeBottomScrollOffset(el.getHeightSoFar(), LOG_H);
+                el.getExternalScroller().setYOffset(off);
+            }
         } catch (RuntimeException ignored) {}
     }
 

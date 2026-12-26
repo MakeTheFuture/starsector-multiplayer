@@ -444,9 +444,25 @@ public final class CampaignSpeedAndPauseController {
             return;
         }
 
-        // Shared Speed-Up state machine: solo play (nobody else linked) is ALWAYS unrestricted!
+        // Shared Speed-Up state machine: solo play (nobody else linked) is ALWAYS unrestricted,
+        // while still reflecting vanilla pause/fast-forward state in the Players HUD icons.
         if (peers.isEmpty()) {
-            speedUpActive = false;
+            boolean vanillaFf = false;
+            boolean vanillaPaused = false;
+            try {
+                vanillaPaused = sector.isPaused();
+                vanillaFf = !vanillaPaused && ((sector.getCampaignUI() != null && sector.getCampaignUI().isFastForward())
+                        || isLocalSpeedUpRequested());
+            } catch (RuntimeException ignored) {}
+            sharedPaused = vanillaPaused;
+            speedUpActive = vanillaFf;
+            if (vanillaFf) {
+                Set<String> soloSpeed = new HashSet<String>();
+                soloSpeed.add(myId);
+                effectiveSpeedVoters = soloSpeed;
+            } else {
+                effectiveSpeedVoters = Collections.emptySet();
+            }
             restoreSpeedMult();
         } else {
             speedUpActive = c.speedUpActive && !sharedPaused;

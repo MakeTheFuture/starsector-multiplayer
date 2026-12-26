@@ -452,8 +452,9 @@ public final class FollowPartnerController {
                     try { d = me.getMoveDestination(); } catch (RuntimeException e) { d = null; }
                     Vector2f p = pf.getLocation();
                     Vector2f mineNow = me.getLocation();
+                    boolean targetInDialog = !"Flying".equals(st.get("status", "Flying"));
                     boolean recentCancelInput = (nowMs - lastLeftClickMs < 1000L) || (nowMs - lastStopKeyMs < 1000L);
-                    if (p != null && !vanillaPartnerCourse
+                    if (p != null && !vanillaPartnerCourse && !targetInDialog
                             && shouldCancelSelfSteeredFollow(
                                     d == null ? 0f : d.x, d == null ? 0f : d.y, d != null,
                                     lastSetDestination == null ? 0f : lastSetDestination.x,

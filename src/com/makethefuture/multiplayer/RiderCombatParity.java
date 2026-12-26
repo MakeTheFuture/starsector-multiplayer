@@ -171,9 +171,26 @@ public final class RiderCombatParity {
                                                       float shipY, float bottomEdgeY, float shipSpeed) {
         if (!localIsRider || alreadyPlaced) return false;
         if (battleSeconds < 0f || battleSeconds > 6f) return false;
-        if (shipSpeed > 25f) return false;
+        // Starsector spawns auto-deployed ships with forward cruising speed; allow snap during initial 0.6s spawn window.
+        if (battleSeconds > 0.6f && shipSpeed > 25f) return false;
         return shipY > bottomEdgeY + 900f;
     }
+
+    /** Pure: player-facing notice when Tab -> T command transfer targets a ship piloted by another human. */
+    public static String pilotedByOtherNotice(String pilotName) {
+        String who = (pilotName == null || pilotName.trim().isEmpty()) ? "another player" : pilotName.trim();
+        return "That ship is already piloted by " + who + ".";
+    }
+
+    /** Pure: flat stat modifier delta to align Rider's Command Points left with Host's authoritative pool. */
+    public static float computeCommandPointFlatAdjustment(float currentFlatMod, int currentLeft, int targetLeft) {
+        if (targetLeft < 0) return currentFlatMod;
+        return currentFlatMod + (float) (targetLeft - currentLeft);
+    }
+
+    private static final String RIDER_CP_MOD_ID = "mp_rider_cp";
+    private int lastHostCpSent = -1;
+    private boolean riderCpSyncedFromHost = false;
 
     /** Pure: Host accepts a reinforcement request only from a rider of this Host, in a live co-op battle. */
     public static boolean hostAcceptsReinforcementRequest(boolean localIsHost, boolean pvp, boolean inLiveBattle,
@@ -720,6 +737,32 @@ public final class RiderCombatParity {
         } catch (RuntimeException ignored) {}
     }
 
+    private static int readCommandPointsLeft(CombatEngineAPI engine) {
+        try {
+            if (engine == null || engine.getFleetManager(0) == null) return -1;
+            CombatTaskManagerAPI tm = engine.getFleetManager(0).getTaskManager(false);
+            return tm == null ? -1 : tm.getCommandPointsLeft();
+        } catch (RuntimeException e) {
+            return -1;
+        }
+    }
+
+    private static void applyCommandPoints(CombatEngineAPI engine, int targetLeft) {
+        if (targetLeft < 0 || engine == null) return;
+        try {
+            if (engine.getFleetManager(0) == null) return;
+            CombatTaskManagerAPI tm = engine.getFleetManager(0).getTaskManager(false);
+            if (tm == null || tm.getCommandPointsStat() == null) return;
+            int curLeft = tm.getCommandPointsLeft();
+            if (curLeft == targetLeft) return;
+            com.fs.starfarer.api.combat.MutableStat stat = tm.getCommandPointsStat();
+            com.fs.starfarer.api.combat.MutableStat.StatMod existing = stat.getFlatStatMod(RIDER_CP_MOD_ID);
+            float curFlat = existing == null ? 0f : existing.getValue();
+            float nextFlat = computeCommandPointFlatAdjustment(curFlat, curLeft, targetLeft);
+            stat.modifyFlat(RIDER_CP_MOD_ID, nextFlat);
+        } catch (RuntimeException ignored) {}
+    }
+
     /**
      * Bidirectional tactical order sync. Host: applies rider deltas to its authoritative task manager and
      * broadcasts the authoritative order set whenever it changes. Rider: sends local changes to the Host and
@@ -753,15 +796,20 @@ public final class RiderCombatParity {
                         + " ships=" + delta.size() + " applied=" + n + " fullAssault=" + fa);
             }
             if (changedByRider) local = captureOrders(engine, lookup);
-            boolean changed = lastOrders == null || !changedOrderKeys(lastOrders, local).isEmpty() || fa != lastFullAssault;
-            if (changed || changedByRider || now - lastOrderSentMs >= 3000L) {
+            int hostCp = readCommandPointsLeft(engine);
+            boolean cpChanged = hostCp >= 0 && hostCp != lastHostCpSent;
+            boolean changed = lastOrders == null || !changedOrderKeys(lastOrders, local).isEmpty() || fa != lastFullAssault || cpChanged;
+            if (changed || changedByRider || now - lastOrderSentMs >= 1500L) {
                 if (changed) orderRev++;
                 lastOrders = local;
                 lastFullAssault = fa;
+                lastHostCpSent = hostCp;
                 lastOrderSentMs = now;
-                session.send(CombatProtocol.msg(CB_ORDERS, c.getBattleId()).put("from", me).put("kind", "snap")
+                MultiplayerMessage snapMsg = CombatProtocol.msg(CB_ORDERS, c.getBattleId()).put("from", me).put("kind", "snap")
                         .put("rev", orderRev).put("fa", fa).put("o", encodeOrders(local))
-                        .put("acks", encodeOrders(ackStrings())));
+                        .put("acks", encodeOrders(ackStrings()));
+                if (hostCp >= 0) snapMsg.put("cp", hostCp);
+                session.send(snapMsg);
                 if (changed) {
                     log.info("Multiplayer: combat orders_sync | battleId=" + c.getBattleId() + " authority rev="
                             + orderRev + " assignments=" + local.size() + " fullAssault=" + fa);
@@ -771,6 +819,9 @@ public final class RiderCombatParity {
         }
 
         // Rider.
+        if (!riderCpSyncedFromHost && readCommandPointsLeft(engine) == 0) {
+            applyCommandPoints(engine, 5);
+        }
         boolean appliedSnap = false;
         for (MultiplayerMessage m : msgs) {
             if (!"snap".equals(m.get("kind", ""))) continue;
@@ -778,6 +829,11 @@ public final class RiderCombatParity {
             long rev = m.getLong("rev", 0L);
             if (rev < lastAppliedOrderRev) continue;
             lastAppliedOrderRev = rev;
+            int hostCp = m.getInt("cp", -1);
+            if (hostCp >= 0) {
+                riderCpSyncedFromHost = true;
+                applyCommandPoints(engine, hostCp);
+            }
             Map<String, String> snap = decodeOrders(m.get("o", ""));
             // Keep local edits the Host has not answered yet.
             Map<String, String> apply = new LinkedHashMap<String, String>();

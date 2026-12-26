@@ -21,6 +21,9 @@ import java.util.Map;
 public final class PvpFleetStrength {
     private PvpFleetStrength() {}
 
+    /** Disabled for 1.1.0 live combat; scheduled for redesign after 1.1.1 (code and unit tests kept intact). */
+    public static final boolean ENABLED_FOR_RELEASE = false;
+
     /** Conservative right edge of the vanilla bottom-left ship status panel, in UI units. */
     public static final float LEFT_HUD_RIGHT = 560f;
     /** Top of the bottom-centre FPS readout, in UI units from the bottom. */

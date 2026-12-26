@@ -147,6 +147,22 @@ public class CombatLockdownPlugin extends BaseEveryFrameCombatPlugin {
                 session.setHostInCombat(true);
             }
             session.advance();
+            for (String chatLine : session.drainChatLines()) {
+                if (chatLine != null && !chatLine.trim().isEmpty()) {
+                    try {
+                        if (engine.getCombatUI() != null) engine.getCombatUI().addMessage(0, "[Chat] " + chatLine);
+                    } catch (RuntimeException ignored) {}
+                }
+            }
+            String kickMsg = session.consumeLastKickMessage();
+            if (!kickMsg.isEmpty()) {
+                try {
+                    if (engine.getCombatUI() != null) {
+                        engine.getCombatUI().addMessage(0, "Multiplayer: " + kickMsg);
+                    }
+                    MultiplayerChatUI.recordSystemNotice(kickMsg);
+                } catch (RuntimeException ignored) {}
+            }
             try {
                 // Combat-safe Host disconnect grace timer: held while in combat, resume is still detected.
                 RiderHostDisconnectController.get().advanceDuringCombat();

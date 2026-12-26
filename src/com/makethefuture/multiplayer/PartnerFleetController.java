@@ -590,7 +590,9 @@ public final class PartnerFleetController {
         f.getMemoryWithoutUpdate().set(MemFlags.FLEET_IGNORED_BY_OTHER_FLEETS, true);
         f.getMemoryWithoutUpdate().set(MemFlags.FLEET_BUSY, true);
         f.getMemoryWithoutUpdate().set(MemFlags.MEMORY_KEY_MAKE_NON_HOSTILE, true);
+        f.getMemoryWithoutUpdate().set(MemFlags.MEMORY_KEY_NO_REP_IMPACT, true);
         f.getMemoryWithoutUpdate().set(PARTNER_FLAG, true);
+        try { f.setNoEngaging(999999f); } catch (RuntimeException ignored) {}
         if (peerId != null && !peerId.isEmpty()) f.getMemoryWithoutUpdate().set(PEER_ID_KEY, peerId);
         if (MultiplayerConfig.get().isAlwaysShowPartner()) {
             f.getStats().getDetectedRangeMod().modifyFlat(VISIBLE_MOD, ALWAYS_VISIBLE_RANGE);
@@ -610,8 +612,17 @@ public final class PartnerFleetController {
         if (old != null) old.removeEntity(fleet);
         target.addEntity(fleet);
         fleet.setContainingLocation(target);
-        Sample s = samples.isEmpty() ? null : samples.get(samples.size() - 1);
-        if (s != null) fleet.setLocation(s.x, s.y);
+        // Drop any pre-jump samples from the old location so interpolation never blends old-system coords into hyperspace.
+        Sample latest = samples.isEmpty() ? null : samples.get(samples.size() - 1);
+        samples.clear();
+        timeline.reset();
+        float nx = lastFleetState != null ? lastFleetState.x : (latest != null ? latest.x : 0f);
+        float ny = lastFleetState != null ? lastFleetState.y : (latest != null ? latest.y : 0f);
+        float nfacing = lastFleetState != null ? lastFleetState.facing : (latest != null ? latest.facing : 0f);
+        fleet.setLocation(nx, ny);
+        fleet.setFacing(nfacing);
+        fleet.setVelocity(0f, 0f);
+        samples.add(new Sample(System.currentTimeMillis(), nx, ny, 0f, 0f, nfacing));
         configure(fleet);
     }
 

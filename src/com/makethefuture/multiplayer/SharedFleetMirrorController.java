@@ -774,9 +774,18 @@ public final class SharedFleetMirrorController {
         }
     }
 
+    private static boolean isEjectOrConfirmModalOpen(SectorAPI sector) {
+        try {
+            CampaignUIAPI ui = sector.getCampaignUI();
+            return ui != null && ui.isShowingDialog() && ui.getCurrentInteractionDialog() == null;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     /** Detects opening/closing of F Fleet, I Cargo, O Officers (FLEET/CARGO core tabs) and drives the lock. */
     private void manageLocalEditor(SectorAPI sector, MultiplayerSession session, boolean host, boolean active) {
-        boolean open = managedTabOpen(sector);
+        boolean open = managedTabOpen(sector) || (managedTabWasOpen && isEjectOrConfirmModalOpen(sector));
         String me = host ? SharedFleetProtocol.HOST_PEER_ID : session.getMyPeerId();
         if (open && !managedTabWasOpen) {
             managedTabWasOpen = true;
@@ -890,11 +899,11 @@ public final class SharedFleetMirrorController {
             }
         } else if (rider) {
             if (SharedFleetProtocol.SHARED_FLEET_SYNC.equals(type)) {
-                boolean holds;
-                synchronized (this) { holds = localHoldsLock; }
+                boolean holdsOrPending;
+                synchronized (this) { holdsOrPending = localHoldsLock || lockRequested; }
                 Snapshot s = SharedFleetProtocol.decodeSnapshot(m.get("snap", ""));
                 synchronized (this) { riderMirror = s; }
-                if (holds) return; // never overwrite the editor's in-progress changes
+                if (holdsOrPending) return; // never overwrite the editor's in-progress changes
                 apply(sector.getPlayerFleet(), s, true);
                 RiderFleetController.get().reapplyRiderModifiers();
                 log.info("Multiplayer: rider mirror applied | seq=" + s.seq + " ships=" + s.shipCount()

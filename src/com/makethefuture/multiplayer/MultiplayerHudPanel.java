@@ -40,7 +40,7 @@ import com.fs.starfarer.api.util.Misc;
 public final class MultiplayerHudPanel {
     private static final Logger log = Global.getLogger(MultiplayerHudPanel.class);
 
-    public static final float PANEL_WIDTH = 700f;
+    public static final float PANEL_WIDTH = 736f;
     public static final float MINIMIZED_SIZE = 22f;
     /** 0.10.1: top summary line ("Players (N)  |  Colonies: K") above the column headings. */
     public static final float HEADER_HEIGHT = 16f;
@@ -49,14 +49,18 @@ public final class MultiplayerHudPanel {
     public static final float ROW_HEIGHT_COMPACT = 20f;
     public static final float SUMMARY_HEIGHT = 0f;
     public static final float PAD_TOP_BOTTOM = 10f;
-    /** 1.1.0: compact one-line time-control footer under the player rows. */
-    public static final float FOOTER_HEIGHT = 16f;
+    /** 1.1.0: duplicate time-control footer removed; bottom-center banner + per-player icons carry time state. */
+    public static final float FOOTER_HEIGHT = 0f;
     /** 1.1.0: width of each narrow time-control icon column (Pause/Play and Speed-Up). */
     public static final float TIME_ICON_W = 18f;
-    /** 1.1.0: width reserved left of each player name for the fleet-captain / co-pilot icon. */
-    public static final float ROLE_ICON_W = 14f;
-    /** 1.1.0: extra indent for ride-along co-pilot rows. */
-    public static final float RIDER_INDENT = 8f;
+    /** 1.1.0: width reserved left of each player name for the vanilla role sprite icon. */
+    public static final float ROLE_ICON_W = 16f;
+    /** 1.1.0: vanilla Starsector role sprites for the 3-icon role system in the Players HUD. */
+    public static final String SPRITE_ROLE_HOST = "graphics/icons/intel/important_accepted_mission20.png";
+    public static final String SPRITE_ROLE_OWN_FLEET = "graphics/icons/reports/fleet24b.png";
+    public static final String SPRITE_ROLE_RIDER = "graphics/icons/reports/officers24.png";
+    /** 1.1.0: extra indent for ride-along co-pilot rows (leaves room for crisp GL right-angle tree connector). */
+    public static final float RIDER_INDENT = 11f;
     public static final float MARGIN_RIGHT = 8f;
     /** Top-right corner margin matching MARGIN_RIGHT so the Players panel stays tucked in the corner. */
     /** Clears Starsector's top-center status ('Game paused') and top-right version/FPS strip at 100%/125%/150% scaling. */
@@ -316,8 +320,8 @@ public final class MultiplayerHudPanel {
             this.wSpeed = TIME_ICON_W;
             float fixed = wDist + wCred + wSup + wShip + wPing + wPause + wSpeed;
             float flex = Math.max(120f, innerW - fixed);
-            float statusW = Math.min(Math.max(80f, Math.round(flex * 0.28f)), flex * 0.36f);
-            float playerW = Math.round((flex - statusW) * 0.58f);
+            float statusW = Math.min(Math.max(76f, Math.round(flex * 0.25f)), flex * 0.32f);
+            float playerW = Math.round((flex - statusW) * 0.64f);
             float locW = Math.max(36f, flex - statusW - playerW);
             this.wPlayer = playerW;
             this.wStatus = statusW;
@@ -712,20 +716,32 @@ public final class MultiplayerHudPanel {
         return playerRowHoverTooltip(r, overNameCell, false, "");
     }
 
-    /** Pure: hover tooltip for a player row, switching Own Fleet targets to "Click to trade with ..." for riders. */
+    /** Pure: plain-English role label for the 3-icon role system ("Host", "Own Fleet", or "Ride-Along"). */
+    public static String roleLabel(PlayerRow r) {
+        if (r == null) return "";
+        if (isRiderRow(r)) return "Ride-Along";
+        if (isRoomHost(r)) return "Host";
+        return "Own Fleet";
+    }
+
+    /** Pure: hover tooltip for a player row, including plain-English role + click-to-navigate/trade hint + alerts. */
     public static String playerRowHoverTooltip(PlayerRow r, boolean overNameCell, boolean localIsRider, String localRiderOf) {
         if (r == null || "_waiting".equals(r.peerId)) return null;
+        String role = roleLabel(r);
         String alert = com.makethefuture.multiplayer.net.MultiplayerQolProtocol.formatAlertTooltip(r.name, r.distress, r.fuelRatio, r.supplyRatio);
         if (!r.isLocal && overNameCell) {
             if (localIsRider) {
                 if (com.makethefuture.multiplayer.net.SharedFleetProtocol.riderMayOpenPartnerMenu(r.peerId, r.riderOf, localRiderOf)) {
-                    String action = "Click to trade with " + r.name;
+                    String action = role + " — Click to trade with " + r.name;
                     return alert.isEmpty() ? action : (action + " (" + alert + ")");
                 }
-                return alert.isEmpty() ? null : alert;
+                return alert.isEmpty() ? (r.name + " (" + role + ")") : (role + " — " + alert);
             }
-            String nav = "Click to set course to " + r.name;
+            String nav = role + " — Click to set course to " + r.name;
             return alert.isEmpty() ? nav : (nav + " (" + alert + ")");
+        }
+        if (overNameCell) {
+            return alert.isEmpty() ? (r.name + " (" + role + ")") : (r.name + " (" + role + ") — " + alert);
         }
         return alert.isEmpty() ? null : alert;
     }
@@ -975,15 +991,8 @@ public final class MultiplayerHudPanel {
                 localSummary.credits, localSummary.ships, localSummary.colonies, selfFuel, selfSup, selfSos),
                 myPeerId, selfRiderOf), selfSupplies, selfSupplyDays));
 
-        // Rows 1..N: ALL connected remote peers
+        // Rows 1..N: ALL connected remote peers (never inject a fake "Room <code> Waiting" row).
         List<MultiplayerSession.RemotePeer> peers = session.getRemotePeers();
-        if (peers.isEmpty() && session.isHosting()) {
-            String code = session.getHelperRoomCode();
-            String waitLabel = (code != null && !code.isEmpty()) ? ("Room " + code) : "Waiting...";
-            rows.add(withPeerId(new PlayerRow(waitLabel, "Waiting", false, false,
-                    false, false, "Open Lobby", "--", "--", ConnectionQuality.Level.GOOD,
-                    -1L, -1, -1), "_waiting"));
-        }
         for (MultiplayerSession.RemotePeer rp : peers) {
             boolean inBattle = LocalFleetState.IN_COMBAT.equalsIgnoreCase(rp.status);
             boolean peerFollowing = rp.lastState != null && rp.lastState.getBool("fol", false);
@@ -1147,16 +1156,12 @@ public final class MultiplayerHudPanel {
     }
 
     /**
-     * Name cell text: riders nested under their parent fleet get a tree branch prefix;
-     * the actual network room Host gets an explicit compact "[Host]" badge with early name truncation
-     * so "[Host]" is always visible and never clips at 100%, 125%, or 150% scaling.
+     * Name cell text: 1.1.0 uses the 3-icon role system (gold crown for Host, cyan ship chevron for Own Fleet,
+     * GL tree connector + co-pilot icon for Ride-Along) so every player gets full name width with no "[Host]" suffix.
      */
     public static String rowNameText(PlayerRow r) {
         if (r == null) return "";
-        // 1.1.0: rider rows are marked by indent + a drawn co-pilot icon, never a text branch glyph.
-        if (r.riderChild) return r.name;
-        if (isRoomHost(r)) return clip(r.name, 8) + " [Host]";
-        return r.name;
+        return r.name == null ? "" : r.name;
     }
 
     /** Host first, then peers ordered by peer id, so every window numbers duplicate names identically. */
@@ -1339,7 +1344,7 @@ public final class MultiplayerHudPanel {
                 y += ROW_HEIGHT;
                 continue;
             }
-            String nameCell = isRoomHost(r) && !r.riderChild ? rowNameText(r) : clip(rowNameText(r), 15);
+            String nameCell = clip(rowNameText(r), 20);
             float nameIndent = nameIndent(r);
             addCell(p, lay.xPlayer + nameIndent, y, Math.max(20f, lay.wPlayer - nameIndent), ROW_HEIGHT, nameCell, rowNameColor(r), Fonts.DEFAULT_SMALL);
             addCell(p, lay.xStatus, y, lay.wStatus, ROW_HEIGHT, clip(statusText, 12), displayStatusColor(r), Fonts.DEFAULT_SMALL);
@@ -1354,8 +1359,7 @@ public final class MultiplayerHudPanel {
             }
             y += ROW_HEIGHT;
         }
-        addCell(p, lay.xPlayer, y, Math.max(60f, lay.minBtnX - lay.xPlayer - 4f), FOOTER_HEIGHT,
-                tv.footer, FOOTER_COLOR, Fonts.DEFAULT_SMALL);
+        // Duplicate consensus footer removed in 1.1.0 (bottom-center status banner + per-player icons cover time state).
 
         p.getPosition().inTR(MARGIN_RIGHT, MARGIN_TOP);
         screen.addComponent(p);
@@ -1788,21 +1792,41 @@ public final class MultiplayerHudPanel {
                         boolean rider = isRiderRow(rr);
                         float ix = x + lay.xPlayer + 5f + (rider ? RIDER_INDENT : 0f);
                         if (rider) {
-                            GL11.glColor4f(0.55f, 0.72f, 0.80f, 0.85f * a);
-                            GL11.glLineWidth(1.4f);
+                            // Crisp GL right-angle tree connector (└) under parent fleet row
+                            float spineX = x + lay.xPlayer + 5f;
+                            GL11.glColor4f(0.45f, 0.68f, 0.78f, 0.80f * a);
+                            GL11.glLineWidth(1.25f);
                             GL11.glBegin(GL11.GL_LINE_STRIP);
-                            GL11.glVertex2f(ix - 3.5f, rcy - 3.5f); GL11.glVertex2f(ix, rcy + 0.5f); GL11.glVertex2f(ix + 3.5f, rcy - 3.5f);
+                            GL11.glVertex2f(spineX, rcy + ROW_HEIGHT * 0.45f);
+                            GL11.glVertex2f(spineX, rcy);
+                            GL11.glVertex2f(ix - 5f, rcy);
                             GL11.glEnd();
-                            GL11.glBegin(GL11.GL_LINE_STRIP);
-                            GL11.glVertex2f(ix - 3.5f, rcy + 0.5f); GL11.glVertex2f(ix, rcy + 4.5f); GL11.glVertex2f(ix + 3.5f, rcy + 0.5f);
-                            GL11.glEnd();
+                            // Vanilla officer sprite for Ride-Along Co-Pilot (GL double-chevron fallback)
+                            if (!drawVanillaRoleSprite(SPRITE_ROLE_RIDER, ix, rcy, 14f, a)) {
+                                GL11.glColor4f(0.55f, 0.78f, 0.88f, 0.92f * a);
+                                GL11.glLineWidth(1.4f);
+                                GL11.glBegin(GL11.GL_LINE_STRIP);
+                                GL11.glVertex2f(ix - 3.5f, rcy - 3.5f); GL11.glVertex2f(ix, rcy + 0.5f); GL11.glVertex2f(ix + 3.5f, rcy - 3.5f);
+                                GL11.glEnd();
+                                GL11.glBegin(GL11.GL_LINE_STRIP);
+                                GL11.glVertex2f(ix - 3.5f, rcy + 0.5f); GL11.glVertex2f(ix, rcy + 4.5f); GL11.glVertex2f(ix + 3.5f, rcy + 0.5f);
+                                GL11.glEnd();
+                            }
+                        } else if (isRoomHost(rr)) {
+                            // Vanilla mission star sprite for Room Host (GL gold crown fallback)
+                            if (!drawVanillaRoleSprite(SPRITE_ROLE_HOST, ix, rcy, 14f, a)) {
+                                drawHostCrown(ix, rcy, a);
+                            }
                         } else {
-                            GL11.glColor4f(0.70f, 0.90f, 1.0f, 0.95f * a);
-                            GL11.glBegin(GL11.GL_TRIANGLES);
-                            GL11.glVertex2f(ix, rcy + 5f);
-                            GL11.glVertex2f(ix - 4f, rcy - 4f);
-                            GL11.glVertex2f(ix + 4f, rcy - 4f);
-                            GL11.glEnd();
+                            // Vanilla fleet sprite for Own-Fleet Guest (GL cyan chevron fallback)
+                            if (!drawVanillaRoleSprite(SPRITE_ROLE_OWN_FLEET, ix, rcy, 14f, a)) {
+                                GL11.glColor4f(0.50f, 0.88f, 1.0f, 0.95f * a);
+                                GL11.glBegin(GL11.GL_TRIANGLES);
+                                GL11.glVertex2f(ix, rcy + 5f);
+                                GL11.glVertex2f(ix - 4f, rcy - 4f);
+                                GL11.glVertex2f(ix + 4f, rcy - 4f);
+                                GL11.glEnd();
+                            }
                         }
                         int pi = pauseColumnIcon(rider, time.paused, time.pauseVote(rr.peerId));
                         float pcx = x + lay.xPause + lay.wPause * 0.5f;
@@ -1831,18 +1855,62 @@ public final class MultiplayerHudPanel {
                     GL11.glLineWidth(1f);
                 }
 
-                // Top-right minimize triangle (points up-right to collapse)
-                float mx = x + lay.minBtnX + lay.minBtnW * 0.5f;
+                // Top-right minimize triangle: aligned vertically with MinimizedPlugin's 22x22 top-right button so toggling never shifts vertically
+                float mx = (x + w) - MINIMIZED_SIZE * 0.5f;
+                float minCy = (y + h) - MINIMIZED_SIZE * 0.5f;
                 GL11.glColor4f(0.60f, 0.88f, 0.98f, 0.92f * a);
                 GL11.glBegin(GL11.GL_TRIANGLES);
-                GL11.glVertex2f(mx - 4.5f, cy + 3.5f);
-                GL11.glVertex2f(mx + 4.5f, cy + 3.5f);
-                GL11.glVertex2f(mx + 4.5f, cy - 4.5f);
+                GL11.glVertex2f(mx - 4.5f, minCy + 3.5f);
+                GL11.glVertex2f(mx + 4.5f, minCy + 3.5f);
+                GL11.glVertex2f(mx + 4.5f, minCy - 4.5f);
                 GL11.glEnd();
             } finally {
                 GL11.glPopAttrib();
             }
         }
+    }
+
+    /**
+     * Draws a vanilla Starsector icon sprite centered at (cx, cy), scaled to {@code size}x{@code size} UI units.
+     * Re-enables GL_TEXTURE_2D for the sprite draw and restores GL_TEXTURE_2D disabled for subsequent GL primitives.
+     * Returns false if the sprite is unavailable (e.g. headless unit tests), allowing the GL fallback to run.
+     */
+    private static boolean drawVanillaRoleSprite(String path, float cx, float cy, float size, float alpha) {
+        if (path == null || path.isEmpty()) return false;
+        try {
+            com.fs.starfarer.api.graphics.SpriteAPI sp = Global.getSettings().getSprite(path);
+            if (sp == null) return false;
+            sp.setSize(size, size);
+            sp.setAlphaMult(alpha);
+            GL11.glEnable(GL11.GL_TEXTURE_2D);
+            try {
+                sp.renderAtCenter(cx, cy);
+            } finally {
+                GL11.glDisable(GL11.GL_TEXTURE_2D);
+            }
+            return true;
+        } catch (Throwable ignored) {
+            GL11.glDisable(GL11.GL_TEXTURE_2D);
+            return false;
+        }
+    }
+
+    /** Crisp gold crown icon fallback for the Room Host in the 3-icon role system. */
+    private static void drawHostCrown(float cx, float cy, float a) {
+        GL11.glColor4f(1.0f, 0.82f, 0.29f, 0.96f * a);
+        // Base band
+        GL11.glBegin(GL11.GL_QUADS);
+        GL11.glVertex2f(cx - 4.5f, cy - 4.0f);
+        GL11.glVertex2f(cx + 4.5f, cy - 4.0f);
+        GL11.glVertex2f(cx + 4.5f, cy - 1.5f);
+        GL11.glVertex2f(cx - 4.5f, cy - 1.5f);
+        GL11.glEnd();
+        // Three crown points (left, center tall, right)
+        GL11.glBegin(GL11.GL_TRIANGLES);
+        GL11.glVertex2f(cx - 4.5f, cy - 1.5f); GL11.glVertex2f(cx - 4.5f, cy + 3.0f); GL11.glVertex2f(cx - 1.5f, cy - 1.5f);
+        GL11.glVertex2f(cx - 2.2f, cy - 1.5f); GL11.glVertex2f(cx, cy + 4.8f);       GL11.glVertex2f(cx + 2.2f, cy - 1.5f);
+        GL11.glVertex2f(cx + 1.5f, cy - 1.5f); GL11.glVertex2f(cx + 4.5f, cy + 3.0f); GL11.glVertex2f(cx + 4.5f, cy - 1.5f);
+        GL11.glEnd();
     }
 
     private static void drawPauseBars(float cx, float cy, float k) {
