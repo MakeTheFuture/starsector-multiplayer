@@ -782,11 +782,60 @@ public final class RiderFleetController {
             } catch (RuntimeException ignored) {}
         }
 
+        // 2b. Returning rider: offer the rejoin choice once the Host has reported the remembered ship.
+        maybeShowRejoinChoiceOnGuest(sector, session);
+
         // 3. Enforce ship-ownership isolation & detect refit changes on the guest's assigned rider ship.
         long now = System.currentTimeMillis();
         if (localAssignmentApplied && now - lastRefitCheckMs >= 400L) {
             lastRefitCheckMs = now;
             enforceGuestOwnershipAndSyncRefit(pf, session);
+        }
+    }
+
+    private RiderRejoinChoiceDialogPlugin activeRejoinChoiceDialog = null;
+    private boolean rejoinChoiceOffered = false;
+    private boolean rejoinChoiceWasLinked = false;
+
+    /**
+     * Guest side: once per connection, a rider whose remembered ship status is anything other than NONE
+     * is shown the rejoin choice dialog. First-time riders (NONE) and Own Fleet guests never see it.
+     */
+    private void maybeShowRejoinChoiceOnGuest(SectorAPI sector, MultiplayerSession session) {
+        boolean linked = session != null && session.isLinked() && !session.isHostSide();
+        if (!linked) {
+            if (rejoinChoiceWasLinked) {
+                rejoinChoiceOffered = false;
+                activeRejoinChoiceDialog = null;
+            }
+            rejoinChoiceWasLinked = false;
+            return;
+        }
+        rejoinChoiceWasLinked = true;
+        if (activeRejoinChoiceDialog != null) {
+            CampaignUIAPI openUi = sector.getCampaignUI();
+            if (openUi == null || openUi.getCurrentInteractionDialog() == null) {
+                if (!activeRejoinChoiceDialog.wasDecided()) {
+                    // Closed without choosing: keep the current Host-assigned ship.
+                    session.setRiderRejoinChoice(RiderRejoinChoiceDialogPlugin.CHOICE_HOST_ASSIGN);
+                    log.info("Multiplayer: rider rejoin choice closed without a pick, keeping the Host-assigned ship");
+                }
+                activeRejoinChoiceDialog = null;
+            }
+            return;
+        }
+        if (rejoinChoiceOffered) return;
+        RememberedShipStatus st = session.getRiderRejoinStatus();
+        if (!RiderRejoinChoiceDialogPlugin.shouldOffer(st)) return;
+        CampaignUIAPI ui = sector.getCampaignUI();
+        if (ui == null || ui.isShowingDialog() || ui.isShowingMenu() || sector.getPlayerFleet() == null) return;
+        RiderRejoinChoiceDialogPlugin d = new RiderRejoinChoiceDialogPlugin(st);
+        if (ui.showInteractionDialog(d, sector.getPlayerFleet())) {
+            activeRejoinChoiceDialog = d;
+            rejoinChoiceOffered = true;
+            log.info("Multiplayer: rider rejoin choice shown, remembered=" + st.status
+                    + (st.shipName == null || st.shipName.isEmpty() ? "" : " ship='" + st.shipName + "'")
+                    + " rejoinEnabled=" + RiderRejoinChoiceDialogPlugin.rejoinEnabled(st));
         }
     }
 

@@ -2085,6 +2085,7 @@ public final class MultiplayerSession {
     /** Guest side: after HELLO_ACK, a rider guest asks the Host for the status of its remembered ship. */
     private void sendRiderRejoinCheckLocked() {
         riderRejoinStatus = new com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus();
+        riderRejoinChoice = "";
         if (isHostSide() || hostLink == null || !hostLink.isOpen()) return;
         if (!com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equalsIgnoreCase(MultiplayerConfig.get().guestStartChoice)) return;
         com.makethefuture.multiplayer.net.RiderProtocol.RiderRejoinCheck chk =
@@ -2100,6 +2101,18 @@ public final class MultiplayerSession {
     public com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus getRiderRejoinStatus() {
         com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus s = riderRejoinStatus;
         return s == null ? new com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus() : s;
+    }
+
+    /** Guest side: the returning rider's pick in the rejoin choice dialog (empty until chosen). */
+    private volatile String riderRejoinChoice = "";
+
+    public String getRiderRejoinChoice() {
+        String c = riderRejoinChoice;
+        return c == null ? "" : c;
+    }
+
+    public void setRiderRejoinChoice(String choice) {
+        riderRejoinChoice = choice == null ? "" : choice;
     }
 
     /** Stores a remembered-ship status received from the Host. */
