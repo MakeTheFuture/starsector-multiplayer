@@ -218,6 +218,10 @@ public final class MultiplayerMenuUI {
     private static final Object BTN_FLEET_IMPORT = "fleet_import";
     private static final Object BTN_FLEET_CLONE = "fleet_clone";
     private static final Object BTN_FLEET_RIDER = "fleet_rider";
+    private static final Object BTN_JOIN_MODE_OWN = "join_mode_own";
+    static final String OWN_FLEET_SUMMARY = "Command your own fleet alongside the Host.";
+    static final String RIDE_FLEET_SUMMARY = "Pilot a ship inside the Host's fleet.";
+    private static final Object BTN_JOIN_MODE_RIDE = "join_mode_ride";
     private static final Object BTN_FLEET_RIDER_SHIP_CYCLE = "fleet_rider_ship_cycle";
     private static final Object BTN_FLEET_IMPORT_CYCLE = "fleet_import_cycle";
     private static final Object BTN_HOST = "host";
@@ -265,6 +269,8 @@ public final class MultiplayerMenuUI {
     private String joinCode = "";
     private String joinPassword = "";
     private String joinFleetChoice = "clone"; // "fresh", "import", "clone", or "rider"
+    /** Last Own Fleet sub-choice, restored when the player switches back from Ride in Host's Fleet. */
+    private String lastOwnFleetChoice = "clone";
     private String joinImportSave = "";
     private String joinRiderShipPref = "";
     private String joinNote = "";
@@ -1296,48 +1302,63 @@ public final class MultiplayerMenuUI {
                 right.addPara("Pick a game on the left, or enter a Room Code below.", Misc.getGrayColor(), 4f);
             }
 
-            // Pre-join Starting Fleet picker (replaces post-join popup dialog)
-            headingWithIcon(right, "graphics/icons/intel/log_ships.png", "Starting Fleet", 6f, fw);
-            float btnW = (float) Math.floor((fw - 12f) / 3f);
-            CustomPanelAPI fleetRow = Global.getSettings().createCustom(fw, 24f, new RowActionPlugin());
-            TooltipMakerAPI fb = fleetRow.createUIElement(fw, 24f, false);
-            ButtonAPI bFresh = styledButton(fb, "Fresh", BTN_FLEET_FRESH, btnW, 22f, 0f, "fresh".equals(joinFleetChoice), false);
-            ButtonAPI bImport = styledButton(fb, "Import", BTN_FLEET_IMPORT, btnW, 22f, 0f, "import".equals(joinFleetChoice), false);
-            ButtonAPI bClone = styledButton(fb, "Clone", BTN_FLEET_CLONE, btnW, 22f, 0f, "clone".equals(joinFleetChoice), false);
-            addHoverTooltip(fb, bFresh, "Start fresh with a light Wolf frigate, starter supplies, fuel, and credits.");
-            addHoverTooltip(fb, bImport, "Bring your own fleet, crew, and cargo from one of your local saves.");
-            addHoverTooltip(fb, bClone, "Start with a copy of the Host's current fleet.");
-            bImport.getPosition().rightOfMid(bFresh, 6f);
-            bClone.getPosition().rightOfMid(bImport, 6f);
-            fleetRow.addUIElement(fb).inTL(0f, 0f);
-            right.addCustom(fleetRow, 4f).getPosition().setSize(fw, 24f);
-            ButtonAPI bRider = styledButton(right, "Ride in Host's Fleet", BTN_FLEET_RIDER, fw, 22f, 3f,
-                    com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equals(joinFleetChoice), false);
-            addHoverTooltip(right, bRider, "Co-pilot one ship inside the Host's fleet. The Host flies on the campaign map and you automatically join every battle aboard your assigned ship.");
+            // Two-step Join Mode picker: step 1 picks the Join Mode, step 2 shows only that mode's sub-options.
+            boolean rideMode = com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equals(joinFleetChoice);
+            headingWithIcon(right, "graphics/icons/intel/log_ships.png", "Join Mode", 6f, fw);
+            float modeW = (float) Math.floor((fw - 6f) / 2f);
+            CustomPanelAPI modeRow = Global.getSettings().createCustom(fw, 24f, new RowActionPlugin());
+            TooltipMakerAPI mb = modeRow.createUIElement(fw, 24f, false);
+            ButtonAPI bOwn = styledButton(mb, "Own Fleet", BTN_JOIN_MODE_OWN, modeW, 22f, 0f, !rideMode, false);
+            ButtonAPI bRide = styledButton(mb, "Ride in Host's Fleet", BTN_JOIN_MODE_RIDE, fw - 6f - modeW, 22f, 0f, rideMode, false);
+            addHoverTooltip(mb, bOwn, OWN_FLEET_SUMMARY);
+            addHoverTooltip(mb, bRide, RIDE_FLEET_SUMMARY);
+            bRide.getPosition().rightOfMid(bOwn, 6f);
+            modeRow.addUIElement(mb).inTL(0f, 0f);
+            right.addCustom(modeRow, 4f).getPosition().setSize(fw, 24f);
+            right.addPara("Own Fleet: " + OWN_FLEET_SUMMARY, rideMode ? Misc.getGrayColor() : Misc.getHighlightColor(), 3f);
+            right.addPara("Ride in Host's Fleet: " + RIDE_FLEET_SUMMARY, rideMode ? Misc.getHighlightColor() : Misc.getGrayColor(), 1f);
 
-            if ("fresh".equals(joinFleetChoice)) {
-                right.addPara("Start with a small new fleet (Wolf frigate, supplies, fuel, credits).", Misc.getGrayColor(), 2f);
-            } else if ("import".equals(joinFleetChoice)) {
-                List<MultiplayerHelperClient.Save> localSaves = selectableSaves(snap);
-                if (localSaves.isEmpty()) {
-                    right.addPara("No local saves found to import.", Misc.getNegativeHighlightColor(), 2f);
-                } else {
-                    MultiplayerHelperClient.Save chosen = findSaveByName(localSaves, joinImportSave);
-                    if (chosen == null) {
-                        chosen = localSaves.get(0);
-                        joinImportSave = chosen.name;
+            if (!rideMode) {
+                right.addPara("Starting Fleet", Misc.getHighlightColor(), 5f);
+                float btnW = (float) Math.floor((fw - 12f) / 3f);
+                CustomPanelAPI fleetRow = Global.getSettings().createCustom(fw, 24f, new RowActionPlugin());
+                TooltipMakerAPI fb = fleetRow.createUIElement(fw, 24f, false);
+                ButtonAPI bFresh = styledButton(fb, "Fresh", BTN_FLEET_FRESH, btnW, 22f, 0f, "fresh".equals(joinFleetChoice), false);
+                ButtonAPI bImport = styledButton(fb, "Import", BTN_FLEET_IMPORT, btnW, 22f, 0f, "import".equals(joinFleetChoice), false);
+                ButtonAPI bClone = styledButton(fb, "Clone", BTN_FLEET_CLONE, btnW, 22f, 0f, "clone".equals(joinFleetChoice), false);
+                addHoverTooltip(fb, bFresh, "Start fresh with a light Wolf frigate, starter supplies, fuel, and credits.");
+                addHoverTooltip(fb, bImport, "Bring your own fleet, crew, and cargo from one of your local saves.");
+                addHoverTooltip(fb, bClone, "Start with a copy of the Host's current fleet.");
+                bImport.getPosition().rightOfMid(bFresh, 6f);
+                bClone.getPosition().rightOfMid(bImport, 6f);
+                fleetRow.addUIElement(fb).inTL(0f, 0f);
+                right.addCustom(fleetRow, 3f).getPosition().setSize(fw, 24f);
+
+                if ("fresh".equals(joinFleetChoice)) {
+                    right.addPara("Start with a small new fleet (Wolf frigate, supplies, fuel, credits).", Misc.getGrayColor(), 2f);
+                } else if ("import".equals(joinFleetChoice)) {
+                    List<MultiplayerHelperClient.Save> localSaves = selectableSaves(snap);
+                    if (localSaves.isEmpty()) {
+                        right.addPara("No local saves found to import.", Misc.getNegativeHighlightColor(), 2f);
+                    } else {
+                        MultiplayerHelperClient.Save chosen = findSaveByName(localSaves, joinImportSave);
+                        if (chosen == null) {
+                            chosen = localSaves.get(0);
+                            joinImportSave = chosen.name;
+                        }
+                        String saveLabel = "Import Save: " + shorten(captainOf(chosen), 20)
+                                + (localSaves.size() > 1 ? "  (" + (localSaves.indexOf(chosen) + 1) + "/" + localSaves.size() + ")" : "");
+                        styledButton(right, saveLabel, BTN_FLEET_IMPORT_CYCLE, fw, 22f, 3f, false, false);
                     }
-                    String saveLabel = "Import Save: " + shorten(captainOf(chosen), 20)
-                            + (localSaves.size() > 1 ? "  (" + (localSaves.indexOf(chosen) + 1) + "/" + localSaves.size() + ")" : "");
-                    styledButton(right, saveLabel, BTN_FLEET_IMPORT_CYCLE, fw, 22f, 3f, false, false);
+                } else {
+                    right.addPara("Keep a copy of the Host's starting fleet.", Color.WHITE, 2f);
                 }
-            } else if (com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equals(joinFleetChoice)) {
+            } else {
+                right.addPara("Your Ship", Misc.getHighlightColor(), 5f);
                 right.addPara("Pilot one ship inside the Host's fleet with no separate fleet upkeep.", Misc.getPositiveHighlightColor(), 2f);
                 String shipLabel = "Rider Ship: " + com.makethefuture.multiplayer.net.RiderProtocol.shipPreferenceLabel(joinRiderShipPref);
                 ButtonAPI bShip = styledButton(right, shipLabel, BTN_FLEET_RIDER_SHIP_CYCLE, fw, 22f, 3f, false, false);
                 addHoverTooltip(right, bShip, "Choose which ship class you prefer to pilot inside the Host's fleet. Auto picks the smallest available non-flagship.");
-            } else {
-                right.addPara("Keep a copy of the Host's starting fleet.", Color.WHITE, 2f);
             }
         }
 
@@ -1900,17 +1921,28 @@ public final class MultiplayerMenuUI {
             else if (hostMaxPlayers == 2) hostMaxPlayers = 3;
             else hostMaxPlayers = 4;
             buildOverlayContents();
+        } else if (BTN_JOIN_MODE_OWN.equals(buttonId)) {
+            if (com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equals(joinFleetChoice)) {
+                joinFleetChoice = lastOwnFleetChoice;
+            }
+            buildOverlayContents();
+        } else if (BTN_JOIN_MODE_RIDE.equals(buttonId) || BTN_FLEET_RIDER.equals(buttonId)) {
+            if (!com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equals(joinFleetChoice)) {
+                lastOwnFleetChoice = joinFleetChoice;
+            }
+            joinFleetChoice = com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER;
+            buildOverlayContents();
         } else if (BTN_FLEET_FRESH.equals(buttonId)) {
             joinFleetChoice = "fresh";
+            lastOwnFleetChoice = "fresh";
             buildOverlayContents();
         } else if (BTN_FLEET_IMPORT.equals(buttonId)) {
             joinFleetChoice = "import";
+            lastOwnFleetChoice = "import";
             buildOverlayContents();
         } else if (BTN_FLEET_CLONE.equals(buttonId)) {
             joinFleetChoice = "clone";
-            buildOverlayContents();
-        } else if (BTN_FLEET_RIDER.equals(buttonId)) {
-            joinFleetChoice = com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER;
+            lastOwnFleetChoice = "clone";
             buildOverlayContents();
         } else if (BTN_FLEET_RIDER_SHIP_CYCLE.equals(buttonId)) {
             joinRiderShipPref = com.makethefuture.multiplayer.net.RiderProtocol.nextShipPreference(joinRiderShipPref);
