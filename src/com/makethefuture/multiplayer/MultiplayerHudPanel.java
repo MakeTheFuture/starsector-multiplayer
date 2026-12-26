@@ -890,6 +890,16 @@ public final class MultiplayerHudPanel {
         return new ScoreSummary(credits, ships, colonies);
     }
 
+    /** True for the synthetic Player List row shown while a guest waits for the Host to come back. */
+    public static boolean isHostDisconnectStatusRow(PlayerRow r) {
+        return r != null && RiderHostDisconnectController.PLAYER_LIST_STATUS.equals(r.name);
+    }
+
+    /** Width available to the reconnecting status text: the whole row up to the minimize button. */
+    public static float hostDisconnectStatusSpanWidth(ColumnLayout lay) {
+        return Math.max(lay.wPlayer, lay.minBtnX - lay.xPlayer - 4f);
+    }
+
     /** Player List status row shown while a guest waits for the Host to come back. */
     public static PlayerRow hostDisconnectStatusRow() {
         return new PlayerRow(RiderHostDisconnectController.PLAYER_LIST_STATUS, "", false, false,
@@ -1282,6 +1292,15 @@ public final class MultiplayerHudPanel {
             String shipText = r.ships >= 0 ? Integer.toString(r.ships) : "--";
             String pingText = showLatency ? compactPing(r.latencyLine) : "";
 
+            if (isHostDisconnectStatusRow(r)) {
+                // The reconnecting status text is a full sentence, so it spans the whole row instead of
+                // being clipped to the Player column ("Host disconne..").
+                float spanW = hostDisconnectStatusSpanWidth(lay);
+                addCell(p, lay.xPlayer, y, spanW, ROW_HEIGHT, RiderHostDisconnectController.PLAYER_LIST_STATUS,
+                        rowNameColor(r), Fonts.DEFAULT_SMALL);
+                y += ROW_HEIGHT;
+                continue;
+            }
             String nameCell = isRoomHost(r) && !r.riderChild ? rowNameText(r) : clip(rowNameText(r), r.riderChild ? 16 : 15);
             addCell(p, lay.xPlayer, y, lay.wPlayer, ROW_HEIGHT, nameCell, rowNameColor(r), Fonts.DEFAULT_SMALL);
             addCell(p, lay.xStatus, y, lay.wStatus, ROW_HEIGHT, clip(statusText, 12), displayStatusColor(r), Fonts.DEFAULT_SMALL);
