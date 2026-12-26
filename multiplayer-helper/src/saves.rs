@@ -542,7 +542,8 @@ fn copy_capped<R: Read, W: Write>(reader: &mut R, out: &mut W, total: &mut u64, 
 /// Raw text markers that must never appear in a shared save (compared case-insensitively).
 /// `sun.` is matched with its dot so ordinary words and attributes such as `cl="st"`
 /// are not rejected.
-const GADGET_MARKERS: [&str; 14] = [
+/// Markers checked against every XML tag name and attribute value (decoded for numeric char refs).
+const GADGET_NAME_MARKERS: [&str; 14] = [
     "<!doctype",
     "<!entity",
     "javax.script",
@@ -556,6 +557,31 @@ const GADGET_MARKERS: [&str; 14] = [
     "groovy.",
     "org.springframework.",
     "dynamic-proxy",
+    "javax.naming.",
+];
+
+/// Markers checked across raw XML text (including text nodes such as `<java-class>`).
+/// Uses explicit `sun.<pkg>.` prefixes so English prose like "orbiting the sun." never false-positives.
+const GADGET_TEXT_MARKERS: [&str; 20] = [
+    "<!doctype",
+    "<!entity",
+    "javax.script",
+    "java.lang.processbuilder",
+    "java.lang.runtime",
+    "java.lang.reflect",
+    "java.beans.eventhandler",
+    "com.sun.",
+    "sun.reflect.",
+    "sun.misc.",
+    "sun.rmi.",
+    "sun.print.",
+    "sun.security.",
+    "sun.nio.",
+    "sun.awt.",
+    "sun.net.",
+    "org.codehaus.",
+    "groovy.",
+    "org.springframework.",
     "javax.naming.",
 ];
 
@@ -799,17 +825,21 @@ fn decode_char_refs(s: &str) -> String {
 /// and strict well-formedness with the expected root tag.
 pub fn validate_save_xml(bytes: &[u8], expected_root: &str, what: &str) -> Result<()> {
     let xml = decode_save_xml_bytes(bytes, MAX_SAVE_XML_BYTES, what)?;
-    let mut scan: Vec<String> = vec![xml.to_lowercase()];
+    let raw_lower = xml.to_lowercase();
+    for m in GADGET_TEXT_MARKERS {
+        if raw_lower.contains(m) {
+            crate::diag::rejection("save-xml-gadget", &format!("{what} contains blocked marker {m:?}"));
+            bail!("{what} contains content that is not allowed in a shared save");
+        }
+    }
     let names = parse_xml_strict(&xml, expected_root, what).inspect_err(|e| {
         crate::diag::rejection("save-xml-invalid", &format!("{e}"));
     })?;
-    // Attribute values may spell class names with numeric character references.
+    // Tag names and attribute values may spell class names with numeric character references.
     for v in &names {
-        scan.push(decode_char_refs(v).to_lowercase());
-    }
-    for text in &scan {
-        for m in GADGET_MARKERS {
-            if text.contains(m) {
+        let lower = decode_char_refs(v).to_lowercase();
+        for m in GADGET_NAME_MARKERS {
+            if lower.contains(m) {
                 crate::diag::rejection("save-xml-gadget", &format!("{what} contains blocked marker {m:?}"));
                 bail!("{what} contains content that is not allowed in a shared save");
             }
