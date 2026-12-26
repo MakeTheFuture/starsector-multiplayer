@@ -39,5 +39,7 @@
   # Give each player their own colour in the Players panel and in chat (true/false).
   "colorCodePlayers": true,
   # Write extra diagnostic details to starsector.log when troubleshooting bug reports (default false).
-  "verboseLogging": false
+  "verboseLogging": false,
+  # Show fleet strength bars and the balance-of-forces slider during Real PvP and Simulated PvP battles (true/false).
+  "showPvpFleetStrength": true
 }

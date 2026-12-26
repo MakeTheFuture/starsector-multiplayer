@@ -80,6 +80,7 @@ public class CombatLockdownPlugin extends BaseEveryFrameCombatPlugin {
             // plugin starts syncing as soon as both players are in the same live battle.
             if (engine != null && engine.isInCampaign() && !engine.isSimulation()) {
                 engine.addPlugin(new LiveCombatPlugin());
+                engine.addPlugin(new PvpFleetStrengthOverlay());
             }
         } catch (RuntimeException e) {
             Global.getLogger(CombatLockdownPlugin.class).warn("Multiplayer: could not start live battle sync", e);
