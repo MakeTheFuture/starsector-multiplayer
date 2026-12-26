@@ -77,6 +77,16 @@ public final class RiderFleetController {
      */
     private final Map<String, RememberedShipStatus> rejoinSnapshots = new LinkedHashMap<String, RememberedShipStatus>();
     private final Map<String, String> rejoinSnapshotOwners = new LinkedHashMap<String, String>();
+    /**
+     * Host side: returning rider peerId -> time (ms) the Host started holding automatic ship assignment
+     * while waiting for that rider's RIDER_REJOIN_CHOICE.
+     */
+    private final Map<String, Long> rejoinChoiceHolds = new LinkedHashMap<String, Long>();
+    /** Host side: returning rider peerId -> choice received before the Host campaign tick could act on it. */
+    private final Map<String, RiderProtocol.RiderRejoinChoice> pendingRejoinChoices =
+            new LinkedHashMap<String, RiderProtocol.RiderRejoinChoice>();
+    /** Safety timeout: a returning rider who never answers gets the normal Host assignment after this long. */
+    static final long REJOIN_CHOICE_TIMEOUT_MS = 180_000L;
     /** Host side: pending disconnect prompts awaiting a free campaign UI moment. */
     private final List<ResourceBreakdown> pendingDisconnectPrompts = new ArrayList<ResourceBreakdown>();
     private RiderDisconnectDialogPlugin activeDisconnectDialog = null;
@@ -186,6 +196,8 @@ public final class RiderFleetController {
         localAssignmentApplied = false;
         hostRiderShips.clear();
         departedRiderOwnerKeys.clear();
+        rejoinChoiceHolds.clear();
+        pendingRejoinChoices.clear();
         activeDisconnectDialog = null;
     }
 
@@ -466,7 +478,9 @@ public final class RiderFleetController {
         if (hostFleet == null) return;
 
         // 0. Capture each rider peer's remembered-ship status before any ship is assigned to it.
-        if (session.isLinked()) {
+        // Gated on isHosting(), not isLinked(): when the last guest leaves, a Host drops from LINKED back to
+        // HOSTING, and disconnect cleanup below must still run so a waiting rider's hold is released.
+        if (session.isHosting()) {
             java.util.Set<String> liveRiderPeers = new LinkedHashSet<String>();
             for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
                 if (rp == null || !RiderProtocol.isRiderPeer(rp.riderOf)) continue;
@@ -486,6 +500,14 @@ public final class RiderFleetController {
             synchronized (this) {
                 rejoinSnapshots.keySet().retainAll(liveRiderPeers);
                 rejoinSnapshotOwners.keySet().retainAll(liveRiderPeers);
+                // Disconnect cleanup: a rider who left while the Host was waiting never leaks hold state.
+                for (String gone : new ArrayList<String>(rejoinChoiceHolds.keySet())) {
+                    if (!liveRiderPeers.contains(gone)) {
+                        rejoinChoiceHolds.remove(gone);
+                        log.info("Multiplayer: rider rejoin hold released for " + gone + " (left before choosing)");
+                    }
+                }
+                pendingRejoinChoices.keySet().retainAll(liveRiderPeers);
             }
         }
 
@@ -499,6 +521,7 @@ public final class RiderFleetController {
                 }
                 if (existingId == null || existingId.isEmpty()
                         || findRiderMember(hostFleet, existingId, ownerKeyForPeer(session, rp)) == null) {
+                    if (holdForRejoinChoiceOnHost(sector, session, hostFleet, rp)) continue;
                     assignRiderShipOnHost(sector, session, hostFleet, rp);
                 }
             }
@@ -556,6 +579,275 @@ public final class RiderFleetController {
         }
     }
 
+    // ------------------------------------------------------------------ rejoin choice (step 5)
+
+    /** True when shipId is currently assigned to a connected rider other than peerId. */
+    private boolean isPilotedByOtherRider(MultiplayerSession session, String peerId, String shipId) {
+        if (shipId == null || shipId.isEmpty()) return false;
+        synchronized (this) {
+            for (Map.Entry<String, String> e : hostRiderShips.entrySet()) {
+                if (e.getKey() == null || e.getKey().equals(peerId)) continue;
+                if (shipId.equals(e.getValue())) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Number of non-fighter ships in the fleet, for the 30-ship cap. */
+    static int countFleetShips(CampaignFleetAPI fleet) {
+        int n = 0;
+        try {
+            for (FleetMemberAPI m : fleet.getFleetData().getMembersListCopy()) {
+                if (m != null && !m.isFighterWing()) n++;
+            }
+        } catch (RuntimeException ignored) {}
+        return n;
+    }
+
+    /**
+     * Host side: for a returning rider (remembered-ship status other than NONE) whose ship is not yet
+     * assigned, holds automatic assignment until RIDER_REJOIN_CHOICE arrives, then executes the choice.
+     * Returns true when assignment was held or handled here; false for first-time riders (NONE), which
+     * keep the normal automatic assignment.
+     */
+    private boolean holdForRejoinChoiceOnHost(SectorAPI sector, MultiplayerSession session,
+                                              CampaignFleetAPI hostFleet, MultiplayerSession.RemotePeer rp) {
+        RememberedShipStatus snap;
+        RiderProtocol.RiderRejoinChoice choice;
+        boolean firstHold = false;
+        long heldSince = 0L;
+        synchronized (this) {
+            snap = rejoinSnapshots.get(rp.id);
+            if (snap == null || snap.isNone()) return false;
+            choice = pendingRejoinChoices.remove(rp.id);
+            if (choice == null) {
+                Long since = rejoinChoiceHolds.get(rp.id);
+                if (since == null) {
+                    since = Long.valueOf(System.currentTimeMillis());
+                    rejoinChoiceHolds.put(rp.id, since);
+                    firstHold = true;
+                }
+                heldSince = since.longValue();
+            }
+        }
+        if (choice != null) {
+            synchronized (this) { rejoinChoiceHolds.remove(rp.id); }
+            executeRejoinChoiceOnHost(sector, session, hostFleet, rp, choice, false);
+            return true;
+        }
+        if (System.currentTimeMillis() - heldSince >= REJOIN_CHOICE_TIMEOUT_MS) {
+            synchronized (this) { rejoinChoiceHolds.remove(rp.id); }
+            log.info("Multiplayer: rider rejoin hold timed out for " + rp.id + " after "
+                    + (REJOIN_CHOICE_TIMEOUT_MS / 1000L) + "s without a choice, using Host assignment");
+            assignRiderShipOnHost(sector, session, hostFleet, rp);
+            return true;
+        }
+        if (firstHold) {
+            log.info("Multiplayer: rider rejoin hold " + rp.id + " owner=" + ownerKeyForPeer(session, rp)
+                    + " remembered=" + snap.status + " waiting for RIDER_REJOIN_CHOICE");
+        }
+        return true;
+    }
+
+    /** Host side: stores a returning rider's RIDER_REJOIN_CHOICE; the next Host tick executes it. */
+    private void receiveRejoinChoiceOnHost(SectorAPI sector, MultiplayerSession session,
+                                           RiderProtocol.RiderRejoinChoice choice) {
+        if (choice == null) return;
+        String peerId = choice.riderPeerId == null ? "" : choice.riderPeerId.trim();
+        if (peerId.isEmpty()) return;
+        MultiplayerSession.RemotePeer rp = null;
+        for (MultiplayerSession.RemotePeer p : session.getRemotePeers()) {
+            if (p != null && peerId.equals(p.id)) { rp = p; break; }
+        }
+        if (rp == null || !RiderProtocol.isRiderPeer(rp.riderOf)) {
+            log.info("Multiplayer: RIDER_REJOIN_CHOICE from " + peerId + " ignored (not a connected rider)");
+            return;
+        }
+        String assigned;
+        synchronized (this) {
+            assigned = hostRiderShips.get(peerId);
+            pendingRejoinChoices.put(peerId, choice);
+        }
+        log.info("Multiplayer: RIDER_REJOIN_CHOICE received from " + peerId + " choice=" + choice.choice
+                + (choice.ships == null || choice.ships.isEmpty() ? "" : " with imported ships")
+                + (assigned == null || assigned.isEmpty() ? "" : " (already aboard " + assigned + ")"));
+    }
+
+    /**
+     * Host side: executes a returning rider's choice.
+     *   rejoin      - give back the remembered ship (un-mothballing it if needed); falls back to Host
+     *                 assignment if it disappeared or became unavailable since the status check
+     *   import      - add the ships from the rider's chosen save (up to the 30-ship cap) and pilot the first
+     *   host_assign - the normal Host assignment
+     *   fresh       - add a fresh starter ship (if under the 30-ship cap) and pilot it
+     */
+    private void executeRejoinChoiceOnHost(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI hostFleet,
+                                           MultiplayerSession.RemotePeer rp, RiderProtocol.RiderRejoinChoice c,
+                                           boolean timedOut) {
+        String choice = RiderProtocol.normalizeRejoinChoice(c == null ? "" : c.choice);
+        String ownerKey = ownerKeyForPeer(session, rp);
+        log.info("Multiplayer: rider rejoin executing " + choice + " for " + rp.id + " owner=" + ownerKey);
+        if (RiderProtocol.REJOIN_CHOICE_REJOIN.equals(choice)) {
+            if (rejoinRememberedShipOnHost(sector, session, hostFleet, rp, ownerKey)) return;
+            log.info("Multiplayer: rider rejoin fallback for " + rp.id + " owner=" + ownerKey
+                    + " (previous ship is no longer available), using Host assignment");
+            assignRiderShipOnHost(sector, session, hostFleet, rp);
+            return;
+        }
+        if (RiderProtocol.REJOIN_CHOICE_FRESH.equals(choice)) {
+            if (addFreshStarterShipOnHost(sector, session, hostFleet, rp, ownerKey)) return;
+            assignRiderShipOnHost(sector, session, hostFleet, rp);
+            return;
+        }
+        if (RiderProtocol.REJOIN_CHOICE_IMPORT.equals(choice)) {
+            if (importRiderShipsOnHost(sector, session, hostFleet, rp, ownerKey, c == null ? "" : c.ships)) return;
+            assignRiderShipOnHost(sector, session, hostFleet, rp);
+            return;
+        }
+        assignRiderShipOnHost(sector, session, hostFleet, rp);
+    }
+
+    /** Rejoin: re-attach the rider to the remembered ship. Returns false when it cannot be rejoined. */
+    private boolean rejoinRememberedShipOnHost(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI hostFleet,
+                                               MultiplayerSession.RemotePeer rp, String ownerKey) {
+        RememberedShipStatus saved = getRiderHistory(hostFleet, ownerKey);
+        if (saved.isNone() || saved.isDestroyed() || saved.isRemoved()) return false;
+        FleetMemberAPI found = null;
+        try {
+            List<FleetMemberAPI> members = hostFleet.getFleetData().getMembersListCopy();
+            if (!saved.shipId.isEmpty()) {
+                for (FleetMemberAPI m : members) {
+                    if (m != null && saved.shipId.equals(m.getId())) { found = m; break; }
+                }
+            }
+            if (found == null) {
+                for (FleetMemberAPI m : members) {
+                    if (m != null && ownerKey.equals(getRiderOwner(hostFleet, m))) { found = m; break; }
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        if (found == null) return false;
+        try { if (found.isFlagship()) return false; } catch (RuntimeException ignored) {}
+        if (isPilotedByOtherRider(session, rp.id, found.getId())) return false;
+
+        boolean wasMothballed = false;
+        try { wasMothballed = found.isMothballed(); } catch (RuntimeException ignored) {}
+        if (wasMothballed) {
+            try {
+                if (found.getRepairTracker() != null) found.getRepairTracker().setMothballed(false);
+                log.info("Multiplayer: rider rejoin un-mothballed " + found.getId() + " '" + safeName(found)
+                        + "' for " + rp.id + " owner=" + ownerKey);
+            } catch (RuntimeException ignored) {}
+        }
+        finishRiderAssignmentOnHost(sector, session, hostFleet, rp, ownerKey, found);
+        log.info("Multiplayer: rider rejoin restored " + rp.id + " to " + found.getId() + " '" + safeName(found) + "'"
+                + (wasMothballed ? " (was mothballed)" : ""));
+        return true;
+    }
+
+    /** Fresh: add the dynamic starter ship from StarterShipCatalog and assign it. Returns false to fall back. */
+    private boolean addFreshStarterShipOnHost(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI hostFleet,
+                                              MultiplayerSession.RemotePeer rp, String ownerKey) {
+        int count = countFleetShips(hostFleet);
+        if (RiderProtocol.shipsFittingUnderCap(count, 1) < 1) {
+            log.info("Multiplayer: rider rejoin fresh for " + rp.id + " refused, Host fleet already has " + count
+                    + " ships (limit " + RiderProtocol.FLEET_SHIP_CAP + "), using Host assignment");
+            return false;
+        }
+        FleetMemberAPI ship = null;
+        try {
+            String starter = StarterShipCatalog.defaultStarterVariant();
+            ship = PlayerGoods.createShip(starter, "", "");
+            if (ship == null && !StarterShipCatalog.FALLBACK_VARIANT.equals(starter)) {
+                ship = PlayerGoods.createShip(StarterShipCatalog.FALLBACK_VARIANT, "wolf", "");
+            }
+            if (ship != null) hostFleet.getFleetData().addFleetMember(ship);
+        } catch (RuntimeException e) {
+            ship = null;
+        }
+        if (ship == null) {
+            log.info("Multiplayer: rider rejoin fresh for " + rp.id + " could not create a starter ship, using Host assignment");
+            return false;
+        }
+        finishRiderAssignmentOnHost(sector, session, hostFleet, rp, ownerKey, ship);
+        log.info("Multiplayer: rider rejoin fresh added " + ship.getId() + " '" + safeName(ship) + "' for " + rp.id
+                + " (fleet now " + countFleetShips(hostFleet) + "/" + RiderProtocol.FLEET_SHIP_CAP + ")");
+        return true;
+    }
+
+    /** Import: add ships from the rider's chosen save, up to the 30-ship cap, and pilot the first. */
+    private boolean importRiderShipsOnHost(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI hostFleet,
+                                           MultiplayerSession.RemotePeer rp, String ownerKey, String fleetText) {
+        GuestFleetController.FleetRecord rec = GuestFleetController.parse(fleetText == null ? "" : fleetText);
+        if (rec == null || rec.ships.isEmpty()) {
+            log.info("Multiplayer: rider rejoin import for " + rp.id + " carried no ships, using Host assignment");
+            return false;
+        }
+        int count = countFleetShips(hostFleet);
+        int fit = RiderProtocol.shipsFittingUnderCap(count, rec.ships.size());
+        if (fit < 1) {
+            log.info("Multiplayer: rider rejoin import for " + rp.id + " refused, Host fleet already has " + count
+                    + " ships (limit " + RiderProtocol.FLEET_SHIP_CAP + "), using Host assignment");
+            return false;
+        }
+        List<FleetMemberAPI> added = new ArrayList<FleetMemberAPI>();
+        for (GuestFleetController.ShipRecord sr : rec.ships) {
+            if (added.size() >= fit) break;
+            if (sr == null) continue;
+            FleetMemberAPI m = null;
+            try {
+                boolean stock = sr.stock || (sr.slots.isEmpty() && sr.hullmods.isEmpty() && sr.wings.isEmpty()
+                        && sr.vents <= 0 && sr.caps <= 0);
+                m = PlayerGoods.createShipWithDesign(sr.hull, sr.variant, stock, sr.name, sr.slots, sr.hullmods,
+                        sr.wings, sr.vents, sr.caps);
+                if (m != null) hostFleet.getFleetData().addFleetMember(m);
+            } catch (RuntimeException e) {
+                m = null;
+            }
+            if (m != null) added.add(m);
+        }
+        if (added.isEmpty()) {
+            log.info("Multiplayer: rider rejoin import for " + rp.id + " could not build any ship, using Host assignment");
+            return false;
+        }
+        // Every imported ship belongs to this rider; the first one is the ship they pilot.
+        for (int i = 1; i < added.size(); i++) tagRiderOwner(hostFleet, added.get(i), ownerKey);
+        finishRiderAssignmentOnHost(sector, session, hostFleet, rp, ownerKey, added.get(0));
+        log.info("Multiplayer: rider rejoin import added " + added.size() + " of " + rec.ships.size() + " ship(s) for "
+                + rp.id + " (fleet now " + countFleetShips(hostFleet) + "/" + RiderProtocol.FLEET_SHIP_CAP + "), piloting "
+                + added.get(0).getId());
+        return true;
+    }
+
+    /** Tags, records, maps, and sends RIDER_ASSIGN for a ship chosen by a rejoin path. */
+    private void finishRiderAssignmentOnHost(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI hostFleet,
+                                             MultiplayerSession.RemotePeer rp, String ownerKey, FleetMemberAPI chosen) {
+        tagRiderOwner(hostFleet, chosen, ownerKey);
+        recordRiderShipAlive(hostFleet, ownerKey, chosen);
+        synchronized (this) {
+            hostRiderShips.put(rp.id, chosen.getId());
+        }
+        session.setPeerRiderShip(rp.id, chosen.getId());
+        ShipDesign design = PlayerGoods.captureShipDesign(chosen);
+        RiderAssignment assign = new RiderAssignment();
+        assign.riderPeerId = rp.id;
+        assign.hostPeerId = MultiplayerSession.HOST_PEER_ID;
+        assign.shipId = chosen.getId();
+        assign.shipName = chosen.getShipName() == null ? "" : chosen.getShipName();
+        assign.hullId = chosen.getHullId() == null ? "" : chosen.getHullId();
+        assign.fit = design == null ? "" : design.encodeVariantField();
+        assign.hullFrac = chosen.getStatus() == null ? 1f : chosen.getStatus().getHullFraction();
+        assign.cr = chosen.getRepairTracker() == null ? 0.7f : chosen.getRepairTracker().getCR();
+        session.send(assign.toMessage());
+
+        CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
+        if (ui != null) {
+            MultiplayerChatUI.recordSystemNotice(rp.name + " is riding in your fleet aboard " + assign.shipName + ".");
+            ui.addMessage("Multiplayer: " + rp.name + " is riding in your fleet aboard " + assign.shipName + ".",
+                    Misc.getPositiveHighlightColor());
+        }
+    }
+
     private void assignRiderShipOnHost(SectorAPI sector, MultiplayerSession session,
                                        CampaignFleetAPI hostFleet, MultiplayerSession.RemotePeer rp) {
         try {
@@ -565,6 +857,7 @@ public final class RiderFleetController {
             // Check if a ship in the save is already tagged for this rider (stable owner key).
             String ownerKey = ownerKeyForPeer(session, rp);
             FleetMemberAPI chosen = findRiderMember(hostFleet, rp.riderShipId, ownerKey);
+            if (chosen != null && isPilotedByOtherRider(session, rp.id, chosen.getId())) chosen = null;
             if (chosen == null || chosen.isFlagship()) {
                 List<ShipCandidate> candidates = new ArrayList<ShipCandidate>();
                 for (FleetMemberAPI m : members) {
@@ -817,8 +1110,8 @@ public final class RiderFleetController {
             if (openUi == null || openUi.getCurrentInteractionDialog() == null) {
                 if (!activeRejoinChoiceDialog.wasDecided()) {
                     // Closed without choosing: keep the current Host-assigned ship.
-                    session.setRiderRejoinChoice(RiderRejoinChoiceDialogPlugin.CHOICE_HOST_ASSIGN);
-                    log.info("Multiplayer: rider rejoin choice closed without a pick, keeping the Host-assigned ship");
+                    session.sendRiderRejoinChoice(RiderRejoinChoiceDialogPlugin.CHOICE_HOST_ASSIGN, "");
+                    log.info("Multiplayer: rider rejoin choice closed without a pick, asking the Host to assign a ship");
                 }
                 activeRejoinChoiceDialog = null;
             }
@@ -1027,6 +1320,10 @@ public final class RiderFleetController {
         } else if (RiderProtocol.RIDER_REJOIN_CHECK.equals(m.type)) {
             if (session.isHostSide()) {
                 answerRejoinCheckOnHost(sector, session, RiderProtocol.RiderRejoinCheck.fromMessage(m));
+            }
+        } else if (RiderProtocol.RIDER_REJOIN_CHOICE.equals(m.type)) {
+            if (session.isHostSide()) {
+                receiveRejoinChoiceOnHost(sector, session, RiderProtocol.RiderRejoinChoice.fromMessage(m));
             }
         }
     }

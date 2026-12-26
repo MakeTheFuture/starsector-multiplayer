@@ -52,7 +52,8 @@ public final class RiderProtocol {
                 || RIDER_REFIT.equals(type)
                 || RIDER_COMBAT_RESULT.equals(type)
                 || RIDER_REJOIN_CHECK.equals(type)
-                || RIDER_REJOIN_STATUS.equals(type);
+                || RIDER_REJOIN_STATUS.equals(type)
+                || RIDER_REJOIN_CHOICE.equals(type);
     }
 
     /** True when the peer is riding inside another player's fleet. */
@@ -444,6 +445,57 @@ public final class RiderProtocol {
     public static final String RIDER_REJOIN_CHECK = "RIDER_REJOIN_CHECK";
     /** Host -> Guest: status of the guest's remembered ship (ALIVE, DESTROYED, REMOVED, UNAVAILABLE, NONE). */
     public static final String RIDER_REJOIN_STATUS = "RIDER_REJOIN_STATUS";
+    /** Guest -> Host: the returning rider's pick in the rejoin choice dialog. */
+    public static final String RIDER_REJOIN_CHOICE = "RIDER_REJOIN_CHOICE";
+
+    public static final String REJOIN_CHOICE_REJOIN = "rejoin";
+    public static final String REJOIN_CHOICE_IMPORT = "import";
+    public static final String REJOIN_CHOICE_HOST_ASSIGN = "host_assign";
+    public static final String REJOIN_CHOICE_FRESH = "fresh";
+
+    /** Starsector's hard fleet limit: no rider ship is ever added past this many ships. */
+    public static final int FLEET_SHIP_CAP = 30;
+
+    /** Normalizes a rejoin choice; unknown or empty values become host_assign (the safe default). */
+    public static String normalizeRejoinChoice(String choice) {
+        String c = choice == null ? "" : choice.trim().toLowerCase(Locale.ROOT);
+        if (REJOIN_CHOICE_REJOIN.equals(c) || REJOIN_CHOICE_IMPORT.equals(c) || REJOIN_CHOICE_FRESH.equals(c)) return c;
+        return REJOIN_CHOICE_HOST_ASSIGN;
+    }
+
+    /**
+     * How many of count incoming ships fit under the 30-ship fleet cap.
+     * currentShips: non-fighter ships already in the Host fleet.
+     */
+    public static int shipsFittingUnderCap(int currentShips, int count) {
+        int room = FLEET_SHIP_CAP - Math.max(0, currentShips);
+        if (room <= 0 || count <= 0) return 0;
+        return Math.min(room, count);
+    }
+
+    /** Guest -> Host rejoin choice payload. ships carries the imported save fleet text for "import". */
+    public static final class RiderRejoinChoice {
+        public String riderPeerId = "";
+        public String choice = REJOIN_CHOICE_HOST_ASSIGN;
+        public String ships = "";
+
+        public MultiplayerMessage toMessage() {
+            MultiplayerMessage m = new MultiplayerMessage(RIDER_REJOIN_CHOICE);
+            if (riderPeerId != null && !riderPeerId.isEmpty()) m.put("peer", riderPeerId);
+            m.put("choice", normalizeRejoinChoice(choice));
+            if (ships != null && !ships.isEmpty()) m.put("ships", ships);
+            return m;
+        }
+
+        public static RiderRejoinChoice fromMessage(MultiplayerMessage m) {
+            RiderRejoinChoice c = new RiderRejoinChoice();
+            if (m == null) return c;
+            c.riderPeerId = m.get("peer", m.get("from", ""));
+            c.choice = normalizeRejoinChoice(m.get("choice", ""));
+            c.ships = m.get("ships", "");
+            return c;
+        }
+    }
 
     /**
      * Remembered rider ship for one stable owner key (nodeId when known, else peerId), persisted in

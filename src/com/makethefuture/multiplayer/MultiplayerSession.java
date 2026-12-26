@@ -2115,6 +2115,27 @@ public final class MultiplayerSession {
         riderRejoinChoice = choice == null ? "" : choice;
     }
 
+    /**
+     * Guest side: records the returning rider's rejoin choice and sends it to the Host as
+     * RIDER_REJOIN_CHOICE. ships is the imported save fleet text for "import", otherwise "".
+     */
+    public void sendRiderRejoinChoice(String choice, String ships) {
+        String c = com.makethefuture.multiplayer.net.RiderProtocol.normalizeRejoinChoice(choice);
+        riderRejoinChoice = c;
+        if (isHostSide() || !isLinked()) {
+            log.info("Multiplayer: rider rejoin choice=" + c + " recorded but not sent (not linked to a Host)");
+            return;
+        }
+        com.makethefuture.multiplayer.net.RiderProtocol.RiderRejoinChoice msg =
+                new com.makethefuture.multiplayer.net.RiderProtocol.RiderRejoinChoice();
+        msg.riderPeerId = myPeerId == null ? "" : myPeerId;
+        msg.choice = c;
+        msg.ships = ships == null ? "" : ships;
+        send(msg.toMessage());
+        log.info("Multiplayer: RIDER_REJOIN_CHOICE sent peer=" + msg.riderPeerId + " choice=" + c
+                + (msg.ships.isEmpty() ? "" : " ships=" + GuestFleetController.parse(msg.ships).ships.size()));
+    }
+
     /** Stores a remembered-ship status received from the Host. */
     public void setRiderRejoinStatus(com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus s) {
         riderRejoinStatus = s == null ? new com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus() : s;

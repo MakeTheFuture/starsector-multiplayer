@@ -1,10 +1,11 @@
 package com.makethefuture.multiplayer;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import org.apache.log4j.Logger;
 
-import com.makethefuture.multiplayer.net.RiderProtocol;
 import com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus;
 import com.fs.starfarer.api.campaign.InteractionDialogAPI;
 import com.fs.starfarer.api.campaign.InteractionDialogPlugin;
@@ -17,10 +18,10 @@ import com.fs.starfarer.api.combat.EngagementResultAPI;
  * Shown to a returning rider in Ride in Host's Fleet mode once the Host has answered with the
  * status of the ship they piloted last time. Offers four ways to enter the Host's fleet:
  *   - Rejoin your previous ship (grayed out unless that ship is still available)
- *   - Bring ships from one of your saves
+ *   - Bring ships from one of your saves (opens a list of the rider's own saved games)
  *   - Let the Host assign a ship
  *   - Start with a fresh ship
- * The choice is recorded on the rider's session for the next rejoin step to act on.
+ * The choice is recorded on the rider's session and sent to the Host as RIDER_REJOIN_CHOICE.
  */
 public final class RiderRejoinChoiceDialogPlugin implements InteractionDialogPlugin {
     private static final Logger log = Logger.getLogger(RiderRejoinChoiceDialogPlugin.class);
@@ -29,11 +30,17 @@ public final class RiderRejoinChoiceDialogPlugin implements InteractionDialogPlu
     public static final String OPT_IMPORT = "mp_rider_rejoin_import";
     public static final String OPT_HOST_ASSIGN = "mp_rider_rejoin_host_assign";
     public static final String OPT_FRESH = "mp_rider_rejoin_fresh";
+    public static final String OPT_BACK = "mp_rider_rejoin_back";
+    public static final String OPT_PREV = "mp_rider_rejoin_prev";
+    public static final String OPT_NEXT = "mp_rider_rejoin_next";
+    public static final String SAVE_PREFIX = "mp_rider_rejoin_save:";
+    static final int SAVES_PER_PAGE = 6;
 
     public static final String LABEL_REJOIN = "Rejoin your previous ship";
     public static final String LABEL_IMPORT = "Bring ships from one of your saves";
     public static final String LABEL_HOST_ASSIGN = "Let the Host assign a ship";
     public static final String LABEL_FRESH = "Start with a fresh ship";
+    public static final String LABEL_BACK = "Back";
 
     public static final String CHOICE_REJOIN = "rejoin";
     public static final String CHOICE_IMPORT = "import";
@@ -41,9 +48,18 @@ public final class RiderRejoinChoiceDialogPlugin implements InteractionDialogPlu
     public static final String CHOICE_FRESH = "fresh";
 
     private final RememberedShipStatus remembered;
+    private final List<MultiplayerHelperClient.Save> saves = new ArrayList<MultiplayerHelperClient.Save>();
     private InteractionDialogAPI dialog;
     private boolean decided = false;
     private String choice = "";
+    private int page = 0;
+    private boolean showingSaves = false;
+
+    /** Save chosen for import; the fleet text is read in the background by the Multiplayer Helper. */
+    private volatile String importSaveName = "";
+    private volatile boolean importDone = false;
+    private volatile boolean importOk = false;
+    private volatile String importFleet = "";
 
     public RiderRejoinChoiceDialogPlugin(RememberedShipStatus remembered) {
         this.remembered = remembered == null ? new RememberedShipStatus() : remembered;
@@ -52,6 +68,8 @@ public final class RiderRejoinChoiceDialogPlugin implements InteractionDialogPlu
     public RememberedShipStatus getRemembered() { return remembered; }
     public boolean wasDecided() { return decided; }
     public String getChoice() { return choice; }
+    public boolean isShowingSaves() { return showingSaves; }
+    public boolean isReadingSave() { return !importSaveName.isEmpty() && !decided; }
 
     /** True when the returning rider has a remembered ship at all (anything other than NONE). */
     public static boolean shouldOffer(RememberedShipStatus s) {
@@ -103,6 +121,12 @@ public final class RiderRejoinChoiceDialogPlugin implements InteractionDialogPlu
     @Override
     public void init(InteractionDialogAPI dialog) {
         this.dialog = dialog;
+        showChoices();
+    }
+
+    private void showChoices() {
+        showingSaves = false;
+        if (dialog == null) return;
         TextPanelAPI text = dialog.getTextPanel();
         OptionPanelAPI opts = dialog.getOptionPanel();
         text.clear();
@@ -122,24 +146,135 @@ public final class RiderRejoinChoiceDialogPlugin implements InteractionDialogPlu
         opts.addOption(LABEL_FRESH, OPT_FRESH, "Start with a new starter ship in the Host's fleet.");
     }
 
+    private void loadSaves() {
+        saves.clear();
+        try {
+            MultiplayerHelperClient.Snapshot snap = MultiplayerHelperClient.session().snapshot();
+            if (snap != null && snap.saves != null) {
+                for (MultiplayerHelperClient.Save s : snap.saves) {
+                    if (MultiplayerMenuUI.isSelectableSave(s)) saves.add(s);
+                }
+            }
+            MultiplayerHelperClient.session().refresh();
+        } catch (RuntimeException e) {
+            // no saves listed
+        }
+    }
+
+    private void showSaves() {
+        showingSaves = true;
+        if (dialog == null) return;
+        TextPanelAPI text = dialog.getTextPanel();
+        OptionPanelAPI opts = dialog.getOptionPanel();
+        text.clear();
+        opts.clearOptions();
+        text.addParagraph("Bring ships from one of your saves");
+        if (saves.isEmpty()) {
+            text.addParagraph("No saved games were found on this computer. Start Multiplayer Helper to see your saves.");
+        } else {
+            text.addParagraph("Choose the saved game to bring ships from. The Host's fleet can hold up to 30 ships.");
+            int pages = (saves.size() + SAVES_PER_PAGE - 1) / SAVES_PER_PAGE;
+            if (page >= pages) page = Math.max(0, pages - 1);
+            for (int i = page * SAVES_PER_PAGE; i < Math.min(saves.size(), (page + 1) * SAVES_PER_PAGE); i++) {
+                String label = saves.get(i).name;
+                if (saves.get(i).shipCount > 0) label += " (" + saves.get(i).shipCount + (saves.get(i).shipCount == 1 ? " ship)" : " ships)");
+                opts.addOption(label, SAVE_PREFIX + i);
+            }
+            if (pages > 1) {
+                opts.addOption("Previous saves", OPT_PREV);
+                opts.addOption("Next saves", OPT_NEXT);
+                if (page == 0) opts.setEnabled(OPT_PREV, false);
+                if (page >= pages - 1) opts.setEnabled(OPT_NEXT, false);
+            }
+        }
+        opts.addOption(LABEL_BACK, OPT_BACK);
+    }
+
+    private void decide(String picked, String ships) {
+        decided = true;
+        choice = picked;
+        MultiplayerSession.get().sendRiderRejoinChoice(picked, ships);
+        if (dialog != null) dialog.dismiss();
+    }
+
     @Override
     public void optionSelected(String optionText, Object optionData) {
+        if (decided || optionData == null) return;
         String id = String.valueOf(optionData);
+        if (showingSaves) {
+            if (OPT_BACK.equals(id)) {
+                showChoices();
+            } else if (OPT_PREV.equals(id)) {
+                if (page > 0) page--;
+                showSaves();
+            } else if (OPT_NEXT.equals(id)) {
+                page++;
+                showSaves();
+            } else if (id.startsWith(SAVE_PREFIX) && importSaveName.isEmpty()) {
+                try {
+                    int i = Integer.parseInt(id.substring(SAVE_PREFIX.length()));
+                    if (i >= 0 && i < saves.size()) startImport(saves.get(i).name);
+                } catch (NumberFormatException e) {
+                    // ignore
+                }
+            }
+            return;
+        }
         String picked = choiceForOption(id);
         if (picked.isEmpty()) return;
         if (CHOICE_REJOIN.equals(picked) && !rejoinEnabled(remembered)) {
             // Grayed out: ignore, the rider must pick another way to join.
             return;
         }
-        decided = true;
-        choice = picked;
-        MultiplayerSession.get().setRiderRejoinChoice(choice);
-        log.info("Multiplayer: rider rejoin choice=" + choice + " remembered=" + remembered.status);
-        if (dialog != null) dialog.dismiss();
+        if (CHOICE_IMPORT.equals(picked)) {
+            page = 0;
+            loadSaves();
+            showSaves();
+            return;
+        }
+        decide(picked, "");
+    }
+
+    private void startImport(String saveName) {
+        importSaveName = saveName == null ? "" : saveName;
+        importDone = false;
+        importOk = false;
+        importFleet = "";
+        if (dialog != null) {
+            dialog.getTextPanel().addParagraph("Reading " + importSaveName + "...");
+        }
+        log.info("Multiplayer: rider rejoin import reading save '" + importSaveName + "'");
+        try {
+            MultiplayerHelperClient.readSaveFleet(importSaveName, new MultiplayerHelperClient.FleetCallback() {
+                public void done(boolean ok, boolean found, String fleet) {
+                    importOk = ok && found;
+                    importFleet = fleet == null ? "" : fleet;
+                    importDone = true;
+                }
+            });
+        } catch (RuntimeException e) {
+            importDone = true;
+        }
     }
 
     @Override public void optionMousedOver(String optionText, Object optionData) {}
-    @Override public void advance(float amount) {}
+
+    @Override
+    public void advance(float amount) {
+        if (decided || importSaveName.isEmpty() || !importDone) return;
+        String fleet = importFleet;
+        if (importOk && GuestFleetController.hasShips(fleet)) {
+            decide(CHOICE_IMPORT, fleet);
+            return;
+        }
+        log.info("Multiplayer: rider rejoin import could not read ships from save '" + importSaveName + "'");
+        importSaveName = "";
+        importDone = false;
+        if (dialog != null) {
+            dialog.getTextPanel().addParagraph("No ships could be read from that saved game. Choose another save or go back.");
+        }
+    }
+
     @Override public void backFromEngagement(EngagementResultAPI battleResult) {
         if (dialog != null) dialog.dismiss();
     }
