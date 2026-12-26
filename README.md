@@ -51,7 +51,6 @@ Hail a nearby teammate and open Starsector's own trade screen. Swap credits, fue
 - **Co-op battles:** jump into a teammate's fight as a human ally and take on pirates, fleets and stations together.
 - **Real PvP:** challenge a nearby player to a battle with permanent results. Ships you lose stay lost, and lost crew is counted just like in a normal battle.
 - **Simulated PvP:** fight it out live, then get every ship, crew member and readiness point back afterwards. Bragging rights only.
-- **Concede:** give up a PvP battle with the **Concede** button or Ctrl+Shift+X.
 - **Several players** can fight in the same battle.
 
 ![A Real PvP battle, side by side.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/06_pvp_battle.png)
@@ -67,7 +66,7 @@ Hail a nearby teammate and open Starsector's own trade screen. Swap credits, fue
 
 Press Enter to chat with your crew. Joins, departures, trades and battles show up as notices, and you can scroll back through the session history. Small **All**, **Chat** and **Activity** tabs let you show everything, only player messages, or only event notices. If you like, each player can have their own colour in chat and in the Player List.
 
-The Player List in the top-right corner shows who is doing what and where, and its **Supplies** column shows how many days of supplies each player has left: green above 60 days, yellow from 30 to 60, orange from 15 to 30, and red below 15.
+The Player List in the top-right corner shows who is doing what and where, along with everyone's credits, supplies, ships, and ping at a glance.
 
 ![In-game chat with session notices.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/09_ingame_chat.png)
 *In-game chat with session notices.*
@@ -151,6 +150,7 @@ Leave **Helper Port** at `19421` for normal play. Both games on one PC share `sa
 
 ## Good to know
 
+- **Player List Supplies colors:** the Supplies column shows days of supplies remaining — green above 60 days, yellow from 30 to 60, orange from 15 to 30, and red below 15.
 - Campaign speed-up and pausing are shared: they happen once every player agrees.
 - Combat pause and combat speed-up are off while playing together.
 - Each player should finish the Galatia tutorial, or pick a skip-tutorial start, before meeting up.
