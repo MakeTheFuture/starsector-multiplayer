@@ -891,26 +891,29 @@ public final class PartnerTradeController {
 
     // ------------------------------------------------------------------ descriptions
 
-    /** Plain description of goods, e.g. "5,000 credits, 20 supplies and ISS Midnight (Wolf-class)". */
+    static final int DESCRIBE_MAX_ITEMS = 4;
+
+    /** Plain description of goods, e.g. "5,000 credits, 20 supplies and ISS Midnight (Wolf-class)". Capped at 4 items plus "and N more". */
     public static String describe(Bundle b) {
         if (b == null || b.isEmpty()) return "";
-        List<String> parts = new ArrayList<String>();
+        List<String> allParts = new ArrayList<String>();
         long c = b.credits();
-        if (c > 0) parts.add(String.format(java.util.Locale.US, "%,d", c) + " credits");
-        List<Entry> itemEntries = new ArrayList<Entry>();
+        if (c > 0) allParts.add(String.format(java.util.Locale.US, "%,d", c) + " credits");
         for (Entry e : b.entries) {
-            if (e.kind == 'i' && e.count > 0) itemEntries.add(e);
-        }
-        int shown = Math.min(itemEntries.size(), 5);
-        for (int i = 0; i < shown; i++) {
-            Entry e = itemEntries.get(i);
-            parts.add(numText(e.count) + " " + itemName(e));
-        }
-        if (itemEntries.size() > shown) {
-            parts.add((itemEntries.size() - shown) + " more item types");
+            if (e.kind == 'i' && e.count > 0) {
+                allParts.add(numText(e.count) + " " + itemName(e));
+            }
         }
         for (Entry e : b.entries) {
-            if (e.kind == 's') parts.add(ShipTradeLabel.format(e));
+            if (e.kind == 's') allParts.add(ShipTradeLabel.format(e));
+        }
+        List<String> parts;
+        if (allParts.size() > DESCRIBE_MAX_ITEMS) {
+            parts = new ArrayList<String>(DESCRIBE_MAX_ITEMS + 1);
+            for (int i = 0; i < DESCRIBE_MAX_ITEMS; i++) parts.add(allParts.get(i));
+            parts.add((allParts.size() - DESCRIBE_MAX_ITEMS) + " more");
+        } else {
+            parts = allParts;
         }
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < parts.size(); i++) {

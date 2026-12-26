@@ -691,9 +691,21 @@ public final class MultiplayerHudPanel {
 
     /** Pure: hover tooltip for a player row (click-to-navigate hint + any low-fuel/supply/distress alert details). */
     public static String playerRowHoverTooltip(PlayerRow r, boolean overNameCell) {
+        return playerRowHoverTooltip(r, overNameCell, false, "");
+    }
+
+    /** Pure: hover tooltip for a player row, switching Own Fleet targets to "Click to trade with ..." for riders. */
+    public static String playerRowHoverTooltip(PlayerRow r, boolean overNameCell, boolean localIsRider, String localRiderOf) {
         if (r == null || "_waiting".equals(r.peerId)) return null;
         String alert = com.makethefuture.multiplayer.net.MultiplayerQolProtocol.formatAlertTooltip(r.name, r.distress, r.fuelRatio, r.supplyRatio);
         if (!r.isLocal && overNameCell) {
+            if (localIsRider) {
+                if (com.makethefuture.multiplayer.net.SharedFleetProtocol.riderMayOpenPartnerMenu(r.peerId, r.riderOf, localRiderOf)) {
+                    String action = "Click to trade with " + r.name;
+                    return alert.isEmpty() ? action : (action + " (" + alert + ")");
+                }
+                return alert.isEmpty() ? null : alert;
+            }
             String nav = "Click to set course to " + r.name;
             return alert.isEmpty() ? nav : (nav + " (" + alert + ")");
         }
@@ -1555,13 +1567,19 @@ public final class MultiplayerHudPanel {
                         if (rowIdx >= 0 && rowIdx < rows.size()) {
                             PlayerRow clicked = rows.get(rowIdx);
                             boolean overName = isOverPlayerNameCell(localX, lay);
+                            boolean localRider = RiderFleetController.get().isLocalRider();
+                            String localRiderOf = localRider ? RiderFleetController.get().getLocalRiderOf() : "";
                             if (e.isMouseDownEvent() && e.isLMBDownEvent() && overName
                                     && !clicked.isLocal && !"_waiting".equals(clicked.peerId)) {
                                 e.consume();
-                                navigateToPeer(Global.getSector(), MultiplayerSession.get(), activeRegistry, clicked.peerId);
+                                if (localRider) {
+                                    RiderTradeLockController.get().onRiderHudClick(Global.getSector(), clicked.peerId, activeRegistry);
+                                } else {
+                                    navigateToPeer(Global.getSector(), MultiplayerSession.get(), activeRegistry, clicked.peerId);
+                                }
                                 return;
                             }
-                            String rowTip = playerRowHoverTooltip(clicked, overName);
+                            String rowTip = playerRowHoverTooltip(clicked, overName, localRider, localRiderOf);
                             if (rowTip != null) {
                                 float rowBottomY = py + ph - (rowsTopOffset() + (rowIdx + 1) * ROW_HEIGHT) - 4f;
                                 showHeaderTooltip(rowTip, mx, rowBottomY);

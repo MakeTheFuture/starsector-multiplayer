@@ -750,8 +750,9 @@ public final class SharedFleetMirrorController {
         manageLocalEditor(sector, session, false, true);
         boolean open = managedTabOpen(sector);
         boolean holds;
-        synchronized (this) { holds = localHoldsLock; }
-        if (!(open && holds)) pinRiderResources(pf);
+        boolean tradeWants;
+        synchronized (this) { holds = localHoldsLock; tradeWants = tradeLockWanted; }
+        if (SharedFleetProtocol.shouldPinRiderResources(open, tradeWants, holds)) pinRiderResources(pf);
         // Denied editor: keep reverting local edits so a denied screen cannot change the shared fleet.
         boolean denied;
         synchronized (this) { denied = deniedWhileOpen; }
@@ -790,10 +791,14 @@ public final class SharedFleetMirrorController {
                     log.info("Multiplayer: shared fleet lock denied | requester=host holder=" + lock.holderPeerId());
                 }
             } else {
-                synchronized (this) { localHoldsLock = false; lockRequested = true; deniedWhileOpen = false; }
-                session.send(new MultiplayerMessage(SharedFleetProtocol.FLEET_EDIT_LOCK_REQ)
-                        .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me));
-                log.info("Multiplayer: shared fleet lock requested | peer=" + me);
+                boolean alreadyHolds;
+                synchronized (this) { alreadyHolds = localHoldsLock; }
+                if (!alreadyHolds) {
+                    synchronized (this) { localHoldsLock = false; lockRequested = true; deniedWhileOpen = false; }
+                    session.send(new MultiplayerMessage(SharedFleetProtocol.FLEET_EDIT_LOCK_REQ)
+                            .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me));
+                    log.info("Multiplayer: shared fleet lock requested | peer=" + me);
+                }
             }
         } else if (!open && managedTabWasOpen) {
             managedTabWasOpen = false;

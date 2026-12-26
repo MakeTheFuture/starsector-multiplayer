@@ -113,9 +113,10 @@ public final class MultiplayerHotkeyListener implements CampaignInputListener {
             }
             java.util.List<com.fs.starfarer.api.campaign.CampaignFleetAPI> visible =
                     new java.util.ArrayList<com.fs.starfarer.api.campaign.CampaignFleetAPI>();
+            boolean localRider = RiderFleetController.get().isLocalRider();
             for (com.fs.starfarer.api.campaign.CampaignFleetAPI f : candidates) {
                 if (f.getLocation() == null) continue;
-                if (!f.isVisibleToPlayerFleet()) continue;
+                if (!localRider && !f.isVisibleToPlayerFleet()) continue;
                 visible.add(f);
             }
             if (visible.isEmpty()) return null;

@@ -114,6 +114,15 @@ public final class SharedFleetProtocol {
         return !targetPeerId.trim().equals(host);
     }
 
+    /**
+     * Pure: should the rider's local resources be pinned to the Host mirror this frame?
+     * Never pin while the rider holds the single-editor lock for a managed screen OR an active trade/partner menu,
+     * otherwise traded credits/supplies/fuel/crew would be overwritten before being pushed back to the Host.
+     */
+    public static boolean shouldPinRiderResources(boolean managedTabOpen, boolean tradeLockWanted, boolean localHoldsLock) {
+        return !((managedTabOpen || tradeLockWanted) && localHoldsLock);
+    }
+
     // ------------------------------------------------------------------ lock
 
     /** Host-authoritative fleet-wide single-editor lock. */

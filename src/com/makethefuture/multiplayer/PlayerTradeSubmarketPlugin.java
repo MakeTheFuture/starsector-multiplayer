@@ -88,7 +88,7 @@ public final class PlayerTradeSubmarketPlugin extends StoragePlugin {
             for (com.makethefuture.multiplayer.net.TradeProtocol.Entry e : myOffer.entries) {
                 if (e != null && e.kind == 's' && e.count > 0) {
                     give++;
-                    if (firstGive.isEmpty()) firstGive = (e.data != null && !e.data.isEmpty()) ? e.data : e.id;
+                    if (firstGive.isEmpty()) firstGive = ShipTradeLabel.format(e);
                 }
             }
         }
@@ -96,7 +96,7 @@ public final class PlayerTradeSubmarketPlugin extends StoragePlugin {
             for (com.makethefuture.multiplayer.net.TradeProtocol.Entry e : partnerOffer.entries) {
                 if (e != null && e.kind == 's' && e.count > 0) {
                     take++;
-                    if (firstTake.isEmpty()) firstTake = (e.data != null && !e.data.isEmpty()) ? e.data : e.id;
+                    if (firstTake.isEmpty()) firstTake = ShipTradeLabel.format(e);
                 }
             }
         }

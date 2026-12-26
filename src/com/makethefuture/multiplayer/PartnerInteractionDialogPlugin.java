@@ -134,6 +134,17 @@ public final class PartnerInteractionDialogPlugin implements InteractionDialogPl
         return partnerName(null);
     }
 
+    /**
+     * Pure: resolves the actual peer ID for an incoming trade invite. When a ride-along player initiates a trade,
+     * the interaction target is the Host's stand-in fleet (riders have no stand-in), so the incoming invite's
+     * sender peer ID takes precedence over the stand-in fleet's peer ID.
+     */
+    public static String resolveIncomingTradePartnerPeer(String incomingFrom, String tradePartnerPeer, String fleetPeerId) {
+        if (incomingFrom != null && !incomingFrom.trim().isEmpty()) return incomingFrom.trim();
+        if (tradePartnerPeer != null && !tradePartnerPeer.trim().isEmpty()) return tradePartnerPeer.trim();
+        return fleetPeerId == null ? "" : fleetPeerId.trim();
+    }
+
     /** Resolves the specific peer's display name for this dialog's clicked target (partner fleet, enemy fleet, or station). */
     private String peerDisplayName() {
         try {
@@ -156,19 +167,30 @@ public final class PartnerInteractionDialogPlugin implements InteractionDialogPl
                     ? (CampaignFleetAPI) dialog.getInteractionTarget()
                     : LiveCombatGame.partnerStandIn(Global.getSector());
             CampaignFleetAPI me = Global.getSector() == null ? null : Global.getSector().getPlayerFleet();
-            if (partner != null && me != null) dialog.getVisualPanel().showFleetInfo(peerDisplayName(), partner, "You", me);
+            String visualName = peerDisplayName();
+            if (autoOpenTrade) {
+                PartnerTradeController trInit = PartnerTradeController.get();
+                String invPeer = resolveIncomingTradePartnerPeer(trInit.getIncomingInviteFrom(), trInit.getTradePartnerPeerId(),
+                        partner != null ? PartnerFleetController.peerIdOf(partner) : "");
+                if (!invPeer.isEmpty()) visualName = partnerName(invPeer);
+            }
+            if (partner != null && me != null) dialog.getVisualPanel().showFleetInfo(visualName, partner, "You", me);
         } catch (RuntimeException e) {
             // the picture is optional
         }
         if (autoOpenTrade && dialog != null && dialog.getInteractionTarget() instanceof CampaignFleetAPI) {
-            if (!RiderTradeLockController.get().allowTradeStart(peerDisplayName())) {
-                PartnerTradeController.get().declineTradeInvite(sender());
+            PartnerTradeController trAuto = PartnerTradeController.get();
+            CampaignFleetAPI pf = (CampaignFleetAPI) dialog.getInteractionTarget();
+            String tradePeerId = resolveIncomingTradePartnerPeer(trAuto.getIncomingInviteFrom(), trAuto.getTradePartnerPeerId(),
+                    PartnerFleetController.peerIdOf(pf));
+            String tradePartnerName = !tradePeerId.isEmpty() ? partnerName(tradePeerId) : peerDisplayName();
+            if (!RiderTradeLockController.get().allowTradeStart(tradePartnerName)) {
+                trAuto.declineTradeInvite(sender());
                 dialog.dismiss();
                 return;
             }
-            PartnerTradeController.get().acceptTradeInvite();
-            CampaignFleetAPI pf = (CampaignFleetAPI) dialog.getInteractionTarget();
-            if (NativeTradeSession.open(dialog, pf, PartnerFleetController.peerIdOf(pf), peerDisplayName(),
+            trAuto.acceptTradeInvite();
+            if (NativeTradeSession.open(dialog, pf, tradePeerId, tradePartnerName,
                     true, null, new Runnable() { public void run() { dialog.dismiss(); } })) {
                 return;
             }
@@ -524,9 +546,12 @@ public final class PartnerInteractionDialogPlugin implements InteractionDialogPl
                         || tr.getPhase() == PartnerTradeController.Phase.OFFER_RECEIVED)) {
                 com.fs.starfarer.api.campaign.CampaignFleetAPI pf =
                         (com.fs.starfarer.api.campaign.CampaignFleetAPI) dialog.getInteractionTarget();
-                String peerId = PartnerFleetController.peerIdOf(pf);
+                String peerId = OPT_OPEN_TRADE_INVITE.equals(id)
+                        ? resolveIncomingTradePartnerPeer(tr.getIncomingInviteFrom(), tr.getTradePartnerPeerId(), PartnerFleetController.peerIdOf(pf))
+                        : PartnerFleetController.peerIdOf(pf);
+                String tradeName = (peerId != null && !peerId.isEmpty()) ? partnerName(peerId) : peerDisplayName();
                 boolean answering = tr.getPhase() == PartnerTradeController.Phase.OFFER_RECEIVED;
-                if (NativeTradeSession.open(dialog, pf, peerId, peerDisplayName(),
+                if (NativeTradeSession.open(dialog, pf, peerId, tradeName,
                         answering, answering ? tr.getTheirBundle() : null, new Runnable() {
                             public void run() {
                                 NativeTradeSession.takeLastStagedOffer();

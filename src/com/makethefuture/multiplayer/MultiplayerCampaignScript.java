@@ -306,12 +306,17 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
         }
     }
 
-    /** Stand-in fleet of the player who sent the trade invite, or the main partner fleet if unknown. */
+    /** Stand-in fleet of the player who sent the trade invite (or the Host fleet they ride in), or the main partner fleet if unknown. */
     private com.fs.starfarer.api.campaign.CampaignFleetAPI tradeInviteFleet(PartnerTradeController trade) {
         String from = trade.getIncomingInviteFrom();
         if (from != null && !from.isEmpty() && partnerRegistry != null) {
             com.fs.starfarer.api.campaign.CampaignFleetAPI f = partnerRegistry.getFleetForPeer(from);
             if (f != null) return f;
+            String riderOf = MultiplayerSession.get().getPeerRiderOf(from);
+            if (riderOf != null && !riderOf.isEmpty()) {
+                f = partnerRegistry.getFleetForPeer(riderOf);
+                if (f != null) return f;
+            }
         }
         return getPartnerController() != null ? getPartnerController().getFleet() : null;
     }

@@ -76,6 +76,40 @@ public final class RiderTradeLockController {
             return false;
         }
         if (!down) return true; // swallow the matching release too
+        return beginRiderPartnerMenu(sector, target, peer);
+    }
+
+    /**
+     * Rider input: clicking an Own Fleet player's name in the Players HUD opens the partner menu for trade
+     * directly when they are in the same star system, under the same single-editor lock as a map click.
+     */
+    public boolean onRiderHudClick(SectorAPI sector, String targetPeerId, PartnerFleetRegistry registry) {
+        if (sector == null || targetPeerId == null || targetPeerId.isEmpty()) return false;
+        if (!RiderFleetController.get().isLocalRider()) return false;
+        MultiplayerSession session = MultiplayerSession.get();
+        String riderOf = session.getPeerRiderOf(targetPeerId);
+        if (!SharedFleetProtocol.riderMayOpenPartnerMenu(targetPeerId, riderOf, RiderFleetController.get().getLocalRiderOf())) {
+            return false;
+        }
+        CampaignFleetAPI target = registry == null ? null : registry.getFleetForPeer(targetPeerId);
+        CampaignFleetAPI me = sector.getPlayerFleet();
+        boolean sameLoc = target != null && target.isAlive() && target.getContainingLocation() != null
+                && me != null && target.getContainingLocation() == me.getContainingLocation();
+        if (!sameLoc) {
+            String who = session.displayNameForPeer(targetPeerId);
+            String msg = who + " must be in the same star system to trade.";
+            try {
+                CampaignUIAPI ui = sector.getCampaignUI();
+                MultiplayerChatUI.recordSystemNotice(msg);
+                if (ui != null) ui.addMessage("Multiplayer: " + msg, com.fs.starfarer.api.util.Misc.getHighlightColor());
+            } catch (RuntimeException ignored) {}
+            return true;
+        }
+        return beginRiderPartnerMenu(sector, target, targetPeerId);
+    }
+
+    private boolean beginRiderPartnerMenu(SectorAPI sector, CampaignFleetAPI target, String peer) {
+        MultiplayerSession session = MultiplayerSession.get();
         String name = session.displayNameForPeer(peer);
         int lock = SharedFleetMirrorController.get().requestTradeLock(sector);
         if (lock < 0) {

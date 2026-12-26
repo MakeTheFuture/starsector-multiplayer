@@ -1478,7 +1478,14 @@ public final class MultiplayerSession {
             return false;
         } else if (TradeProtocol.isTradeMessage(type)) {
             // 0.7.5: Relay trade messages (including live trade invite, offer and confirm) to other peers too,
-            // so two joining players can trade with each other through the Host.
+            // so two joining players (including a rider trading with an Own Fleet player) can trade through the Host.
+            // Always stamp the authenticated sending peer id so recipients attribute relayed packets to the real
+            // sender instead of falling back to "host".
+            m.put("peer", from.id);
+            if (TradeProtocol.TRADE_INVITE.equals(type)) {
+                String claimedFrom = m.get("from", "").trim();
+                if (claimedFrom.isEmpty() || "local".equals(claimedFrom)) m.put("from", from.id);
+            }
             if (m.get("to", "").isEmpty()) broadcast(m, from.id);
             routeTargetedOrLocal(from, m, tradeQueue, 200);
             return false;
