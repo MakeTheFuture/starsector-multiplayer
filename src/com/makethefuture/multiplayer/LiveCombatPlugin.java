@@ -103,6 +103,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     @Override
     public void init(CombatEngineAPI engine) {
         this.engine = engine;
+        activePlugin = this;
         LiveCombatController c = LiveCombatController.get();
         this.active = engine != null && engine.isInCampaign() && !engine.isSimulation() && !engine.isMission()
                 && MultiplayerSession.get().isLinked();
@@ -136,6 +137,19 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         String p = (parentKey == null || parentKey.isEmpty()) ? "station" : parentKey;
         String sl = (slotId == null || slotId.isEmpty()) ? "0" : slotId;
         return p + ":m:" + sl;
+    }
+
+    private static LiveCombatPlugin activePlugin;
+
+    /** Ship key used by the live battle sync, or null when this battle has no live sync plugin. */
+    public static String lookupShipKey(ShipAPI s) {
+        LiveCombatPlugin p = activePlugin;
+        if (p == null || s == null) return null;
+        try {
+            return p.keyOf(s);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private String keyOf(ShipAPI s) {

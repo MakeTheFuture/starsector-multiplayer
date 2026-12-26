@@ -68,6 +68,9 @@ public final class MultiplayerConfig {
     /** 0.10.1: optional extra diagnostic logging in starsector.log (default off; works without LunaLib). */
     public boolean verboseLogging = false;
     private Boolean verboseLoggingOverride = null;
+    /** 1.1.0: PvP fleet strength bars and balance-of-forces slider (default on). */
+    public boolean showPvpFleetStrength = true;
+    private Boolean showPvpFleetStrengthOverride = null;
     /**
      * Optional room password (0.1.6). On the Host, a non-empty password means only Guests who
      * enter the same password can join. On the Guest, this is the password sent to the Host.
@@ -370,6 +373,7 @@ public final class MultiplayerConfig {
         showConnectionQuality = o.optBoolean("showConnectionQuality", showConnectionQuality);
         colorCodePlayers = o.optBoolean("colorCodePlayers", colorCodePlayers);
         verboseLogging = o.optBoolean("verboseLogging", verboseLogging);
+        showPvpFleetStrength = o.optBoolean("showPvpFleetStrength", showPvpFleetStrength);
         hostSharedRadar = o.optBoolean("hostSharedRadar", hostSharedRadar);
         hostSharedSurveys = o.optBoolean("hostSharedSurveys", hostSharedSurveys);
         hostLootSplit = o.optBoolean("hostLootSplit", hostLootSplit);
@@ -709,6 +713,18 @@ public final class MultiplayerConfig {
     /** Test/runtime override for verbose diagnostic logging (null = use settings). */
     public void setVerboseLoggingOverride(Boolean on) {
         verboseLoggingOverride = on;
+    }
+
+    /** PvP fleet strength bars and balance slider (Mod Settings toggle, default on; works without LunaLib). */
+    public boolean isShowPvpFleetStrength() {
+        Boolean o = showPvpFleetStrengthOverride;
+        if (o != null) return o.booleanValue();
+        return lunaBool("mp_showPvpFleetStrength", showPvpFleetStrength);
+    }
+
+    /** Test/runtime override for the PvP fleet strength overlay (null = use settings). */
+    public void setShowPvpFleetStrengthOverride(Boolean on) {
+        showPvpFleetStrengthOverride = on;
     }
 
     /** Flips the live partner-visibility setting and returns the new value. */

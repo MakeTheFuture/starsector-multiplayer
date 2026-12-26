@@ -8,3 +8,4 @@ mp_enterToChat,Press Enter to Chat in Flight,Boolean,true,,"Lets you press Enter
 mp_chatHotkey,In-Game Chat Key,String,ENTER,,"Key to open Multiplayer Chat during open campaign flight: ENTER, T, Y, C, SLASH, or OFF. Ctrl+Shift+M always works as a fallback.",,,
 mp_colorCodePlayers,Color-Code Players,Boolean,true,,"Gives each player their own colour in the Players panel and in chat, so it is easy to tell at a glance who said or did what.",,,
 mp_verboseLogging,Verbose Diagnostic Logging,Boolean,false,,"Writes extra Multiplayer sync details to starsector.log for troubleshooting bug reports. Leave off for normal play.",,,
+mp_showPvpFleetStrength,Show PvP Fleet Strength Bars,Boolean,true,,"Shows each player's deployed fleet strength and the balance of forces during Real PvP and Simulated PvP battles. Turn this off to hide them.",,,
