@@ -273,12 +273,16 @@ public final class GuestFleetController {
         }
     }
 
-    /** Start fresh: one Wolf frigate with some supplies, fuel, crew and credits. */
+    /** Start fresh: one starter frigate (the first starter ship offered by the new-game rules) with some supplies, fuel, crew and credits. */
     public static boolean startFresh() {
         CampaignFleetAPI f = player();
         if (f == null) return false;
         try {
-            FleetMemberAPI m = PlayerGoods.createShip("wolf_Starting", "wolf", "");
+            String starter = StarterShipCatalog.defaultStarterVariant();
+            FleetMemberAPI m = PlayerGoods.createShip(starter, "", "");
+            if (m == null && !StarterShipCatalog.FALLBACK_VARIANT.equals(starter)) {
+                m = PlayerGoods.createShip(StarterShipCatalog.FALLBACK_VARIANT, "wolf", "");
+            }
             if (m == null) m = PlayerGoods.createShip("wolf_Assault", "wolf", "");
             if (m == null) return false;
             for (FleetMemberAPI old : f.getFleetData().getMembersListCopy()) f.getFleetData().removeFleetMember(old);

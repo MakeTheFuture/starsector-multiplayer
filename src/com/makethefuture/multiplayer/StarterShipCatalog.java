@@ -1,0 +1,296 @@
+package com.makethefuture.multiplayer;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import org.apache.log4j.Logger;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import com.fs.starfarer.api.Global;
+import com.fs.starfarer.api.SettingsAPI;
+
+/**
+ * Discovers the starter ships offered by the new-game rules (vanilla plus any mods that merge
+ * rows into data/campaign/rules.csv).
+ *
+ * Each AddNewGameChoices row lists dialog options as "order:optionId:label" lines. The matching
+ * NewGameOptionSelected row (condition "$option == optionId") adds the starting ships with
+ * "NGCAddShip variantId" commands; the first one is the ship the player commands.
+ */
+public final class StarterShipCatalog {
+    private static final Logger log = Global.getLogger(StarterShipCatalog.class);
+
+    public static final String RULES_PATH = "data/campaign/rules.csv";
+    public static final String CORE_MOD_ID = "starfarer-core";
+    /** Used only when the rules yield no valid starter variant. */
+    public static final String FALLBACK_VARIANT = "wolf_Starting";
+
+    private static final Pattern OPTION_CONDITION = Pattern.compile("\\$option\\s*==\\s*\"?([A-Za-z0-9_.-]+)\"?");
+    private static final Pattern ADD_SHIP = Pattern.compile("^NGCAddShip\\s+(.+)$");
+
+    private StarterShipCatalog() {}
+
+    /** One starter option: the dialog option, its label and the ships it adds (first = commanded ship). */
+    public static final class StarterShip {
+        public final String optionId;
+        public final String label;
+        public final int order;
+        public final List<String> variantIds;
+
+        public StarterShip(String optionId, String label, int order, List<String> variantIds) {
+            this.optionId = optionId == null ? "" : optionId;
+            this.label = label == null ? "" : label;
+            this.order = order;
+            this.variantIds = Collections.unmodifiableList(new ArrayList<String>(variantIds));
+        }
+
+        /** The ship the player commands for this start (first NGCAddShip). */
+        public String flagshipVariantId() { return variantIds.isEmpty() ? "" : variantIds.get(0); }
+
+        @Override public String toString() {
+            return optionId + " [" + order + "] \"" + label + "\" " + variantIds;
+        }
+    }
+
+    /** Returns true when the variant id exists in the loaded game data. */
+    public interface VariantCheck {
+        boolean exists(String variantId);
+    }
+
+    // ------------------------------------------------------------------ pure parsing (unit-testable)
+
+    /**
+     * Parses rules.csv rows (column name -> cell text) into starter options, in dialog order.
+     * Options whose selection adds no NGCAddShip (randomized starts, difficulty, tutorial) are skipped,
+     * as are dev-mode-only options. Commanded-ship variants are deduplicated (first option wins).
+     * Never throws; malformed rows are ignored.
+     */
+    public static List<StarterShip> parse(List<Map<String, String>> rows) {
+        List<StarterShip> out = new ArrayList<StarterShip>();
+        if (rows == null) return out;
+        try {
+            Map<String, String[]> choices = new LinkedHashMap<String, String[]>(); // optionId -> {order, label}
+            Map<String, List<String>> shipsByOption = new LinkedHashMap<String, List<String>>();
+            for (Map<String, String> row : rows) {
+                if (row == null) continue;
+                String id = cell(row, "id");
+                if (id.startsWith("#")) continue; // commented-out rule
+                String trigger = cell(row, "trigger");
+                if ("AddNewGameChoices".equals(trigger)) {
+                    if (isDevOnly(cell(row, "conditions"))) continue;
+                    for (String line : cell(row, "options").split("\\r?\\n")) {
+                        String[] opt = parseOptionLine(line);
+                        if (opt == null) continue;
+                        if (!choices.containsKey(opt[1])) {
+                            choices.put(opt[1], new String[] { opt[0], opt[2] });
+                        }
+                    }
+                } else if ("NewGameOptionSelected".equals(trigger)) {
+                    Matcher m = OPTION_CONDITION.matcher(cell(row, "conditions"));
+                    if (!m.find()) continue;
+                    String optionId = m.group(1);
+                    List<String> ships = shipsByOption.get(optionId);
+                    if (ships == null) {
+                        ships = new ArrayList<String>();
+                        shipsByOption.put(optionId, ships);
+                    }
+                    for (String line : cell(row, "script").split("\\r?\\n")) {
+                        String v = parseAddShipLine(line);
+                        if (v != null && !ships.contains(v)) ships.add(v);
+                    }
+                }
+            }
+            List<String> seenFlagships = new ArrayList<String>();
+            final List<StarterShip> found = new ArrayList<StarterShip>();
+            for (Map.Entry<String, String[]> e : choices.entrySet()) {
+                List<String> ships = shipsByOption.get(e.getKey());
+                if (ships == null || ships.isEmpty()) continue;
+                if (seenFlagships.contains(ships.get(0))) continue;
+                seenFlagships.add(ships.get(0));
+                String[] c = e.getValue();
+                found.add(new StarterShip(e.getKey(), c[1], parseOrder(c[0]), ships));
+            }
+            // Stable sort by dialog order (insertion order breaks ties).
+            final Map<StarterShip, Integer> seqOf = new HashMap<StarterShip, Integer>();
+            for (int i = 0; i < found.size(); i++) seqOf.put(found.get(i), Integer.valueOf(i));
+            Collections.sort(found, new Comparator<StarterShip>() {
+                public int compare(StarterShip a, StarterShip b) {
+                    if (a.order != b.order) return a.order < b.order ? -1 : 1;
+                    return seqOf.get(a).intValue() - seqOf.get(b).intValue();
+                }
+            });
+            out.addAll(found);
+        } catch (RuntimeException e) {
+            out.clear();
+        }
+        return out;
+    }
+
+    /** "0:ngcWolf:A bounty hunter, ..." -> {order, optionId, label}; null if not an option line. */
+    static String[] parseOptionLine(String line) {
+        if (line == null) return null;
+        String s = line.trim();
+        if (s.isEmpty() || s.startsWith("#")) return null;
+        int c1 = s.indexOf(':');
+        if (c1 < 0) return null;
+        int c2 = s.indexOf(':', c1 + 1);
+        if (c2 < 0) return null;
+        String order = s.substring(0, c1).trim();
+        String optionId = s.substring(c1 + 1, c2).trim();
+        String label = unquote(s.substring(c2 + 1).trim());
+        if (optionId.isEmpty()) return null;
+        return new String[] { order, optionId, label };
+    }
+
+    /** "NGCAddShip wolf_Starting" or NGCAddShip "tempest_Starting" -> variant id; null otherwise (comments, NGCAddShipSilent). */
+    static String parseAddShipLine(String line) {
+        if (line == null) return null;
+        String s = line.trim();
+        if (s.isEmpty() || s.startsWith("#")) return null;
+        Matcher m = ADD_SHIP.matcher(s);
+        if (!m.matches()) return null;
+        String arg = m.group(1).trim();
+        if (arg.startsWith("\"")) {
+            int end = arg.indexOf('"', 1);
+            arg = end > 0 ? arg.substring(1, end) : arg.substring(1);
+        } else {
+            int cut = arg.length();
+            for (int i = 0; i < arg.length(); i++) {
+                char ch = arg.charAt(i);
+                if (ch == ' ' || ch == '\t') { cut = i; break; }
+            }
+            arg = arg.substring(0, cut);
+        }
+        arg = arg.trim();
+        return arg.isEmpty() ? null : arg;
+    }
+
+    private static String unquote(String s) {
+        if (s.length() >= 2 && s.startsWith("\"")) {
+            int end = s.indexOf('"', 1);
+            if (end > 0) return (s.substring(1, end) + s.substring(end + 1)).trim();
+        }
+        return s.replace("\\\"", "\"");
+    }
+
+    private static int parseOrder(String s) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (RuntimeException e) {
+            return Integer.MAX_VALUE;
+        }
+    }
+
+    private static boolean isDevOnly(String conditions) {
+        for (String line : conditions.split("\\r?\\n")) {
+            if (line.trim().equals("$global.isDevMode")) return true;
+        }
+        return false;
+    }
+
+    private static String cell(Map<String, String> row, String key) {
+        String v = row.get(key);
+        return v == null ? "" : v.trim();
+    }
+
+    /** Keeps only options whose commanded ship passes the check; a null check keeps everything. */
+    public static List<StarterShip> filterValid(List<StarterShip> options, VariantCheck check) {
+        List<StarterShip> out = new ArrayList<StarterShip>();
+        if (options == null) return out;
+        for (StarterShip s : options) {
+            if (s == null) continue;
+            String flag = s.flagshipVariantId();
+            if (flag.isEmpty()) continue;
+            if (check != null) {
+                boolean ok;
+                try {
+                    ok = check.exists(flag);
+                } catch (RuntimeException e) {
+                    ok = false;
+                }
+                if (!ok) continue;
+            }
+            out.add(s);
+        }
+        return out;
+    }
+
+    /** Pure selection: first valid option's commanded ship, or FALLBACK_VARIANT when none. */
+    public static String chooseDefault(List<StarterShip> parsed, VariantCheck check) {
+        List<StarterShip> valid = filterValid(parsed, check);
+        return valid.isEmpty() ? FALLBACK_VARIANT : valid.get(0).flagshipVariantId();
+    }
+
+    // ------------------------------------------------------------------ runtime lookup
+
+    /** Reads the merged rules.csv (core + mods). Returns an empty list if it cannot be read. */
+    public static List<Map<String, String>> loadMergedRules() {
+        List<Map<String, String>> rows = new ArrayList<Map<String, String>>();
+        try {
+            SettingsAPI settings = Global.getSettings();
+            if (settings == null) return rows;
+            JSONArray arr = settings.getMergedSpreadsheetDataForMod("id", RULES_PATH, CORE_MOD_ID);
+            if (arr == null) return rows;
+            String[] cols = { "id", "trigger", "conditions", "script", "text", "options", "notes" };
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                Map<String, String> row = new HashMap<String, String>();
+                for (String c : cols) row.put(c, o.optString(c, ""));
+                rows.add(row);
+            }
+        } catch (Throwable t) {
+            log.warn("Multiplayer: could not read " + RULES_PATH + " for starter ships: " + t);
+            rows.clear();
+        }
+        return rows;
+    }
+
+    private static VariantCheck settingsCheck() {
+        return new VariantCheck() {
+            public boolean exists(String variantId) {
+                try {
+                    SettingsAPI s = Global.getSettings();
+                    return s != null && variantId != null && s.getVariant(variantId) != null;
+                } catch (Throwable t) {
+                    return false;
+                }
+            }
+        };
+    }
+
+    /** Starter options from the loaded rules whose commanded ship variant exists. Never throws. */
+    public static List<StarterShip> discover() {
+        try {
+            return filterValid(parse(loadMergedRules()), settingsCheck());
+        } catch (Throwable t) {
+            return new ArrayList<StarterShip>();
+        }
+    }
+
+    /**
+     * Variant for a fresh start: the commanded ship of the first valid starter option in the rules
+     * (wolf_Starting in vanilla), or wolf_Starting if the rules yield no valid starter.
+     */
+    public static String defaultStarterVariant() {
+        String chosen;
+        int count = 0;
+        try {
+            List<StarterShip> valid = discover();
+            count = valid.size();
+            chosen = valid.isEmpty() ? FALLBACK_VARIANT : valid.get(0).flagshipVariantId();
+        } catch (Throwable t) {
+            chosen = FALLBACK_VARIANT;
+        }
+        log.info("Multiplayer: fresh-start ship " + chosen + " (" + count + " starter option(s) found in rules.csv)");
+        return chosen;
+    }
+}
