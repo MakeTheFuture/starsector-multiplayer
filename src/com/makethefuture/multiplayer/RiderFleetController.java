@@ -1,4 +1,1303 @@
-[... earlier output omitted: 1300 lines, 67509 characters dropped from the start ...]
+package com.makethefuture.multiplayer;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.apache.log4j.Logger;
+
+import com.makethefuture.multiplayer.net.MultiplayerMessage;
+import com.makethefuture.multiplayer.net.RiderProtocol;
+import com.makethefuture.multiplayer.net.RiderProtocol.DisconnectChoice;
+import com.makethefuture.multiplayer.net.RiderProtocol.ResourceBreakdown;
+import com.makethefuture.multiplayer.net.RiderProtocol.RiderAssignment;
+import com.makethefuture.multiplayer.net.RiderProtocol.RiderCombatResult;
+import com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus;
+import com.makethefuture.multiplayer.net.RiderProtocol.RiderRefit;
+import com.makethefuture.multiplayer.net.RiderProtocol.ShipCandidate;
+import com.makethefuture.multiplayer.net.TradeProtocol.ShipDesign;
+import com.fs.starfarer.api.Global;
+import com.fs.starfarer.api.campaign.CampaignFleetAPI;
+import com.fs.starfarer.api.campaign.CampaignUIAPI;
+import com.fs.starfarer.api.campaign.InteractionDialogAPI;
+import com.fs.starfarer.api.campaign.CargoAPI;
+import com.fs.starfarer.api.campaign.LocationAPI;
+import com.fs.starfarer.api.campaign.rules.MemoryAPI;
+import com.fs.starfarer.api.campaign.SectorAPI;
+import com.fs.starfarer.api.combat.ShipAPI;
+import com.fs.starfarer.api.combat.ShipVariantAPI;
+import com.fs.starfarer.api.fleet.FleetMemberAPI;
+import com.fs.starfarer.api.impl.campaign.ids.MemFlags;
+import com.fs.starfarer.api.util.Misc;
+
+/**
+ * Campaign & combat controller for "Ride in Host's Fleet" (single-ship co-pilot mode).
+ *
+ * Host side:
+ *  - Assigns a real FleetMemberAPI inside the Host's fleet to each joining rider peer and tags it
+ *    with "$mp_riderOwner=<ownerKey>" on both the ship variant and fleet memory (persisted in saves).
+ *    The ownerKey is the rider's stable nodeId (see RiderProtocol.ownerKeyFor), so it survives a
+ *    disconnect and reconnect that assigns a new sequential peerId.
+ *  - Applies validated RIDER_REFIT updates from the owning rider guest onto the real FleetMemberAPI.
+ *  - Suppresses duplicate Host deployment of active rider ships during live co-op battles and
+ *    writes post-battle hull, CR, destruction/disabled state, and refits back onto the real ship.
+ *  - Shows a clean Host disconnect prompt (with fuel & supply breakdown) offering Keep,
+ *    Keep & Mothball, or Remove Ship when a rider guest leaves.
+ *
+ * Guest side:
+ *  - Maintains a zero-upkeep, invisible, non-colliding 1-ship local rider fleet locked to the
+ *    Host's location, position, velocity, and facing.
+ *  - Enforces market/refit ship-ownership isolation (guest can only refit their own rider ship;
+ *    refit changes sync automatically to the Host via RIDER_REFIT).
+ *  - Automatically joins the Host's co-op battles piloting only their single rider ship and
+ *    reports post-battle state back to the Host via RIDER_COMBAT_RESULT.
+ */
+public final class RiderFleetController {
+    private static final Logger log = Global.getLogger(RiderFleetController.class);
+    private static final String MOD_ID = "mp_rider_zero_upkeep";
+    private static final RiderFleetController INSTANCE = new RiderFleetController();
+
+    public static RiderFleetController get() { return INSTANCE; }
+
+    /** Host side: connected rider peerId -> assigned FleetMemberAPI id inside Host's fleet. */
+    private final Map<String, String> hostRiderShips = new LinkedHashMap<String, String>();
+    /**
+     * Host side: departed rider peerId -> stable owner key, kept from the disconnect event until the
+     * Host answers the disconnect prompt (the PeerConn and its nodeId are gone by then).
+     */
+    private final Map<String, String> departedRiderOwnerKeys = new LinkedHashMap<String, String>();
+    /**
+     * Host side: rider peerId -> remembered-ship status captured before this connection's ship assignment,
+     * so the RIDER_REJOIN_STATUS answer describes the ship remembered from earlier visits, not the ship
+     * the silent assignment just handed out.
+     */
+    private final Map<String, RememberedShipStatus> rejoinSnapshots = new LinkedHashMap<String, RememberedShipStatus>();
+    private final Map<String, String> rejoinSnapshotOwners = new LinkedHashMap<String, String>();
+    /**
+     * Host side: returning rider peerId -> time (ms) the Host started holding automatic ship assignment
+     * while waiting for that rider's RIDER_REJOIN_CHOICE.
+     */
+    private final Map<String, Long> rejoinChoiceHolds = new LinkedHashMap<String, Long>();
+    /** Host side: returning rider peerId -> choice received before the Host campaign tick could act on it. */
+    private final Map<String, RiderProtocol.RiderRejoinChoice> pendingRejoinChoices =
+            new LinkedHashMap<String, RiderProtocol.RiderRejoinChoice>();
+    /** Safety timeout: a returning rider who never answers gets the normal Host assignment after this long. */
+    static final long REJOIN_CHOICE_TIMEOUT_MS = 180_000L;
+    /** Host side: pending disconnect prompts awaiting a free campaign UI moment. */
+    private final List<ResourceBreakdown> pendingDisconnectPrompts = new ArrayList<ResourceBreakdown>();
+    private RiderDisconnectDialogPlugin activeDisconnectDialog = null;
+    /** Host side: riders whose approved rejoin choice is being executed right now. */
+    private final Set<String> approvedRejoinExecutions = new LinkedHashSet<String>();
+
+    /** Guest side: active rider assignment received from the Host. */
+    private boolean localRiderActive = false;
+    private String localRiderOf = "";
+    private String localRiderShipId = "";
+    private String localRiderShipName = "";
+    private String localRiderLastFit = "";
+    private String localRiderHullId = "";
+    private boolean localAssignmentApplied = false;
+    private long lastRefitCheckMs = 0L;
+
+    private RiderFleetController() {}
+
+    // ------------------------------------------------------------------ queries
+
+    public synchronized boolean isLocalRider() {
+        MultiplayerSession s = MultiplayerSession.get();
+        if (!s.isLinked() || s.isHostSide()) return false;
+        if (localRiderActive) return true;
+        return RiderProtocol.CHOICE_RIDER.equalsIgnoreCase(MultiplayerConfig.get().guestStartChoice);
+    }
+
+    public synchronized String getLocalRiderOf() {
+        return isLocalRider() ? (localRiderOf.isEmpty() ? MultiplayerSession.HOST_PEER_ID : localRiderOf) : "";
+    }
+
+    public synchronized String getLocalRiderShipId() {
+        return localRiderShipId == null ? "" : localRiderShipId;
+    }
+
+    public synchronized boolean isLocalAssignmentApplied() {
+        return localAssignmentApplied;
+    }
+
+    /** Host side: peer ids currently held while a returning rider chooses how to rejoin. */
+    public synchronized java.util.Map<String, Long> getRejoinChoiceHolds() {
+        return new LinkedHashMap<String, Long>(rejoinChoiceHolds);
+    }
+
+    /** Configured hold timeout in milliseconds (180 seconds). */
+    public static long getRejoinChoiceTimeoutMs() {
+        return REJOIN_CHOICE_TIMEOUT_MS;
+    }
+
+    /** Host side: returns a snapshot map of shipId -> ownerPeerId for all active rider ships. */
+    public synchronized Map<String, String> getHostRiderShipToPeer() {
+        Map<String, String> out = new LinkedHashMap<String, String>();
+        for (Map.Entry<String, String> e : hostRiderShips.entrySet()) {
+            if (e.getValue() != null && !e.getValue().isEmpty()) {
+                out.put(e.getValue(), e.getKey());
+            }
+        }
+        return out;
+    }
+
+    /** Host side: returns the assigned shipId for a rider peer, or "". */
+    public synchronized String getAssignedShipForPeer(String peerId) {
+        if (peerId == null) return "";
+        String v = hostRiderShips.get(peerId);
+        return v == null ? "" : v;
+    }
+
+    /** Host side: ship IDs that must be suppressed from Host deployment during live co-op combat. */
+    public synchronized Set<String> getSuppressedHostShipIds() {
+        MultiplayerSession s = MultiplayerSession.get();
+        if (!s.isLinked() || !s.isHostSide() || hostRiderShips.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Set<String> activeBattlePeers = new LinkedHashSet<String>();
+        for (com.makethefuture.multiplayer.net.CombatProtocol.Participant p : LiveCombatController.get().getParticipants()) {
+            if (p != null && p.peerId != null && !p.peerId.isEmpty() && !MultiplayerSession.HOST_PEER_ID.equals(p.peerId)) {
+                activeBattlePeers.add(p.peerId);
+            }
+        }
+        // Also suppress any currently connected rider peer while Host is in a co-op battle
+        // (they auto-join immediately, so suppress before their CB_JOIN finishes to prevent any frame-1 duplicate).
+        if (!LiveCombatController.get().isPvp()) {
+            for (MultiplayerSession.RemotePeer rp : s.getRemotePeers()) {
+                if (rp != null && RiderProtocol.isRiderPeer(rp.riderOf)) {
+                    activeBattlePeers.add(rp.id);
+                }
+            }
+        }
+        Map<String, String> shipToPeer = getHostRiderShipToPeer();
+        Set<String> suppressed = new LinkedHashSet<String>();
+        for (String shipId : shipToPeer.keySet()) {
+            if (RiderProtocol.shouldSuppressHostCombatSpawn(shipId, shipToPeer, activeBattlePeers)) {
+                suppressed.add(shipId);
+            }
+        }
+        return suppressed;
+    }
+
+    public synchronized List<ResourceBreakdown> getPendingDisconnectBreakdowns() {
+        return new ArrayList<ResourceBreakdown>(pendingDisconnectPrompts);
+    }
+
+    // ------------------------------------------------------------------ lifecycle
+
+    public synchronized void onLoad() {
+        reset();
+    }
+
+    public synchronized void onDisconnect() {
+        if (localRiderActive) {
+            clearLocalRiderModifiers(Global.getSector());
+        }
+        localRiderActive = false;
+        FleetWarningPopupController.get().reset();
+        localRiderOf = "";
+        localRiderShipId = "";
+        localRiderShipName = "";
+        localRiderLastFit = "";
+        localRiderHullId = "";
+        localAssignmentApplied = false;
+        hostRiderShips.clear();
+        departedRiderOwnerKeys.clear();
+        rejoinChoiceHolds.clear();
+        pendingRejoinChoices.clear();
+        activeDisconnectDialog = null;
+    }
+
+    public synchronized void reset() {
+        SharedFleetMirrorController.get().reset();
+        onDisconnect();
+        RiderOfficerController.get().reset();
+        pendingDisconnectPrompts.clear();
+    }
+
+    public void beforeSave() {
+        // Host's real FleetMemberAPI keeps its "$mp_riderOwner=<ownerKey>" tag in the save.
+    }
+
+    public void afterSave() {}
+
+    // ------------------------------------------------------------------ tagging helpers
+
+    /**
+     * Host side: stable owner key for a connected rider peer (nodeId when known, else the peerId).
+     * Live session routing (hostRiderShips, messages) keeps using the peerId.
+     */
+    private static String ownerKeyForPeer(MultiplayerSession session, String peerId) {
+        String nodeId = session == null ? "" : session.getPeerNodeId(peerId);
+        return RiderProtocol.ownerKeyFor(nodeId, peerId);
+    }
+
+    /** Host side: stable owner key for a connected rider peer snapshot. */
+    private static String ownerKeyForPeer(MultiplayerSession session, MultiplayerSession.RemotePeer rp) {
+        if (rp == null) return "";
+        String nodeId = rp.nodeId == null ? "" : rp.nodeId.trim();
+        if (nodeId.isEmpty()) return ownerKeyForPeer(session, rp.id);
+        return RiderProtocol.ownerKeyFor(nodeId, rp.id);
+    }
+
+    /** Tags a real FleetMemberAPI inside the Host's fleet with "$mp_riderOwner=<ownerKey>". */
+    public static void tagRiderOwner(CampaignFleetAPI hostFleet, FleetMemberAPI member, String ownerKey) {
+        if (member == null || ownerKey == null || ownerKey.trim().isEmpty()) return;
+        String cleanPeer = ownerKey.trim();
+        String tag = RiderProtocol.ownerTagFor(cleanPeer);
+        try {
+            ShipVariantAPI v = member.getVariant();
+            if (v != null) {
+                if (v.isStockVariant()) {
+                    v = v.clone();
+                    member.setVariant(v, false, false);
+                }
+                removeOwnerTagsFromVariant(v);
+                v.addTag(tag);
+            }
+        } catch (RuntimeException ignored) {}
+        try {
+            if (hostFleet != null && hostFleet.getMemoryWithoutUpdate() != null && member.getId() != null) {
+                hostFleet.getMemoryWithoutUpdate().set(RiderProtocol.MEM_RIDER_OWNER_PREFIX + member.getId(), cleanPeer);
+            }
+        } catch (RuntimeException ignored) {}
+    }
+
+    /** Clears all rider ownership tags from a FleetMemberAPI and the Host's fleet memory. */
+    public static void clearRiderOwner(CampaignFleetAPI hostFleet, FleetMemberAPI member) {
+        if (member == null) return;
+        try {
+            ShipVariantAPI v = member.getVariant();
+            if (v != null) removeOwnerTagsFromVariant(v);
+        } catch (RuntimeException ignored) {}
+        try {
+            if (hostFleet != null && hostFleet.getMemoryWithoutUpdate() != null && member.getId() != null) {
+                hostFleet.getMemoryWithoutUpdate().unset(RiderProtocol.MEM_RIDER_OWNER_PREFIX + member.getId());
+            }
+        } catch (RuntimeException ignored) {}
+    }
+
+    private static void removeOwnerTagsFromVariant(ShipVariantAPI v) {
+        if (v == null) return;
+        Collection<String> tags = v.getTags();
+        if (tags == null || tags.isEmpty()) return;
+        List<String> toRemove = new ArrayList<String>();
+        for (String t : tags) {
+            if (t != null && t.startsWith(RiderProtocol.TAG_RIDER_OWNER_PREFIX)) {
+                toRemove.add(t);
+            }
+        }
+        for (String t : toRemove) v.removeTag(t);
+    }
+
+    /** Reads the "$mp_riderOwner=<ownerKey>" tag from a FleetMemberAPI (or fleet memory backup). */
+    public static String getRiderOwner(CampaignFleetAPI hostFleet, FleetMemberAPI member) {
+        if (member == null) return "";
+        try {
+            ShipVariantAPI v = member.getVariant();
+            if (v != null && v.getTags() != null) {
+                for (String t : v.getTags()) {
+                    String owner = RiderProtocol.parseOwnerFromTag(t);
+                    if (!owner.isEmpty()) return owner;
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        try {
+            if (hostFleet != null && hostFleet.getMemoryWithoutUpdate() != null && member.getId() != null) {
+                Object o = hostFleet.getMemoryWithoutUpdate().get(RiderProtocol.MEM_RIDER_OWNER_PREFIX + member.getId());
+                if (o instanceof String) return ((String) o).trim();
+            }
+        } catch (RuntimeException ignored) {}
+        return "";
+    }
+
+
+    // ------------------------------------------------------------------ rider ship history (rejoin)
+
+    /** Reads the persisted nodeId-to-ship history map from Host fleet memory (always a fresh copy). */
+    static LinkedHashMap<String, String> readRiderHistory(CampaignFleetAPI hostFleet) {
+        LinkedHashMap<String, String> out = new LinkedHashMap<String, String>();
+        try {
+            if (hostFleet == null || hostFleet.getMemoryWithoutUpdate() == null) return out;
+            Object o = hostFleet.getMemoryWithoutUpdate().get(RiderProtocol.MEM_RIDER_HISTORY);
+            if (o instanceof Map) {
+                for (Map.Entry<?, ?> e : ((Map<?, ?>) o).entrySet()) {
+                    if (e.getKey() instanceof String && e.getValue() instanceof String) {
+                        out.put((String) e.getKey(), (String) e.getValue());
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        return out;
+    }
+
+    /** Host side: stored history entry for an owner key, or a NONE entry if there is none. */
+    public static RememberedShipStatus getRiderHistory(CampaignFleetAPI hostFleet, String ownerKey) {
+        if (ownerKey == null || ownerKey.trim().isEmpty()) return new RememberedShipStatus();
+        String raw = readRiderHistory(hostFleet).get(ownerKey.trim());
+        return RememberedShipStatus.deserialize(raw);
+    }
+
+    /** Host side: stores one history entry (plain Strings only, so the map saves cleanly). */
+    static void putRiderHistory(CampaignFleetAPI hostFleet, String ownerKey, RememberedShipStatus entry) {
+        if (hostFleet == null || ownerKey == null || ownerKey.trim().isEmpty() || entry == null) return;
+        try {
+            MemoryAPI mem = hostFleet.getMemoryWithoutUpdate();
+            if (mem == null) return;
+            LinkedHashMap<String, String> map = readRiderHistory(hostFleet);
+            map.put(ownerKey.trim(), entry.serialize());
+            mem.set(RiderProtocol.MEM_RIDER_HISTORY, map);
+        } catch (RuntimeException ignored) {}
+    }
+
+    private static String safeName(FleetMemberAPI m) {
+        try { return m == null || m.getShipName() == null ? "" : m.getShipName(); } catch (RuntimeException e) { return ""; }
+    }
+
+    private static String safeHull(FleetMemberAPI m) {
+        try { return m == null || m.getHullId() == null ? "" : m.getHullId(); } catch (RuntimeException e) { return ""; }
+    }
+
+    /** Host side: records the rider's current ship as ALIVE in the history map. */
+    static void recordRiderShipAlive(CampaignFleetAPI hostFleet, String ownerKey, FleetMemberAPI member) {
+        if (member == null || ownerKey == null || ownerKey.trim().isEmpty()) return;
+        RememberedShipStatus e = new RememberedShipStatus(RiderProtocol.REMEMBERED_ALIVE,
+                member.getId(), safeName(member), safeHull(member));
+        RememberedShipStatus prev = getRiderHistory(hostFleet, ownerKey);
+        putRiderHistory(hostFleet, ownerKey, e);
+        if (!prev.isAlive() || !e.shipId.equals(prev.shipId) || !e.shipName.equals(prev.shipName)) {
+            log.info("Multiplayer: rider history " + ownerKey + " -> " + e);
+        }
+    }
+
+    /**
+     * Host side: marks the history entry for an owner key as DESTROYED or REMOVED, keeping the saved
+     * ship name and hull. If no entry exists yet, one is created from the given ship when available.
+     */
+    static void markRiderHistory(CampaignFleetAPI hostFleet, String ownerKey, String status, FleetMemberAPI member) {
+        if (ownerKey == null || ownerKey.trim().isEmpty()) return;
+        RememberedShipStatus prev = getRiderHistory(hostFleet, ownerKey);
+        RememberedShipStatus next;
+        if (prev.isNone()) {
+            if (member == null) return;
+            next = new RememberedShipStatus(status, member.getId(), safeName(member), safeHull(member));
+        } else {
+            next = prev.withStatus(status);
+            if (member != null) {
+                if (safeName(member).length() > 0) next.shipName = safeName(member);
+                if (safeHull(member).length() > 0) next.hullId = safeHull(member);
+            }
+        }
+        putRiderHistory(hostFleet, ownerKey, next);
+        log.info("Multiplayer: rider history " + ownerKey + " -> " + next);
+    }
+
+    /**
+     * Host side: status of the ship remembered for a returning rider's stable owner key.
+     * ALIVE (with live ship id/name/hull) when the remembered ship is still in the Host fleet, is not
+     * the Host flagship, and is not piloted by another active connected rider; UNAVAILABLE (with live
+     * ship details) when it is in the fleet but is the Host flagship or piloted by another rider;
+     * DESTROYED or REMOVED (with saved name/hull) when it is gone or recorded destroyed/removed;
+     * NONE when there is no history.
+     */
+    public synchronized RememberedShipStatus checkRememberedShipOnHost(CampaignFleetAPI hostFleet, String ownerKey) {
+        if (hostFleet == null || ownerKey == null || ownerKey.trim().isEmpty()) return new RememberedShipStatus();
+        String key = ownerKey.trim();
+        RememberedShipStatus saved = getRiderHistory(hostFleet, key);
+        if (saved.isNone()) return saved;
+
+        FleetMemberAPI found = null;
+        try {
+            List<FleetMemberAPI> members = hostFleet.getFleetData().getMembersListCopy();
+            if (!saved.shipId.isEmpty()) {
+                for (FleetMemberAPI m : members) {
+                    if (m != null && saved.shipId.equals(m.getId())) { found = m; break; }
+                }
+            }
+            if (found == null) {
+                for (FleetMemberAPI m : members) {
+                    if (m != null && key.equals(getRiderOwner(hostFleet, m))) { found = m; break; }
+                }
+            }
+        } catch (RuntimeException ignored) {}
+
+        boolean available = false;
+        if (found != null) {
+            boolean flagship = false;
+            try { flagship = found.isFlagship(); } catch (RuntimeException ignored) {}
+            boolean otherRider = false;
+            MultiplayerSession session = MultiplayerSession.get();
+            for (Map.Entry<String, String> e : hostRiderShips.entrySet()) {
+                if (e.getValue() == null || !e.getValue().equals(found.getId())) continue;
+                String pilotKey = ownerKeyForPeer(session, e.getKey());
+                if (!key.equals(pilotKey) && !key.equals(e.getKey())) otherRider = true;
+            }
+            available = !flagship && !otherRider;
+        }
+        return RiderProtocol.evaluateRememberedShip(saved, found != null, available,
+                found == null ? "" : found.getId(),
+                found == null ? null : safeName(found),
+                found == null ? "" : safeHull(found));
+    }
+
+    /**
+     * Finds a rider FleetMemberAPI in the Host's fleet by shipId or owner key.
+     * ownerKey is the stable owner key written by tagRiderOwner (nodeId when known, else peerId).
+     */
+    public static FleetMemberAPI findRiderMember(CampaignFleetAPI hostFleet, String shipId, String ownerKey) {
+        if (hostFleet == null || hostFleet.getFleetData() == null) return null;
+        List<FleetMemberAPI> members = hostFleet.getFleetData().getMembersListCopy();
+        if (shipId != null && !shipId.isEmpty()) {
+            for (FleetMemberAPI m : members) {
+                if (m != null && shipId.equals(m.getId())) return m;
+            }
+        }
+        if (ownerKey != null && !ownerKey.isEmpty()) {
+            for (FleetMemberAPI m : members) {
+                if (m != null && ownerKey.equals(getRiderOwner(hostFleet, m))) return m;
+            }
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------ campaign tick
+
+    public void advance(PartnerFleetRegistry partnerRegistry) {
+        SectorAPI sector = Global.getSector();
+        if (sector == null) return;
+        MultiplayerSession session = MultiplayerSession.get();
+
+        // Drain incoming rider protocol messages (RIDER_ASSIGN, RIDER_REFIT, RIDER_COMBAT_RESULT).
+        List<MultiplayerMessage> msgs = session.drainRiderMessages();
+        for (MultiplayerMessage m : msgs) {
+            handleMessage(sector, session, m);
+        }
+        RiderOfficerController.get().advance(msgs);
+
+        if (session.isHostSide()) {
+            advanceHost(sector, session);
+        } else if (session.isLinked()) {
+            advanceGuest(sector, session, partnerRegistry);
+            RiderInputGuards.clearRiderCourses(sector);
+            RiderInputGuards.suppressRiderAbilities(sector);
+        } else {
+            if (localRiderActive) {
+                onDisconnect();
+            } else {
+                releaseRiderNoEngaging("session not linked");
+            }
+            // Guest campaign ticks do not run while unlinked, so clear the once-per-connection
+            // rejoin choice here. Otherwise a later reconnect never offers the choice again.
+            rejoinChoiceOffered = false;
+            activeRejoinChoiceDialog = null;
+            rejoinChoiceWasLinked = false;
+        }
+    }
+
+    private void advanceHost(SectorAPI sector, MultiplayerSession session) {
+        CampaignFleetAPI hostFleet = sector.getPlayerFleet();
+        if (hostFleet == null) return;
+
+        // 0. Capture each rider peer's remembered-ship status before any ship is assigned to it.
+        // Gated on isHosting(), not isLinked(): when the last guest leaves, a Host drops from LINKED back to
+        // HOSTING, and disconnect cleanup below must still run so a waiting rider's hold is released.
+        if (session.isHosting()) {
+            java.util.Set<String> liveRiderPeers = new LinkedHashSet<String>();
+            for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
+                if (rp == null || !RiderProtocol.isRiderPeer(rp.riderOf)) continue;
+                liveRiderPeers.add(rp.id);
+                boolean known;
+                synchronized (this) { known = rejoinSnapshots.containsKey(rp.id); }
+                if (!known) {
+                    String key = ownerKeyForPeer(session, rp);
+                    RememberedShipStatus snap = checkRememberedShipOnHost(hostFleet, key);
+                    synchronized (this) {
+                        rejoinSnapshots.put(rp.id, snap);
+                        rejoinSnapshotOwners.put(rp.id, key);
+                    }
+                    log.info("Multiplayer: rider rejoin snapshot " + rp.id + " owner=" + key + " -> " + snap);
+                }
+            }
+            synchronized (this) {
+                rejoinSnapshots.keySet().retainAll(liveRiderPeers);
+                rejoinSnapshotOwners.keySet().retainAll(liveRiderPeers);
+                // Disconnect cleanup: a rider who left while the Host was waiting never leaks hold state.
+                for (String gone : new ArrayList<String>(rejoinChoiceHolds.keySet())) {
+                    if (!liveRiderPeers.contains(gone)) {
+                        rejoinChoiceHolds.remove(gone);
+                        log.info("Multiplayer: rider rejoin hold released for " + gone + " (left before choosing)");
+                    }
+                }
+                pendingRejoinChoices.keySet().retainAll(liveRiderPeers);
+            }
+        }
+
+        // 1. Assign a real ship in Host's fleet to any newly linked rider peer.
+        if (session.isLinked()) {
+            for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
+                if (rp == null || !RiderProtocol.isRiderPeer(rp.riderOf)) continue;
+                String existingId;
+                synchronized (this) {
+                    existingId = hostRiderShips.get(rp.id);
+                }
+                if (existingId == null || existingId.isEmpty()
+                        || findRiderMember(hostFleet, existingId, ownerKeyForPeer(session, rp)) == null) {
+                    if (holdForRejoinChoiceOnHost(sector, session, hostFleet, rp)) continue;
+                    boolean waiting;
+                    synchronized (this) {
+                        waiting = pendingJoinRequests.containsKey(rp.id) || declinedJoinPeers.contains(rp.id);
+                    }
+                    if (waiting) continue;
+                    // First-time rider: ask the Host before assigning a ship.
+                    queueJoinApprovalOnHost(session, hostFleet, rp, RiderProtocol.JOIN_REQUEST_FIRST, "", false);
+                }
+            }
+        }
+
+        // 2. Drain rider disconnect events from MultiplayerSession and queue Host disconnect prompts.
+        List<MultiplayerSession.DisconnectedRider> disconnected = session.drainDisconnectedRiders();
+        for (MultiplayerSession.DisconnectedRider dr : disconnected) {
+            if (dr == null) continue;
+            String shipId = dr.shipId;
+            synchronized (this) {
+                String mapped = hostRiderShips.remove(dr.peerId);
+                if ((shipId == null || shipId.isEmpty()) && mapped != null) shipId = mapped;
+            }
+            SharedFleetMirrorController.get().onPeerDisconnected(dr.peerId);
+            String ownerKey = dr.ownerKey();
+            synchronized (this) {
+                if (dr.peerId != null && !dr.peerId.isEmpty()) departedRiderOwnerKeys.put(dr.peerId, ownerKey);
+            }
+            RiderOfficerController.get().onRiderDisconnectedOnHost(sector, dr.peerId, shipId);
+            FleetMemberAPI member = findRiderMember(hostFleet, shipId, ownerKey);
+            if (member == null && !ownerKey.equals(dr.peerId)) {
+                // Saves written before owner keys used nodeId tagged the ship with the session peerId.
+                member = findRiderMember(hostFleet, shipId, dr.peerId);
+            }
+            if (member != null) {
+                ResourceBreakdown b = buildResourceBreakdown(hostFleet, member, dr.peerId, dr.name);
+                synchronized (this) {
+                    pendingDisconnectPrompts.add(b);
+                }
+            }
+        }
+
+        // 2b. Host join approval for rider requests, and restoring shelved Host ships when a slot opens.
+        if (session.isHosting()) {
+            restoreShelvedShipsOnHost(sector, session, hostFleet);
+            advanceJoinApprovalOnHost(sector, session, hostFleet);
+        }
+
+        // 3. Show queued disconnect prompt when campaign UI is free.
+        if (activeDisconnectDialog != null && activeDisconnectDialog.wasDecided()) {
+            activeDisconnectDialog = null;
+        }
+        if (activeDisconnectDialog == null) {
+            ResourceBreakdown next = null;
+            synchronized (this) {
+                if (!pendingDisconnectPrompts.isEmpty()) next = pendingDisconnectPrompts.get(0);
+            }
+            if (next != null) {
+                CampaignUIAPI ui = sector.getCampaignUI();
+                if (ui != null && !ui.isShowingDialog() && !ui.isShowingMenu() && !sector.isInNewGameAdvance()) {
+                    synchronized (this) {
+                        if (!pendingDisconnectPrompts.isEmpty()) pendingDisconnectPrompts.remove(0);
+                    }
+                    // Make sure the ship is still in the Host's fleet before showing the dialog.
+                    if (findRiderMember(hostFleet, next.shipId, departedOwnerKey(next.ownerPeerId)) != null
+                            || findRiderMember(hostFleet, next.shipId, next.ownerPeerId) != null) {
+                        activeDisconnectDialog = new RiderDisconnectDialogPlugin(next);
+                        ui.showInteractionDialog(activeDisconnectDialog, hostFleet);
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ rejoin choice (step 5)
+
+    /** True when shipId is currently assigned to a connected rider other than peerId. */
+    private boolean isPilotedByOtherRider(MultiplayerSession session, String peerId, String shipId) {
+        if (shipId == null || shipId.isEmpty()) return false;
+        synchronized (this) {
+            for (Map.Entry<String, String> e : hostRiderShips.entrySet()) {
+                if (e.getKey() == null || e.getKey().equals(peerId)) continue;
+                if (shipId.equals(e.getValue())) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Number of non-fighter ships in the fleet, for the 30-ship cap. */
+    static int countFleetShips(CampaignFleetAPI fleet) {
+        int n = 0;
+        try {
+            for (FleetMemberAPI m : fleet.getFleetData().getMembersListCopy()) {
+                if (m != null && !m.isFighterWing()) n++;
+            }
+        } catch (RuntimeException ignored) {}
+        return n;
+    }
+
+    /**
+     * Host side: for a returning rider (remembered-ship status other than NONE) whose ship is not yet
+     * assigned, holds automatic assignment until RIDER_REJOIN_CHOICE arrives, then executes the choice.
+     * Returns true when assignment was held or handled here; false for first-time riders (NONE), which
+     * keep the normal automatic assignment.
+     */
+    private boolean holdForRejoinChoiceOnHost(SectorAPI sector, MultiplayerSession session,
+                                              CampaignFleetAPI hostFleet, MultiplayerSession.RemotePeer rp) {
+        RememberedShipStatus snap;
+        RiderProtocol.RiderRejoinChoice choice;
+        boolean firstHold = false;
+        long heldSince = 0L;
+        synchronized (this) {
+            snap = rejoinSnapshots.get(rp.id);
+            if (snap == null || snap.isNone()) return false;
+            choice = pendingRejoinChoices.remove(rp.id);
+            if (choice == null) {
+                Long since = rejoinChoiceHolds.get(rp.id);
+                if (since == null) {
+                    since = Long.valueOf(System.currentTimeMillis());
+                    rejoinChoiceHolds.put(rp.id, since);
+                    firstHold = true;
+                }
+                heldSince = since.longValue();
+            }
+        }
+        if (choice != null) {
+            synchronized (this) { rejoinChoiceHolds.remove(rp.id); }
+            executeRejoinChoiceOnHost(sector, session, hostFleet, rp, choice, false);
+            return true;
+        }
+        if (System.currentTimeMillis() - heldSince >= REJOIN_CHOICE_TIMEOUT_MS) {
+            synchronized (this) { rejoinChoiceHolds.remove(rp.id); }
+            log.info("Multiplayer: rider rejoin hold timed out for " + rp.id + " after "
+                    + (REJOIN_CHOICE_TIMEOUT_MS / 1000L) + "s without a choice, using Host assignment");
+            queueJoinApprovalOnHost(session, hostFleet, rp, RiderProtocol.REJOIN_CHOICE_HOST_ASSIGN, "", true);
+            return true;
+        }
+        if (firstHold) {
+            log.info("Multiplayer: rider rejoin hold " + rp.id + " owner=" + ownerKeyForPeer(session, rp)
+                    + " remembered=" + snap.status + " waiting for RIDER_REJOIN_CHOICE");
+        }
+        return true;
+    }
+
+    /** Host side: stores a returning rider's RIDER_REJOIN_CHOICE; the next Host tick executes it. */
+    private void receiveRejoinChoiceOnHost(SectorAPI sector, MultiplayerSession session,
+                                           RiderProtocol.RiderRejoinChoice choice) {
+        if (choice == null) return;
+        String peerId = choice.riderPeerId == null ? "" : choice.riderPeerId.trim();
+        if (peerId.isEmpty()) return;
+        MultiplayerSession.RemotePeer rp = null;
+        for (MultiplayerSession.RemotePeer p : session.getRemotePeers()) {
+            if (p != null && peerId.equals(p.id)) { rp = p; break; }
+        }
+        if (rp == null || !RiderProtocol.isRiderPeer(rp.riderOf)) {
+            log.info("Multiplayer: RIDER_REJOIN_CHOICE from " + peerId + " ignored (not a connected rider)");
+            return;
+        }
+        String assigned;
+        synchronized (this) {
+            assigned = hostRiderShips.get(peerId);
+            pendingRejoinChoices.put(peerId, choice);
+            if (declinedJoinPeers.remove(peerId)) {
+                log.info("Multiplayer: rider " + peerId + " sent a new choice after being declined");
+            }
+        }
+        log.info("Multiplayer: RIDER_REJOIN_CHOICE received from " + peerId + " choice=" + choice.choice
+                + (choice.ships == null || choice.ships.isEmpty() ? "" : " with imported ships")
+                + (assigned == null || assigned.isEmpty() ? "" : " (already aboard " + assigned + ")"));
+    }
+
+    /**
+     * Host side: executes a returning rider's choice.
+     *   rejoin      - give back the remembered ship (un-mothballing it if needed); falls back to Host
+     *                 assignment if it disappeared or became unavailable since the status check
+     *   import      - add the ships from the rider's chosen save (up to the 30-ship cap) and pilot the first
+     *   host_assign - the normal Host assignment
+     *   fresh       - add a fresh starter ship (if under the 30-ship cap) and pilot it
+     */
+    private void executeRejoinChoiceOnHost(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI hostFleet,
+                                           MultiplayerSession.RemotePeer rp, RiderProtocol.RiderRejoinChoice c,
+                                           boolean timedOut) {
+        String choice = RiderProtocol.normalizeRejoinChoice(c == null ? "" : c.choice);
+        String ownerKey = ownerKeyForPeer(session, rp);
+        boolean approvedExecution = approvedRejoinExecutions.remove(rp.id);
+        if (!approvedExecution) {
+            queueJoinApprovalOnHost(session, hostFleet, rp, choice, c == null ? "" : c.ships, true);
+            return;
+        }
+        log.info("Multiplayer: rider rejoin executing " + choice + " for " + rp.id + " owner=" + ownerKey);
+        if (RiderProtocol.REJOIN_CHOICE_REJOIN.equals(choice)) {
+            if (rejoinRememberedShipOnHost(sector, session, hostFleet, rp, ownerKey)) return;
+            log.info("Multiplayer: rider rejoin fallback for " + rp.id + " owner=" + ownerKey
+                    + " (previous ship is no longer available), using Host assignment");
+            assignRiderShipOnHost(sector, session, hostFleet, rp);
+            return;
+        }
+        if (RiderProtocol.REJOIN_CHOICE_FRESH.equals(choice)) {
+            if (addFreshStarterShipOnHost(sector, session, hostFleet, rp, ownerKey)) return;
+            assignRiderShipOnHost(sector, session, hostFleet, rp);
+            return;
+        }
+        if (RiderProtocol.REJOIN_CHOICE_IMPORT.equals(choice)) {
+            if (importRiderShipsOnHost(sector, session, hostFleet, rp, ownerKey, c == null ? "" : c.ships)) return;
+            assignRiderShipOnHost(sector, session, hostFleet, rp);
+            return;
+        }
+        assignRiderShipOnHost(sector, session, hostFleet, rp);
+    }
+
+    /** Rejoin: re-attach the rider to the remembered ship. Returns false when it cannot be rejoined. */
+    private boolean rejoinRememberedShipOnHost(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI hostFleet,
+                                               MultiplayerSession.RemotePeer rp, String ownerKey) {
+        RememberedShipStatus saved = getRiderHistory(hostFleet, ownerKey);
+        if (saved.isNone() || saved.isDestroyed() || saved.isRemoved()) return false;
+        FleetMemberAPI found = null;
+        try {
+            List<FleetMemberAPI> members = hostFleet.getFleetData().getMembersListCopy();
+            if (!saved.shipId.isEmpty()) {
+                for (FleetMemberAPI m : members) {
+                    if (m != null && saved.shipId.equals(m.getId())) { found = m; break; }
+                }
+            }
+            if (found == null) {
+                for (FleetMemberAPI m : members) {
+                    if (m != null && ownerKey.equals(getRiderOwner(hostFleet, m))) { found = m; break; }
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        if (found == null) return false;
+        try { if (found.isFlagship()) return false; } catch (RuntimeException ignored) {}
+        if (isPilotedByOtherRider(session, rp.id, found.getId())) return false;
+
+        boolean wasMothballed = false;
+        try { wasMothballed = found.isMothballed(); } catch (RuntimeException ignored) {}
+        if (wasMothballed) {
+            try {
+                if (found.getRepairTracker() != null) found.getRepairTracker().setMothballed(false);
+                log.info("Multiplayer: rider rejoin un-mothballed " + found.getId() + " '" + safeName(found)
+                        + "' for " + rp.id + " owner=" + ownerKey);
+            } catch (RuntimeException ignored) {}
+        }
+        finishRiderAssignmentOnHost(sector, session, hostFleet, rp, ownerKey, found);
+        log.info("Multiplayer: rider rejoin restored " + rp.id + " to " + found.getId() + " '" + safeName(found) + "'"
+                + (wasMothballed ? " (was mothballed)" : ""));
+        return true;
+    }
+
+    /** Fresh: add the dynamic starter ship from StarterShipCatalog and assign it. Returns false to fall back. */
+    private boolean addFreshStarterShipOnHost(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI hostFleet,
+                                              MultiplayerSession.RemotePeer rp, String ownerKey) {
+        makeRoomForRiderShipsOnHost(session, hostFleet, rp, 1);
+        int count = countFleetShips(hostFleet);
+        if (RiderProtocol.shipsFittingUnderCap(count, 1) < 1) {
+            log.info("Multiplayer: rider rejoin fresh for " + rp.id + " refused, Host fleet already has " + count
+                    + " ships (limit " + RiderProtocol.FLEET_SHIP_CAP + "), using Host assignment");
+            return false;
+        }
+        FleetMemberAPI ship = null;
+        try {
+            String starter = StarterShipCatalog.defaultStarterVariant();
+            ship = PlayerGoods.createShip(starter, "", "");
+            if (ship == null && !StarterShipCatalog.FALLBACK_VARIANT.equals(starter)) {
+                ship = PlayerGoods.createShip(StarterShipCatalog.FALLBACK_VARIANT, "wolf", "");
+            }
+            if (ship != null) hostFleet.getFleetData().addFleetMember(ship);
+        } catch (RuntimeException e) {
+            ship = null;
+        }
+        if (ship == null) {
+            log.info("Multiplayer: rider rejoin fresh for " + rp.id + " could not create a starter ship, using Host assignment");
+            return false;
+        }
+        finishRiderAssignmentOnHost(sector, session, hostFleet, rp, ownerKey, ship);
+        log.info("Multiplayer: rider rejoin fresh added " + ship.getId() + " '" + safeName(ship) + "' for " + rp.id
+                + " (fleet now " + countFleetShips(hostFleet) + "/" + RiderProtocol.FLEET_SHIP_CAP + ")");
+        return true;
+    }
+
+    /** Import: add ships from the rider's chosen save, up to the 30-ship cap, and pilot the first. */
+    private boolean importRiderShipsOnHost(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI hostFleet,
+                                           MultiplayerSession.RemotePeer rp, String ownerKey, String fleetText) {
+        GuestFleetController.FleetRecord rec = GuestFleetController.parse(fleetText == null ? "" : fleetText);
+        if (rec == null || rec.ships.isEmpty()) {
+            log.info("Multiplayer: rider rejoin import for " + rp.id + " carried no ships, using Host assignment");
+            return false;
+        }
+        makeRoomForRiderShipsOnHost(session, hostFleet, rp, rec.ships.size());
+        int count = countFleetShips(hostFleet);
+        int fit = RiderProtocol.shipsFittingUnderCap(count, rec.ships.size());
+        if (fit < 1) {
+            log.info("Multiplayer: rider rejoin import for " + rp.id + " refused, Host fleet already has " + count
+                    + " ships (limit " + RiderProtocol.FLEET_SHIP_CAP + "), using Host assignment");
+            return false;
+        }
+        List<FleetMemberAPI> added = new ArrayList<FleetMemberAPI>();
+        for (GuestFleetController.ShipRecord sr : rec.ships) {
+            if (added.size() >= fit) break;
+            if (sr == null) continue;
+            FleetMemberAPI m = null;
+            try {
+                boolean stock = sr.stock || (sr.slots.isEmpty() && sr.hullmods.isEmpty() && sr.wings.isEmpty()
+                        && sr.vents <= 0 && sr.caps <= 0);
+                m = PlayerGoods.createShipWithDesign(sr.hull, sr.variant, stock, sr.name, sr.slots, sr.hullmods,
+                        sr.wings, sr.vents, sr.caps);
+                if (m != null) hostFleet.getFleetData().addFleetMember(m);
+            } catch (RuntimeException e) {
+                m = null;
+            }
+            if (m != null) added.add(m);
+        }
+        if (added.isEmpty()) {
+            log.info("Multiplayer: rider rejoin import for " + rp.id + " could not build any ship, using Host assignment");
+            return false;
+        }
+        // Every imported ship belongs to this rider; the first one is the ship they pilot.
+        for (int i = 1; i < added.size(); i++) tagRiderOwner(hostFleet, added.get(i), ownerKey);
+        finishRiderAssignmentOnHost(sector, session, hostFleet, rp, ownerKey, added.get(0));
+        log.info("Multiplayer: rider rejoin import added " + added.size() + " of " + rec.ships.size() + " ship(s) for "
+                + rp.id + " (fleet now " + countFleetShips(hostFleet) + "/" + RiderProtocol.FLEET_SHIP_CAP + "), piloting "
+                + added.get(0).getId());
+        return true;
+    }
+
+    /** Tags, records, maps, and sends RIDER_ASSIGN for a ship chosen by a rejoin path. */
+    private void finishRiderAssignmentOnHost(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI hostFleet,
+                                             MultiplayerSession.RemotePeer rp, String ownerKey, FleetMemberAPI chosen) {
+        tagRiderOwner(hostFleet, chosen, ownerKey);
+        recordRiderShipAlive(hostFleet, ownerKey, chosen);
+        synchronized (this) {
+            hostRiderShips.put(rp.id, chosen.getId());
+        }
+        session.setPeerRiderShip(rp.id, chosen.getId());
+        ShipDesign design = PlayerGoods.captureShipDesign(chosen);
+        RiderAssignment assign = new RiderAssignment();
+        assign.riderPeerId = rp.id;
+        assign.hostPeerId = MultiplayerSession.HOST_PEER_ID;
+        assign.shipId = chosen.getId();
+        assign.shipName = chosen.getShipName() == null ? "" : chosen.getShipName();
+        assign.hullId = chosen.getHullId() == null ? "" : chosen.getHullId();
+        assign.fit = design == null ? "" : design.encodeVariantField();
+        assign.hullFrac = chosen.getStatus() == null ? 1f : chosen.getStatus().getHullFraction();
+        assign.cr = chosen.getRepairTracker() == null ? 0.7f : chosen.getRepairTracker().getCR();
+        session.send(assign.toMessage());
+
+        CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
+        if (ui != null) {
+            MultiplayerChatUI.recordSystemNotice(rp.name + " is riding in your fleet aboard " + assign.shipName + ". "
+                        + com.makethefuture.multiplayer.net.SharedFleetProtocol.hostSharedRightsNotice(rp.name));
+            ui.addMessage("Multiplayer: " + rp.name + " is riding in your fleet aboard " + assign.shipName + ". "
+                        + com.makethefuture.multiplayer.net.SharedFleetProtocol.hostSharedRightsNotice(rp.name),
+                    Misc.getPositiveHighlightColor());
+        }
+    }
+
+    private void assignRiderShipOnHost(SectorAPI sector, MultiplayerSession session,
+                                       CampaignFleetAPI hostFleet, MultiplayerSession.RemotePeer rp) {
+        try {
+            List<FleetMemberAPI> members = hostFleet.getFleetData().getMembersListCopy();
+            if (members == null || members.isEmpty()) return;
+
+            // Check if a ship in the save is already tagged for this rider (stable owner key).
+            String ownerKey = ownerKeyForPeer(session, rp);
+            FleetMemberAPI chosen = findRiderMember(hostFleet, rp.riderShipId, ownerKey);
+            if (chosen != null && isPilotedByOtherRider(session, rp.id, chosen.getId())) chosen = null;
+            if (chosen == null || chosen.isFlagship()) {
+                List<ShipCandidate> candidates = new ArrayList<ShipCandidate>();
+                for (FleetMemberAPI m : members) {
+                    if (m == null || m.isFighterWing()) continue;
+                    String sizeName = "";
+                    int rank = 2;
+                    try {
+                        ShipAPI.HullSize hs = m.getHullSpec() == null ? null : m.getHullSpec().getHullSize();
+                        if (hs != null) {
+                            sizeName = hs.name();
+                            rank = hullSizeRank(hs);
+                        }
+                    } catch (RuntimeException ignored) {}
+                    candidates.add(new ShipCandidate(
+                            m.getId(), m.getHullId(), m.getShipName(), sizeName, rank,
+                            m.isFlagship(), m.isMothballed()));
+                }
+                Set<String> assigned;
+                synchronized (this) {
+                    assigned = new LinkedHashSet<String>(hostRiderShips.values());
+                }
+                ShipCandidate pick = RiderProtocol.pickRiderShip(candidates, assigned, rp.riderShipId);
+                if (pick != null) {
+                    chosen = findRiderMember(hostFleet, pick.id, "");
+                }
+            }
+
+            // If Host has only a single flagship (or all non-flagships are taken), clone a light escort
+            // copy into Host's fleet so Host never loses their flagship.
+            if (chosen == null) {
+                FleetMemberAPI template = members.get(0);
+                ShipDesign d = PlayerGoods.captureShipDesign(template);
+                d.shipId = "";
+                String riderLabel = (rp.name == null || rp.name.trim().isEmpty()) ? "Co-Pilot" : rp.name.trim();
+                String hullName = template.getHullSpec() == null ? "Escort" : template.getHullSpec().getHullName();
+                d.customName = riderLabel + "'s " + hullName;
+                chosen = PlayerGoods.createShipFromDesign(d);
+                if (chosen != null) {
+                    hostFleet.getFleetData().addFleetMember(chosen);
+                }
+            }
+            if (chosen == null) return;
+
+            tagRiderOwner(hostFleet, chosen, ownerKey);
+            recordRiderShipAlive(hostFleet, ownerKey, chosen);
+            synchronized (this) {
+                hostRiderShips.put(rp.id, chosen.getId());
+            }
+            session.setPeerRiderShip(rp.id, chosen.getId());
+
+            ShipDesign design = PlayerGoods.captureShipDesign(chosen);
+            RiderAssignment assign = new RiderAssignment();
+            assign.riderPeerId = rp.id;
+            assign.hostPeerId = MultiplayerSession.HOST_PEER_ID;
+            assign.shipId = chosen.getId();
+            assign.shipName = chosen.getShipName() == null ? "" : chosen.getShipName();
+            assign.hullId = chosen.getHullId() == null ? "" : chosen.getHullId();
+            assign.fit = design.encodeVariantField();
+            assign.hullFrac = chosen.getStatus() == null ? 1f : chosen.getStatus().getHullFraction();
+            assign.cr = chosen.getRepairTracker() == null ? 0.7f : chosen.getRepairTracker().getCR();
+            session.send(assign.toMessage());
+
+            CampaignUIAPI ui = sector.getCampaignUI();
+            if (ui != null) {
+                MultiplayerChatUI.recordSystemNotice(rp.name + " is riding in your fleet aboard " + assign.shipName + ". "
+                        + com.makethefuture.multiplayer.net.SharedFleetProtocol.hostSharedRightsNotice(rp.name));
+                ui.addMessage("Multiplayer: " + rp.name + " is riding in your fleet aboard " + assign.shipName + ". "
+                        + com.makethefuture.multiplayer.net.SharedFleetProtocol.hostSharedRightsNotice(rp.name),
+                        Misc.getPositiveHighlightColor());
+            }
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: failed to assign rider ship for " + rp.id, e);
+        }
+    }
+
+    /** Host side: owner key recorded when this rider peer disconnected, or the peerId itself if none. */
+    private synchronized String departedOwnerKey(String peerId) {
+        if (peerId == null) return "";
+        String k = departedRiderOwnerKeys.get(peerId);
+        return k == null || k.isEmpty() ? peerId : k;
+    }
+
+    /** Computes fuel/supply breakdown for a rider ship inside the Host's fleet. */
+    public static ResourceBreakdown buildResourceBreakdown(CampaignFleetAPI hostFleet, FleetMemberAPI member,
+                                                           String ownerPeerId, String ownerName) {
+        float shipFuelCap = member.getFuelCapacity();
+        float shipSupUse = member.getStats() == null ? 0f : member.getStats().getSuppliesPerMonth().getModifiedValue();
+        float shipCrew = member.getMinCrew();
+
+        float totalFuelCap = 0f;
+        float totalSupUse = 0f;
+        for (FleetMemberAPI m : hostFleet.getFleetData().getMembersListCopy()) {
+            if (m == null || m.isFighterWing()) continue;
+            totalFuelCap += Math.max(0f, m.getFuelCapacity());
+            if (!m.isMothballed() && m.getStats() != null) {
+                totalSupUse += Math.max(0f, m.getStats().getSuppliesPerMonth().getModifiedValue());
+            }
+        }
+        CargoAPI cargo = hostFleet.getCargo();
+        float curFuel = cargo == null ? 0f : cargo.getFuel();
+        float curSup = cargo == null ? 0f : cargo.getSupplies();
+        String hullName = member.getHullSpec() == null ? "" : member.getHullSpec().getHullName();
+
+        return RiderProtocol.computeResourceBreakdown(
+                member.getId(), member.getShipName(), hullName,
+                ownerPeerId, ownerName,
+                shipFuelCap, totalFuelCap, curFuel,
+                shipSupUse, totalSupUse, curSup,
+                shipCrew);
+    }
+
+    /**
+     * Executes the Host's disconnect choice for a rider ship:
+     *   - KEEP: keeps the rider's stable owner tag so the ship stays remembered for their return
+     *   - KEEP_MOTHBALL: keeps the owner tag and mothballs the ship
+     *   - REMOVE: clears the owner tag, removes the ship from Host's fleet, and records it as REMOVED
+     */
+    public boolean applyDisconnectChoice(SectorAPI sector, String shipId, String ownerPeerId, DisconnectChoice choice) {
+        if (sector == null || choice == null) return false;
+        CampaignFleetAPI hostFleet = sector.getPlayerFleet();
+        if (hostFleet == null) return false;
+        String ownerKey = departedOwnerKey(ownerPeerId);
+        FleetMemberAPI member = findRiderMember(hostFleet, shipId, ownerKey);
+        if (member == null) member = findRiderMember(hostFleet, shipId, ownerPeerId);
+        synchronized (this) {
+            if (ownerPeerId != null) {
+                hostRiderShips.remove(ownerPeerId);
+                departedRiderOwnerKeys.remove(ownerPeerId);
+            }
+            for (int i = pendingDisconnectPrompts.size() - 1; i >= 0; i--) {
+                ResourceBreakdown b = pendingDisconnectPrompts.get(i);
+                if ((shipId != null && shipId.equals(b.shipId))
+                        || (ownerPeerId != null && ownerPeerId.equals(b.ownerPeerId))) {
+                    pendingDisconnectPrompts.remove(i);
+                }
+            }
+        }
+        // Disconnect choice (Keep / Keep & Mothball / Remove): make sure no rider officer captain remains.
+        RiderOfficerController.get().onRiderDisconnectedOnHost(sector, ownerPeerId, shipId);
+        if (member == null) return false;
+
+        String name = member.getShipName() == null ? "Rider Ship" : member.getShipName();
+        String historyKey = ownerKey;
+        String taggedOwner = getRiderOwner(hostFleet, member);
+        if (!taggedOwner.isEmpty()) historyKey = taggedOwner;
+        if (choice == DisconnectChoice.REMOVE) {
+            markRiderHistory(hostFleet, historyKey, RiderProtocol.REMEMBERED_REMOVED, member);
+            clearRiderOwner(hostFleet, member);
+        } else {
+            // Keep / Keep & Mothball: the persisted nodeId owner tag stays on the ship.
+            if (taggedOwner.isEmpty() && historyKey != null && !historyKey.isEmpty()) {
+                tagRiderOwner(hostFleet, member, historyKey);
+            }
+            recordRiderShipAlive(hostFleet, historyKey, member);
+        }
+
+        CampaignUIAPI ui = sector.getCampaignUI();
+        if (choice == DisconnectChoice.REMOVE) {
+            hostFleet.getFleetData().removeFleetMember(member);
+            if (ui != null) {
+                MultiplayerChatUI.recordSystemNotice("Removed " + name + " from your fleet.");
+                ui.addMessage("Multiplayer: Removed " + name + " from your fleet.", Misc.getHighlightColor());
+            }
+        } else if (choice == DisconnectChoice.KEEP_MOTHBALL) {
+            if (member.getRepairTracker() != null) {
+                member.getRepairTracker().setMothballed(true);
+            }
+            if (ui != null) {
+                MultiplayerChatUI.recordSystemNotice("Kept and mothballed " + name + " in your fleet.");
+                ui.addMessage("Multiplayer: Kept and mothballed " + name + " in your fleet.", Misc.getHighlightColor());
+            }
+        } else {
+            if (ui != null) {
+                MultiplayerChatUI.recordSystemNotice(name + " is now under your command.");
+                ui.addMessage("Multiplayer: " + name + " is now under your command.", Misc.getPositiveHighlightColor());
+            }
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------ Guest side
+
+    /** Pure helper: should campaign-map movement input be blocked for a rider guest? */
+    public static boolean shouldBlockRiderMovementInput(boolean isLocalRider, boolean openCampaignFlight,
+                                                        boolean isLeftMouseOrDrag, boolean isMovementKey) {
+        return isLocalRider && openCampaignFlight && (isLeftMouseOrDrag || isMovementKey);
+    }
+
+    private void advanceGuest(SectorAPI sector, MultiplayerSession session, PartnerFleetRegistry partnerRegistry) {
+        if (!isLocalRider()) {
+            // Switched back to Own Fleet while still linked: stop refreshing so the last timer expires.
+            releaseRiderNoEngaging("guest is not riding");
+            return;
+        }
+        CampaignFleetAPI pf = sector.getPlayerFleet();
+        if (pf == null) return;
+
+        // 1. Keep zero-upkeep, invisible, non-colliding modifiers applied to Guest's 1-ship rider fleet.
+        applyLocalRiderModifiers(pf);
+
+        // 2. Lock Guest's local rider fleet position, velocity, facing, and location to Host's fleet/FLEET_STATE.
+        String hostPeer = getLocalRiderOf();
+        if (hostPeer == null || hostPeer.isEmpty()) hostPeer = MultiplayerSession.HOST_PEER_ID;
+        PartnerFleetController hostCtrl = partnerRegistry == null ? null : partnerRegistry.getForPeer(hostPeer);
+        CampaignFleetAPI hostStandIn = hostCtrl == null ? null : hostCtrl.getFleet();
+        MultiplayerMessage hostState = hostCtrl == null ? null : hostCtrl.getLastState();
+        if (hostState != null) {
+            lockGuestFleetToHost(sector, pf, hostState, hostStandIn);
+        } else if (hostStandIn != null && hostStandIn.isAlive() && hostStandIn.getLocation() != null) {
+            try {
+                pf.clearAssignments();
+                pf.setLocation(hostStandIn.getLocation().x, hostStandIn.getLocation().y);
+                pf.setVelocity(0f, 0f);
+                pf.setFacing(hostStandIn.getFacing());
+                pf.setMoveDestination(hostStandIn.getLocation().x, hostStandIn.getLocation().y);
+            } catch (RuntimeException ignored) {}
+        } else if (pf.getLocation() != null) {
+            // Never let a rider guest drift or steer while waiting for the first Host FLEET_STATE.
+            try {
+                pf.clearAssignments();
+                pf.setVelocity(0f, 0f);
+                pf.setMoveDestination(pf.getLocation().x, pf.getLocation().y);
+            } catch (RuntimeException ignored) {}
+        }
+
+        // 2b. Returning rider: offer the rejoin choice once the Host has reported the remembered ship.
+        maybeShowRejoinChoiceOnGuest(sector, session);
+        maybeShowDeclinedChoiceOnGuest(sector, session);
+
+        // 3. Enforce ship-ownership isolation & detect refit changes on the guest's assigned rider ship.
+        long now = System.currentTimeMillis();
+        if (localAssignmentApplied && now - lastRefitCheckMs >= 400L) {
+            lastRefitCheckMs = now;
+            enforceGuestOwnershipAndSyncRefit(pf, session);
+        }
+    }
+
+    private RiderRejoinChoiceDialogPlugin activeRejoinChoiceDialog = null;
+    private boolean rejoinChoiceOffered = false;
+    private boolean rejoinChoiceWasLinked = false;
+
+    /**
+     * Guest side: once per connection, a rider whose remembered ship status is anything other than NONE
+     * is shown the rejoin choice dialog. First-time riders (NONE) and Own Fleet guests never see it.
+     */
+    private void maybeShowRejoinChoiceOnGuest(SectorAPI sector, MultiplayerSession session) {
+        boolean linked = session != null && session.isLinked() && !session.isHostSide();
+        if (!linked) {
+            if (rejoinChoiceWasLinked) {
+                rejoinChoiceOffered = false;
+                activeRejoinChoiceDialog = null;
+            }
+            rejoinChoiceWasLinked = false;
+            return;
+        }
+        rejoinChoiceWasLinked = true;
+        if (activeRejoinChoiceDialog != null) {
+            CampaignUIAPI openUi = sector.getCampaignUI();
+            if (openUi == null || openUi.getCurrentInteractionDialog() == null) {
+                if (!activeRejoinChoiceDialog.wasDecided()) {
+                    // Closed without choosing: keep the current Host-assigned ship.
+                    session.sendRiderRejoinChoice(RiderRejoinChoiceDialogPlugin.CHOICE_HOST_ASSIGN, "");
+                    log.info("Multiplayer: rider rejoin choice closed without a pick, asking the Host to assign a ship");
+                }
+                activeRejoinChoiceDialog = null;
+            }
+            return;
+        }
+        if (rejoinChoiceOffered) return;
+        RememberedShipStatus st = session.getRiderRejoinStatus();
+        if (!RiderRejoinChoiceDialogPlugin.shouldOffer(st)) return;
+        CampaignUIAPI ui = sector.getCampaignUI();
+        if (ui == null || ui.isShowingMenu() || sector.getPlayerFleet() == null) return;
+        // Vanilla help pop-ups (for example the over-capacity cargo warning) set isShowingDialog()
+        // without opening an interaction dialog. Those must not block the returning-rider choice.
+        // An interaction dialog does block it, except the guest fleet setup dialog, which a rider
+        // should not be kept behind.
+        InteractionDialogAPI open = ui.getCurrentInteractionDialog();
+        if (open != null) {
+            if (open.getPlugin() instanceof GuestFleetSetupDialogPlugin) {
+                open.dismiss();
+                if (ui.getCurrentInteractionDialog() != null) return;
+            } else {
+                return;
+            }
+        }
+        RiderRejoinChoiceDialogPlugin d = new RiderRejoinChoiceDialogPlugin(st);
+        if (ui.showInteractionDialog(d, sector.getPlayerFleet())) {
+            activeRejoinChoiceDialog = d;
+            rejoinChoiceOffered = true;
+            log.info("Multiplayer: rider rejoin choice shown, remembered=" + st.status
+                    + (st.shipName == null || st.shipName.isEmpty() ? "" : " ship='" + st.shipName + "'")
+                    + " rejoinEnabled=" + RiderRejoinChoiceDialogPlugin.rejoinEnabled(st));
+        }
+    }
+
+    /**
+     * Seconds passed to vanilla setNoEngaging(float) on every rider tick. Vanilla turns this into a
+     * fade-in timer, so canBeEngaged() stays false for about this long after the last refresh.
+     * Short on purpose: if a refresh is ever missed the protection still bridges many frames, and once the
+     * rider leaves, the timer runs out within about a second.
+     */
+    static final float RIDER_NO_ENGAGING_REFRESH_SECONDS = 1.0f;
+
+    /** True between the first refresh while riding and the release on disembark / disconnect. */
+    private boolean riderNoEngagingHeld = false;
+    private boolean riderNoEngagingRefreshFailed = false;
+
+    /**
+     * Guest side: keep vanilla's no-engagement timer topped up on the rider's hidden local fleet so
+     * BaseLocation combat initiation (which skips any fleet whose canBeEngaged() is false)
+     * cannot start an encounter between an NPC patrol and the rider's shell.
+     * setNoEngaging(float) is public on CampaignFleetAPI, so no reflection is needed.
+     * Logs only on the transition into the protected state.
+     */
+    boolean refreshRiderNoEngaging(CampaignFleetAPI pf) {
+        if (pf == null) return false;
+        try {
+            pf.setNoEngaging(RIDER_NO_ENGAGING_REFRESH_SECONDS);
+        } catch (RuntimeException e) {
+            if (!riderNoEngagingRefreshFailed) {
+                riderNoEngagingRefreshFailed = true;
+                log.warn("Multiplayer: rider no-engaging refresh failed: " + e);
+            }
+            return false;
+        }
+        if (!riderNoEngagingHeld) {
+            riderNoEngagingHeld = true;
+            log.info("Multiplayer: rider fleet engagement guard on (refreshing setNoEngaging "
+                    + RIDER_NO_ENGAGING_REFRESH_SECONDS + "s while riding)");
+        }
+        return true;
+    }
+
+    /**
+     * Guest side: stop holding the timer. Vanilla has no public clear, and setNoEngaging(0) still
+     * restarts the visual pulse, so the last refresh (1s) is simply left to expire on its own.
+     * Logs only on the transition out of the protected state.
+     */
+    void releaseRiderNoEngaging(String reason) {
+        if (!riderNoEngagingHeld) return;
+        riderNoEngagingHeld = false;
+        riderNoEngagingRefreshFailed = false;
+        log.info("Multiplayer: rider fleet engagement guard off (" + reason + "), last "
+                + RIDER_NO_ENGAGING_REFRESH_SECONDS + "s refresh expires on its own");
+    }
+
+    synchronized boolean isRiderNoEngagingHeld() {
+        return riderNoEngagingHeld;
+    }
+
+    /** Re-applies hidden/zero-upkeep rider modifiers after the shared fleet mirror replaced ships. */
+    public void reapplyRiderModifiers() {
+        if (!isLocalRider()) return;
+        SectorAPI sector = Global.getSector();
+        if (sector != null && sector.getPlayerFleet() != null) applyLocalRiderModifiers(sector.getPlayerFleet());
+    }
+
+    /** Combat scope: for a local rider only the assigned rider ship counts as the rider's own ship. */
+    public boolean isLocalRiderCombatShip(FleetMemberAPI m) {
+        if (!isLocalRider()) return true;
+        String assigned = getLocalRiderShipId();
+        if (assigned.isEmpty() || m == null) return true;
+        return assigned.equals(m.getId());
+    }
+
+    private void applyLocalRiderModifiers(CampaignFleetAPI pf) {
+        refreshRiderNoEngaging(pf);
+        try {
+            pf.setHidden(true);
+            pf.setTransponderOn(false);
+            pf.setNoAutoDespawn(true);
+            if (pf.getMemoryWithoutUpdate() != null) {
+                pf.getMemoryWithoutUpdate().set(MemFlags.MEMORY_KEY_MAKE_NON_HOSTILE, true);
+                pf.getMemoryWithoutUpdate().set(MemFlags.MEMORY_KEY_MAKE_ALLOW_DISENGAGE, true);
+            }
+            if (pf.getStats() != null) {
+                pf.getStats().getDetectedRangeMod().modifyMult(MOD_ID, 0f);
+                pf.getStats().getSensorProfileMod().modifyMult(MOD_ID, 0f);
+                pf.getStats().getFuelUseNormalMult().modifyMult(MOD_ID, 0f);
+                pf.getStats().getFuelUseHyperMult().modifyMult(MOD_ID, 0f);
+            }
+            for (FleetMemberAPI m : pf.getFleetData().getMembersListCopy()) {
+                if (m == null || m.getStats() == null) continue;
+                m.getStats().getSuppliesPerMonth().modifyMult(MOD_ID, 0f);
+                m.getStats().getFuelUseMod().modifyMult(MOD_ID, 0f);
                 m.getStats().getMinCrewMod().modifyMult(MOD_ID, 0f);
             }
         } catch (RuntimeException ignored) {}
