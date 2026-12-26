@@ -505,8 +505,7 @@ public final class TradeProtocol {
             } else if (e.kind == 's') {
                 if (shown < 4) {
                     if (sb.length() > 0) sb.append(", ");
-                    String nm = (e.data != null && !e.data.isEmpty()) ? e.data : prettyItemId(e.id);
-                    sb.append(nm);
+                    sb.append(com.makethefuture.multiplayer.ShipTradeLabel.format(e));
                 }
                 shown++;
             }
