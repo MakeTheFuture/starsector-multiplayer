@@ -61,8 +61,16 @@ public final class RiderRejoinChoiceDialogPlugin implements InteractionDialogPlu
     private volatile boolean importOk = false;
     private volatile String importFleet = "";
 
+    private final boolean afterDecline;
+
     public RiderRejoinChoiceDialogPlugin(RememberedShipStatus remembered) {
+        this(remembered, false);
+    }
+
+    /** afterDecline: shown again because the Host declined the rider's previous request. */
+    public RiderRejoinChoiceDialogPlugin(RememberedShipStatus remembered, boolean afterDecline) {
         this.remembered = remembered == null ? new RememberedShipStatus() : remembered;
+        this.afterDecline = afterDecline;
     }
 
     public RememberedShipStatus getRemembered() { return remembered; }
@@ -132,8 +140,13 @@ public final class RiderRejoinChoiceDialogPlugin implements InteractionDialogPlu
         text.clear();
         opts.clearOptions();
 
-        text.addParagraph("Welcome back to the Host's fleet");
-        text.addParagraph(statusLine(remembered));
+        if (afterDecline) {
+            text.addParagraph("The Host declined your request", com.fs.starfarer.api.util.Misc.getNegativeHighlightColor());
+            text.addParagraph(com.makethefuture.multiplayer.net.RiderProtocol.declinedNotice());
+        } else {
+            text.addParagraph("Welcome back to the Host's fleet");
+            text.addParagraph(statusLine(remembered));
+        }
         text.addParagraph("How would you like to join the Host's fleet?");
 
         opts.addOption(rejoinLabel(remembered), OPT_REJOIN, rejoinTooltip(remembered));

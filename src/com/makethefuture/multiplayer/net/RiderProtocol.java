@@ -63,6 +63,7 @@ public final class RiderProtocol {
                 || RIDER_REJOIN_STATUS.equals(type)
                 || RIDER_REJOIN_CHOICE.equals(type)
                 || RIDER_OFFICER_SYNC.equals(type)
+                || RIDER_JOIN_DECISION.equals(type)
                 || SharedFleetProtocol.isSharedFleetMessage(type);
     }
 
@@ -776,5 +777,129 @@ public final class RiderProtocol {
             r.combatSkills = decodeSkillLevels(m.get("skills", ""));
             return r;
         }
+    }
+
+    // ------------------------------------------------------------------ Host join approval
+
+    /** Host -> Guest: the Host approved or declined this rider's request to ride in the Host's fleet. */
+    public static final String RIDER_JOIN_DECISION = "RIDER_JOIN_DECISION";
+
+    public static final String JOIN_REQUEST_FIRST = "first_join";
+
+    /** Fleet memory key holding the ids of Host ships shelved to stay within the fleet ship cap. */
+    public static final String MEM_SHELVED_SHIPS = "$mp_riderShelvedShips";
+
+    public static final String JOIN_STATUS_APPROVED = "approved";
+    public static final String JOIN_STATUS_DECLINED = "declined";
+    public static final String JOIN_STATUS_WAITING = "waiting";
+
+    /** Host -> Guest approval decision payload. The explicit status field is approved, declined, or waiting. */
+    public static final class RiderJoinDecision {
+        public String riderPeerId = "";
+        public String status = JOIN_STATUS_WAITING;
+        public String reason = "";
+
+        public boolean isApproved() { return JOIN_STATUS_APPROVED.equals(status); }
+        public boolean isDeclined() { return JOIN_STATUS_DECLINED.equals(status); }
+        public boolean isWaiting() { return !isApproved() && !isDeclined(); }
+
+        public static String normalizeStatus(String s) {
+            String v = s == null ? "" : s.trim().toLowerCase(Locale.ROOT);
+            if (JOIN_STATUS_APPROVED.equals(v) || JOIN_STATUS_DECLINED.equals(v)) return v;
+            return JOIN_STATUS_WAITING;
+        }
+
+        public MultiplayerMessage toMessage() {
+            MultiplayerMessage m = new MultiplayerMessage(RIDER_JOIN_DECISION);
+            if (riderPeerId != null && !riderPeerId.isEmpty()) m.put("to", riderPeerId);
+            m.put("peer", riderPeerId == null ? "" : riderPeerId);
+            m.put("status", normalizeStatus(status));
+            if (reason != null && !reason.isEmpty()) m.put("reason", reason);
+            return m;
+        }
+
+        public static RiderJoinDecision fromMessage(MultiplayerMessage m) {
+            RiderJoinDecision d = new RiderJoinDecision();
+            if (m == null) return d;
+            d.riderPeerId = m.get("peer", "");
+            d.status = normalizeStatus(m.get("status", ""));
+            d.reason = m.get("reason", "");
+            return d;
+        }
+    }
+
+    /** Plain player name for dialogs and notices. */
+    public static String riderDisplayName(String name) {
+        return name == null || name.trim().isEmpty() ? "A player" : name.trim();
+    }
+
+    /** Locked shared-rights notice shown on the Host's join-approval dialog (design Sections 2 and 13). */
+    public static String approvalSharedRightsNotice(String riderName) {
+        return "If you approve, " + riderDisplayName(riderName)
+                + " will share your fleet's credits, cargo, and fleet management.";
+    }
+
+    /** Heading of the Host's join-approval dialog. */
+    public static String approvalHeading(String riderName) {
+        return riderDisplayName(riderName) + " wants to ride in your fleet";
+    }
+
+    /**
+     * Plain description of the ship a rider asked for.
+     * request: first_join, rejoin, import, host_assign, or fresh.
+     */
+    public static String describeRequestedShip(String request, String shipName, List<String> importedNames,
+                                               String preference) {
+        String r = request == null ? "" : request.trim().toLowerCase(Locale.ROOT);
+        String ship = shipName == null ? "" : shipName.trim();
+        if (REJOIN_CHOICE_IMPORT.equals(r)) {
+            List<String> names = new ArrayList<String>();
+            if (importedNames != null) {
+                for (String n : importedNames) {
+                    if (n != null && !n.trim().isEmpty()) names.add(n.trim());
+                }
+            }
+            if (names.isEmpty()) return "Ships brought from one of their saved games";
+            StringBuilder sb = new StringBuilder("Bringing ");
+            sb.append(names.size()).append(names.size() == 1 ? " ship from their saved game: " : " ships from their saved game: ");
+            for (int i = 0; i < names.size(); i++) {
+                if (i > 0) sb.append(", ");
+                sb.append(names.get(i));
+            }
+            return sb.toString();
+        }
+        if (REJOIN_CHOICE_FRESH.equals(r)) return "A fresh starter ship added to your fleet";
+        if (REJOIN_CHOICE_REJOIN.equals(r)) {
+            return ship.isEmpty() ? "Their previous ship" : "Their previous ship, " + ship;
+        }
+        String pref = preference == null ? "" : preference.trim();
+        String base = ship.isEmpty() ? "A ship from your fleet, assigned by you" : ship + " from your fleet";
+        if (!pref.isEmpty() && ship.isEmpty()) {
+            base += " (preferred: " + shipPreferenceLabel(pref) + ")";
+        }
+        return base;
+    }
+
+    /** True when this request adds ships to the Host's fleet (import or fresh). */
+    public static boolean requestAddsShips(String request) {
+        String r = request == null ? "" : request.trim().toLowerCase(Locale.ROOT);
+        return REJOIN_CHOICE_IMPORT.equals(r) || REJOIN_CHOICE_FRESH.equals(r);
+    }
+
+    /**
+     * How many Host ships must be shelved so that incoming rider ships fit under the fleet cap.
+     * Never returns more than incomingShips.
+     */
+    public static int shipsToShelve(int currentShips, int incomingShips, int cap) {
+        if (incomingShips <= 0) return 0;
+        int over = Math.max(0, currentShips) + incomingShips - Math.max(0, cap);
+        if (over <= 0) return 0;
+        return Math.min(over, incomingShips);
+    }
+
+    /** Guest-facing text when the Host declines a rider's request. */
+    public static String declinedNotice() {
+        return "The Host declined your request to ride in their fleet. "
+                + "Choose another ship option, or leave and rejoin with your own fleet.";
     }
 }
