@@ -1410,6 +1410,9 @@ public final class NpcMirrorController {
         }
     }
 
+    /** True when the local player is actively holding an NPC fleet in dialogue (NPC_DIALOG_HOLD). */
+    public boolean isLocalNpcDialogHoldActive() { return localHeldNpcId != null && !localHeldNpcId.isEmpty(); }
+
     private final Map<String, float[]> heldNpcPinPos = new HashMap<String, float[]>();
     private final Set<String> heldNpcWasBusy = new HashSet<String>();
     private final Set<String> pinnedNowIds = new HashSet<String>();
