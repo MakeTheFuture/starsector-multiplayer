@@ -370,7 +370,7 @@ final class GroundRaidVfxSync {
         }
         if (i != s.length()) return null;
         try {
-            float f = Float.parseFloat(s);
+            float f = com.makethefuture.multiplayer.net.WireCodec.parseFiniteFloat(s);
             if (!finite(f) || Math.abs(f) > MAX_COORD) return null;
             return Float.valueOf(f);
         } catch (NumberFormatException e) {
