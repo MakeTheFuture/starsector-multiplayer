@@ -148,7 +148,10 @@ public final class MirrorShipGameAdapter {
             }
             @Override public void applyWeaponFiringBits(String firingBits, int firingMask, int firingGroupsMask) { MirrorShipWeaponsSync.applyWeaponFiringBits(s, firingBits, firingMask, firingGroupsMask); }
             @Override public void applyDisabledWeapons(String disabledBits) { MirrorShipConditionSync.applyDisabledWeaponsToShip(s, disabledBits); }
+            @Override public void applyDisabledWeapons(String disabledBits, String permDisabledBits) { MirrorShipConditionSync.applyDisabledWeaponsToShip(s, disabledBits, permDisabledBits); }
             @Override public void applyDisabledEngines(String disabledBits) { MirrorShipConditionSync.applyDisabledEnginesToShip(s, disabledBits); }
+            @Override public void applyDisabledEngines(String disabledBits, String permDisabledBits) { MirrorShipConditionSync.applyDisabledEnginesToShip(s, disabledBits, permDisabledBits); }
+            @Override public void applyFlamedOut(boolean flamedOut) { MirrorShipConditionSync.applyFlamedOutToShip(s, flamedOut); }
             @Override public void applySystemCharges(int ammo, float cooldownRemaining, float reloadProgress) {
                 MirrorShipWeaponsSync.applySystemChargesToShip(s, ammo, cooldownRemaining, reloadProgress);
             }
@@ -172,6 +175,7 @@ public final class MirrorShipGameAdapter {
                 if (s.getMouseTarget() != null) s.getMouseTarget().set(aimX, aimY);
             }
             @Override public void applyOverload(boolean overloaded) { MirrorShipConditionSync.applyOverload(s, overloaded); }
+            @Override public void applyOverload(boolean overloaded, float remainingDuration) { MirrorShipConditionSync.applyOverload(s, overloaded, remainingDuration); }
             @Override public void applyVenting(boolean venting) { MirrorShipConditionSync.applyVenting(s, venting); }
             @Override public void applyThrusters(float fwdSpeed, float rightSpeed, float angVel) {
                 if (fwdSpeed > 15f) s.giveCommand(ShipCommand.ACCELERATE, null, 0);

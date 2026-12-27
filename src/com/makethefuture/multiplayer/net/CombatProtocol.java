@@ -77,6 +77,8 @@ public final class CombatProtocol {
     public static final int F_OVERLOADED = 512;
     /** 0.9.1: ship phase cloak is currently active. */
     public static final int F_PHASE = 1024;
+    /** 1.1.0 (M5.1): whole-ship engine flameout (ShipEngineControllerAPI.isFlamedOut()). */
+    public static final int F_FLAMED_OUT = 2048;
 
     /** Legacy constant kept for compatibility; CB_SHIPS now chunks by byte budget instead of dropping ships at 120. */
     public static final int MAX_SHIPS_PER_MESSAGE = 120;
@@ -216,6 +218,12 @@ public final class CombatProtocol {
         public float systemReload = -1f;
         /** 1.1.0: canonical combat key of s.getShipTarget() (empty when untargeted). */
         public String targetKey = "";
+        /** 1.1.0 (M5.1): hex bitset of permanently disabled weapons (disable(true)). */
+        public String permDisabledWeapons = "";
+        /** 1.1.0 (M5.1): hex bitset of permanently disabled engines (disable(true)). */
+        public String permDisabledEngines = "";
+        /** 1.1.0 (M5.1): remaining overload duration in seconds (-1 when not overloaded / unset). */
+        public float overloadRemaining = -1f;
 
         public boolean has(int f) { return (flags & f) != 0; }
         public void set(int f, boolean on) { if (on) flags |= f; else flags &= ~f; }
@@ -233,6 +241,9 @@ public final class CombatProtocol {
             s.disabledWeapons = disabledWeapons; s.disabledEngines = disabledEngines;
             s.systemAmmo = systemAmmo; s.systemCooldown = systemCooldown; s.systemReload = systemReload;
             s.targetKey = targetKey;
+            s.permDisabledWeapons = permDisabledWeapons;
+            s.permDisabledEngines = permDisabledEngines;
+            s.overloadRemaining = overloadRemaining;
             return s;
         }
     }
@@ -259,7 +270,10 @@ public final class CombatProtocol {
           .append(',').append(s.systemAmmo)
           .append(',').append(WireCodec.coord(s.systemCooldown))
           .append(',').append(WireCodec.ratio(s.systemReload))
-          .append(',').append(esc(s.targetKey));
+          .append(',').append(esc(s.targetKey))
+          .append(',').append(esc(s.permDisabledWeapons))
+          .append(',').append(esc(s.permDisabledEngines))
+          .append(',').append(WireCodec.coord(s.overloadRemaining));
     }
 
     public static String encodeShips(List<ShipState> list) {
@@ -370,6 +384,9 @@ public final class CombatProtocol {
             if (p.size() >= 30) s.systemCooldown = flt(p.get(29), -1f);
             if (p.size() >= 31) s.systemReload = flt(p.get(30), -1f);
             if (p.size() >= 32) s.targetKey = un(p.get(31));
+            if (p.size() >= 33) s.permDisabledWeapons = un(p.get(32));
+            if (p.size() >= 34) s.permDisabledEngines = un(p.get(33));
+            if (p.size() >= 35) s.overloadRemaining = flt(p.get(34), -1f);
             out.add(s);
         }
         return out;

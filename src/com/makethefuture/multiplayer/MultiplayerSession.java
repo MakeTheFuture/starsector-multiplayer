@@ -166,6 +166,8 @@ public final class MultiplayerSession {
     private boolean portBusyReported = false;
     final List<MultiplayerMessage> tradeQueue = new ArrayList<MultiplayerMessage>();
     final List<MultiplayerMessage> liveCombatQueue = new ArrayList<MultiplayerMessage>();
+    /** Separate bounded queue for opt-in MOD_SYNC messages so mod traffic can never evict combat messages. */
+    final List<MultiplayerMessage> modSyncQueue = new ArrayList<MultiplayerMessage>();
     final ConnectionQuality quality = new ConnectionQuality();
     private long lastQualitySampleMs = 0;
     private int linkEndSerial = 0;
@@ -1454,6 +1456,7 @@ public final class MultiplayerSession {
                 linkEndSerial++;
                 tradeQueue.clear();
                 liveCombatQueue.clear();
+                modSyncQueue.clear();
                 quality.reset();
                 partner = null;
                 latestPartnerFleet = null;
@@ -1593,6 +1596,7 @@ public final class MultiplayerSession {
         }
         peerHulls.remove(peerId);
         blockingDebouncer.remove(peerId);
+        com.makethefuture.multiplayer.api.MultiplayerSyncAPI.onPeerDisconnected(peerId);
         if (server != null) server.removePeer(removed.transport);
         if (removed.transport != null) {
             final MultiplayerTransport t = removed.transport;
@@ -1618,6 +1622,24 @@ public final class MultiplayerSession {
                 reclaimWorldAuthorityLocked("delegate_left");
             }
         }
+        // 1.1.0 (M5.2): Notify live combat controller so a battle-leader disconnect triggers deterministic handoff.
+        try {
+            java.util.Set<String> activeRiders = new java.util.HashSet<String>();
+            for (PeerConn p : peers.values()) {
+                if (p != null && p.greeted && com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(p.riderOf)) {
+                    activeRiders.add(p.id);
+                }
+            }
+            LiveCombatController lcc = LiveCombatController.get();
+            lcc.setRiderPeerIds(activeRiders);
+            lcc.onPeerDisconnected(peerId, new LiveCombatController.Sender() {
+                @Override public void send(MultiplayerMessage m) {
+                    if (m == null) return;
+                    m.put("from", HOST_PEER_ID);
+                    broadcast(m, null);
+                }
+            }, System.currentTimeMillis());
+        } catch (RuntimeException ignored) {}
     }
 
     private PeerConn firstGreetedPeerLocked() {
@@ -2150,6 +2172,32 @@ public final class MultiplayerSession {
 
     public List<MultiplayerMessage> drainTradeUpdates() { return drainList(tradeQueue); }
     public List<MultiplayerMessage> drainLiveCombatUpdates() { return drainList(liveCombatQueue); }
+    public List<MultiplayerMessage> drainModSyncUpdates() { return drainList(modSyncQueue); }
+
+    public synchronized boolean hasConnectedPeer(String peerId) {
+        if (peerId == null || peerId.isEmpty()) return false;
+        PeerConn pc = peers.get(peerId);
+        return pc != null && pc.greeted && pc.transport != null && pc.transport.isOpen();
+    }
+
+    public synchronized boolean sendModSyncToPeer(String peerId, MultiplayerMessage m, String channel, int version) {
+        if (peerId == null || peerId.isEmpty() || m == null) return false;
+        if (!com.makethefuture.multiplayer.api.MultiplayerSyncAPI.isPeerOptedIn(peerId, channel, version)) return false;
+        PeerConn pc = peers.get(peerId);
+        if (pc == null || !pc.greeted || pc.transport == null || !pc.transport.isOpen()) return false;
+        pc.transport.send(m);
+        return true;
+    }
+
+    public synchronized void broadcastModSync(MultiplayerMessage m, String excludePeerId, String channel, int version) {
+        if (m == null) return;
+        for (PeerConn pc : peers.values()) {
+            if (pc == null || !pc.greeted || pc.transport == null || !pc.transport.isOpen()) continue;
+            if (excludePeerId != null && excludePeerId.equals(pc.id)) continue;
+            if (!com.makethefuture.multiplayer.api.MultiplayerSyncAPI.isPeerOptedIn(pc.id, channel, version)) continue;
+            pc.transport.send(m);
+        }
+    }
     public List<MultiplayerMessage> drainNpcUpdates() { return drainList(npcQueue); }
     public List<MultiplayerMessage> drainEntityUpdates() { return drainList(entityQueue); }
     public List<MultiplayerMessage> drainBattleUpdates() { return drainList(battleQueue); }
@@ -2265,6 +2313,7 @@ public final class MultiplayerSession {
         if (state == State.LINKED) linkEndSerial++;
         tradeQueue.clear();
         liveCombatQueue.clear();
+        modSyncQueue.clear();
         quality.reset();
         if (hostLink != null) {
             if (byeReason != null) hostLink.send(new MultiplayerMessage(MultiplayerProtocol.BYE).put("reason", byeReason));

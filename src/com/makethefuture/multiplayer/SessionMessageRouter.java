@@ -14,6 +14,7 @@ final class SessionMessageRouter {
     private final SessionCombatTradeRoutes combatTradeRoutes;
     private final SessionWorldRoutes worldRoutes;
     private final SessionPlayerInteractionRoutes playerInteractionRoutes;
+    private final SessionModSyncRoutes modSyncRoutes;
 
     SessionMessageRouter(MultiplayerSession session) {
         this.session = session;
@@ -22,6 +23,7 @@ final class SessionMessageRouter {
         this.combatTradeRoutes = new SessionCombatTradeRoutes(session);
         this.worldRoutes = new SessionWorldRoutes(session);
         this.playerInteractionRoutes = new SessionPlayerInteractionRoutes(session);
+        this.modSyncRoutes = new SessionModSyncRoutes(session);
     }
 
     /** Unified Host-side handler for EVERY connected peer (Players 2..8 identical). Returns true if roster changed. */
@@ -50,6 +52,7 @@ final class SessionMessageRouter {
         if (presenceRoutes.isHostPresenceMessage(type)) {
             return presenceRoutes.handleHost(from, m, type, now);
         }
+        if (modSyncRoutes.handleHost(from, m, type, now)) return false;
         if (combatTradeRoutes.handleHost(from, m, type)) return false;
         if (worldRoutes.handleHost(from, m, type)) return false;
         playerInteractionRoutes.handleHost(from, m, type);
@@ -68,6 +71,7 @@ final class SessionMessageRouter {
         }
 
         if (presenceRoutes.handleJoiner(m, type, now)) return;
+        if (modSyncRoutes.handleJoiner(m, type, now)) return;
         if (combatTradeRoutes.handleJoiner(m, type)) return;
         if (worldRoutes.handleJoiner(m, type)) return;
         playerInteractionRoutes.handleJoiner(m, type);

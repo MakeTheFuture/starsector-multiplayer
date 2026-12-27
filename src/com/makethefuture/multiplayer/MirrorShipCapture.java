@@ -149,7 +149,9 @@ public final class MirrorShipCapture {
             st.hardFlux = mf > 0f ? s.getFluxTracker().getHardFlux() / mf : 0f;
             st.softFlux = mf > 0f ? (s.getFluxTracker().getCurrFlux() - s.getFluxTracker().getHardFlux()) / mf : 0f;
             st.set(CombatProtocol.F_VENTING, s.getFluxTracker().isVenting());
-            st.set(CombatProtocol.F_OVERLOADED, s.getFluxTracker().isOverloaded());
+            boolean overloaded = s.getFluxTracker().isOverloaded();
+            st.set(CombatProtocol.F_OVERLOADED, overloaded);
+            st.overloadRemaining = overloaded ? MirrorShipConditionSync.sanitizeOverloadRemaining(s.getFluxTracker().getOverloadTimeRemaining()) : -1f;
         } catch (RuntimeException ignored) { log.debug("Multiplayer: ignored mirrored ship error in MirrorShipCapture", ignored); }
         try {
             st.set(CombatProtocol.F_SHIELD, s.getShield() != null && s.getShield().isOn());
@@ -189,7 +191,10 @@ public final class MirrorShipCapture {
         st.firing = firing;
         st.firingBits = MirrorShipWeaponsSync.captureFiringBits(s);
         st.disabledWeapons = MirrorShipConditionSync.captureDisabledWeaponBits(s);
+        st.permDisabledWeapons = MirrorShipConditionSync.capturePermDisabledWeaponBits(s);
         st.disabledEngines = MirrorShipConditionSync.captureDisabledEngineBits(s);
+        st.permDisabledEngines = MirrorShipConditionSync.capturePermDisabledEngineBits(s);
+        st.set(CombatProtocol.F_FLAMED_OUT, MirrorShipConditionSync.captureFlamedOut(s));
         st.ammo = ammoSb.toString();
         st.weaponAngles = angleSb.toString();
         int firingGroups = 0;

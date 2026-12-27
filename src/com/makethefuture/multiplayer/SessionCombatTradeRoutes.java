@@ -17,6 +17,21 @@ final class SessionCombatTradeRoutes {
         if (CombatProtocol.isCombatMessage(type)) {
             // 1.1.0 security (HIGH #5): Unconditionally bind combat sender identity to the authenticated connection.
             m.put("from", from.id);
+            // 1.1.0 security (M5.2): Enforce combat authority BEFORE relaying or enqueueing any packet.
+            LiveCombatController lcc = LiveCombatController.get();
+            String authPeer = lcc.getBattleAuthorityPeerId();
+            String inviter = lcc.getInviterPeerId();
+            if (!SessionAuthorityPolicy.canSendCombatMessage(
+                    type, from.id, authPeer, inviter, false, m.getBool("claimedVictory", false))) {
+                com.fs.starfarer.api.Global.getLogger(SessionCombatTradeRoutes.class)
+                        .warn("Multiplayer: dropped unauthorized combat packet " + type + " from " + from.id
+                                + " (authority=" + authPeer + ")");
+                return true;
+            }
+            if (CombatProtocol.CB_LEAVE.equals(type) && "over".equals(m.get("why", ""))
+                    && !SessionAuthorityPolicy.canMarkBattleFinishedOnLeave(from.id, authPeer, inviter, false)) {
+                m.put("why", "leave");
+            }
             String target = m.get("to", "");
             if (target.isEmpty()) {
                 // 0.7.4: N-player (3-8) tactical battle broadcast to all connected peers + local host.

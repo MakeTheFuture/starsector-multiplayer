@@ -1,6 +1,7 @@
 package com.makethefuture.multiplayer.net;
 
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import org.apache.log4j.Logger;
@@ -384,5 +385,32 @@ public final class WireCodec {
         double d = Double.parseDouble(s == null ? "" : s.trim());
         if (Double.isNaN(d) || Double.isInfinite(d)) throw new NumberFormatException("non-finite number");
         return d;
+    }
+
+    /** Encodes raw bytes as standard canonical Base64 (RFC 4648, no line breaks). */
+    public static String encodeBase64Canonical(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) return "";
+        return Base64.getEncoder().encodeToString(bytes);
+    }
+
+    /**
+     * Decodes strict canonical Base64 with a hard decoded-byte cap.
+     * Rejects null, whitespace, non-canonical padding/trailing bits, malformed characters,
+     * and any payload exceeding {@code maxDecodedBytes}. Returns null on rejection.
+     */
+    public static byte[] decodeBase64Strict(String encoded, int maxDecodedBytes) {
+        if (encoded == null || maxDecodedBytes < 0) return null;
+        if (encoded.isEmpty()) return new byte[0];
+        if ((encoded.length() & 3) != 0) return null;
+        long maxEncodedLen = ((long) maxDecodedBytes + 2L) / 3L * 4L;
+        if (encoded.length() > maxEncodedLen) return null;
+        try {
+            byte[] decoded = Base64.getDecoder().decode(encoded);
+            if (decoded.length > maxDecodedBytes) return null;
+            if (!Base64.getEncoder().encodeToString(decoded).equals(encoded)) return null;
+            return decoded;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 }

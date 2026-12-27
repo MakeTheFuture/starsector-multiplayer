@@ -172,8 +172,19 @@ public final class RiderCombatParity {
      */
     public static String validatePilotClaim(boolean senderIsRider, boolean hostFleetShip, String currentPilot,
                                             String claimant) {
+        return validatePilotClaim(senderIsRider, hostFleetShip, true, false, currentPilot, claimant);
+    }
+
+    /**
+     * Pure (M5.2): Host-side validation of a rider's piloting claim including alive and fighter/pod checks.
+     * Returns "" when accepted, otherwise the rejection reason.
+     */
+    public static String validatePilotClaim(boolean senderIsRider, boolean hostFleetShip, boolean shipAlive,
+                                            boolean shipFighterOrPod, String currentPilot, String claimant) {
         if (!senderIsRider) return "sender is not a rider of this Host";
         if (!hostFleetShip) return "ship is not part of the Host's fleet";
+        if (!shipAlive) return "ship is destroyed or disabled";
+        if (shipFighterOrPod) return "fighters and shuttle pods cannot be claimed";
         if (currentPilot != null && !currentPilot.isEmpty() && !currentPilot.equals(claimant)) {
             return "ship is piloted by " + currentPilot;
         }
@@ -737,7 +748,16 @@ public final class RiderCombatParity {
                     if (cur.isEmpty() && lookup != null && lookup.isPilotedByLocalPlayer(ship)) cur = me;
                     // A ship owned by another rider / the Host that nobody announced yet is piloted by its owner
                     // only if it is that owner's default ship (handled by effectivePilotOf).
-                    String why = validatePilotClaim(senderRider, fleetShip, cur, from);
+                    boolean shipAlive = true;
+                    boolean shipFighterOrPod = false;
+                    if (lookup != null) {
+                        ShipAPI target = lookup.shipForKey(ship);
+                        if (target != null) {
+                            shipAlive = target.isAlive() && !target.isHulk();
+                            shipFighterOrPod = target.isFighter() || target.isShuttlePod();
+                        }
+                    }
+                    String why = validatePilotClaim(senderRider, fleetShip, shipAlive, shipFighterOrPod, cur, from);
                     if (why.isEmpty()) {
                         boolean unchanged = from.equals(cur) && from.equals(pilotOf(ship));
                         setPilot(from, ship);
@@ -757,6 +777,8 @@ public final class RiderCombatParity {
                         mapChanged = true;
                     }
                 } else if (!host && "1".equals(m.get("auth", ""))) {
+                    // 1.1.0 security (M5.2): Non-Host clients only accept authoritative pilot maps from the Host.
+                    if (!MultiplayerSession.HOST_PEER_ID.equals(from)) continue;
                     long seq = m.getLong("seq", 0L);
                     synchronized (this) {
                         if (seq < lastPilotSeenSeq) continue;

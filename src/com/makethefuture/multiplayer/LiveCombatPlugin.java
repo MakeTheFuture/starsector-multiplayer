@@ -1639,6 +1639,18 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     }
 
     /**
+     * Pure (M5.2): only the authoritative (or newly promoted authoritative) client releases disconnected
+     * peers' ships to native AI; non-authority clients keep mirroring unless a disconnected rider was
+     * piloting one of this client's own ships (forcedRemote).
+     */
+    public static boolean shouldReleasePeerShipsForRole(boolean localIsAuthority, boolean forcedRemote,
+                                                        String ownerPeer, boolean peerMarkedDisconnected,
+                                                        boolean peerStillConnected) {
+        if (!localIsAuthority && !forcedRemote) return false;
+        return shouldReleasePeerShips(ownerPeer, peerMarkedDisconnected, peerStillConnected);
+    }
+
+    /**
      * Pure: peer currently controlling a remoteControlled ship for disconnect-release checks.
      * When a local ship is handed over to a remote human pilot (pilotForcedRemote), check that pilot's
      * peer id rather than the ship's key owner; never treat the local peer itself as disconnected.
@@ -1714,7 +1726,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             if (checkPeer.isEmpty()) continue;
             boolean disc = c.isPeerDisconnected(checkPeer);
             boolean stillConn = connectedPeers.contains(checkPeer);
-            if (shouldReleasePeerShips(checkPeer, disc, stillConn)) {
+            if (shouldReleasePeerShipsForRole(c.isAuthority(), forcedRemote, checkPeer, disc, stillConn)) {
                 toRelease.add(s);
             }
         }

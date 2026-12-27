@@ -167,6 +167,14 @@ public final class MirrorShipFactory {
         void applySystem(boolean active);
         void setAim(float aimX, float aimY);
         void applyOverload(boolean overloaded);
+        /** 1.1.0 (M5.1): overload sync with exact remaining duration in seconds (-1 when unset). */
+        default void applyOverload(boolean overloaded, float remainingDuration) { applyOverload(overloaded); }
+        /** 1.1.0 (M5.1): weapon disablement distinguishing temporary EMP from permanent destruction. */
+        default void applyDisabledWeapons(String disabledBits, String permDisabledBits) { applyDisabledWeapons(disabledBits); }
+        /** 1.1.0 (M5.1): engine disablement distinguishing temporary EMP from permanent destruction. */
+        default void applyDisabledEngines(String disabledBits, String permDisabledBits) { applyDisabledEngines(disabledBits); }
+        /** 1.1.0 (M5.1): whole-ship engine flameout state. */
+        default void applyFlamedOut(boolean flamedOut) {}
         void applyVenting(boolean venting);
         void applyThrusters(float fwdSpeed, float rightSpeed, float angVel);
         void setWeaponAmmo(int weaponIndex, int ammo);
@@ -336,7 +344,7 @@ public final class MirrorShipFactory {
         ship.applySystemCharges(st.systemAmmo, st.systemCooldown, st.systemReload);
         ship.applySystem(st.has(CombatProtocol.F_SYSTEM));
         ship.setAim(st.aimX, st.aimY);
-        ship.applyOverload(st.has(CombatProtocol.F_OVERLOADED));
+        ship.applyOverload(st.has(CombatProtocol.F_OVERLOADED), st.overloadRemaining);
         ship.applyVenting(st.has(CombatProtocol.F_VENTING));
 
         double rad = Math.toRadians(st.facing);
@@ -372,8 +380,9 @@ public final class MirrorShipFactory {
                 }
             }
         }
-        ship.applyDisabledWeapons(st.disabledWeapons);
-        ship.applyDisabledEngines(st.disabledEngines);
+        ship.applyDisabledWeapons(st.disabledWeapons, st.permDisabledWeapons);
+        ship.applyDisabledEngines(st.disabledEngines, st.permDisabledEngines);
+        ship.applyFlamedOut(st.has(CombatProtocol.F_FLAMED_OUT));
 
         // Multi-module child ship states (stations, dreadnoughts, modded multi-module capitals).
         if (st.modules != null && !st.modules.isEmpty()) {

@@ -124,7 +124,8 @@ public final class ControllerLifecycle {
             new Entry("RiderTradeLockController", s -> RiderTradeLockController.get().reset(), null, null),
             new Entry("SharedRadarController", s -> SharedRadarController.get().reset(), null, null),
             new Entry("SpaceEntitiesSyncController", s -> SpaceEntitiesSyncController.get().resetAll(), null, null),
-            new Entry("WorldDriftChecksumController", s -> WorldDriftChecksumController.get().reset(), null, null)
+            new Entry("WorldDriftChecksumController", s -> WorldDriftChecksumController.get().reset(), null, null),
+            new Entry("MultiplayerSyncAPI", s -> com.makethefuture.multiplayer.api.MultiplayerSyncAPI.onGameLoad(), null, null)
     ));
 
     /** Ordered campaign-script pre-save phase (invoked by MultiplayerCampaignScript.beforeSave). */
@@ -174,7 +175,8 @@ public final class ControllerLifecycle {
 
     /** Ordered session-shutdown disconnect cleanup (invoked by MultiplayerSession.shutdownAll). */
     private static final List<SessionStep> SESSION_DISCONNECT = Collections.unmodifiableList(Arrays.asList(
-            new SessionStep("HumanPortraitBadgeController", () -> HumanPortraitBadgeController.disconnect())
+            new SessionStep("HumanPortraitBadgeController", () -> HumanPortraitBadgeController.disconnect()),
+            new SessionStep("MultiplayerSyncAPI", () -> com.makethefuture.multiplayer.api.MultiplayerSyncAPI.onSessionDisconnect())
     ));
 
     private ControllerLifecycle() {}

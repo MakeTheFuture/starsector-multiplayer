@@ -2,6 +2,9 @@ package com.makethefuture.multiplayer;
 
 import com.makethefuture.multiplayer.net.ContactsAndWorldProtocol;
 import com.makethefuture.multiplayer.net.FactionRepProtocol;
+import java.util.Collection;
+
+import com.makethefuture.multiplayer.net.CombatProtocol;
 import com.makethefuture.multiplayer.net.MultiplayerMessage;
 import com.makethefuture.multiplayer.net.PlayerFactionProtocol;
 import com.makethefuture.multiplayer.net.RegionAuthorityModel;
@@ -171,5 +174,83 @@ public final class SessionAuthorityPolicy {
             return authorityPeerId.equals(fromPeer);
         }
         return fromPeer == null || fromPeer.isEmpty();
+    }
+
+    /**
+     * Pure (M5.2): enforces battle-authority sender requirements before any combat state mutation.
+     * Rejects forged CB_PARTICIPANTS, CB_AUTH_HANDOFF, CB_DP_BUDGET, CB_ENEMY, CB_MAP, and CB_END
+     * sent by non-authoritative guests.
+     */
+    public static boolean canSendCombatMessage(String type, String senderPeerId, String battleAuthorityPeerId,
+                                               String inviterPeerId, boolean senderIsHost, boolean claimedVictory) {
+        if (type == null || type.isEmpty()) return false;
+        String sender = senderPeerId == null ? "" : senderPeerId.trim();
+        String effAuth = (battleAuthorityPeerId != null && !battleAuthorityPeerId.isEmpty())
+                ? battleAuthorityPeerId.trim()
+                : (inviterPeerId == null ? "" : inviterPeerId.trim());
+        boolean isHost = senderIsHost || MultiplayerSession.HOST_PEER_ID.equals(sender);
+        boolean fromAuth = !effAuth.isEmpty() && effAuth.equals(sender);
+        boolean noAuthYet = effAuth.isEmpty();
+
+        if (CombatProtocol.CB_PARTICIPANTS.equals(type) || CombatProtocol.CB_AUTH_HANDOFF.equals(type)) {
+            if (sender.isEmpty()) return true;
+            if (noAuthYet) return isHost;
+            return fromAuth || isHost;
+        }
+        if (CombatProtocol.CB_DP_BUDGET.equals(type)
+                || CombatProtocol.CB_ENEMY.equals(type)
+                || CombatProtocol.CB_MAP.equals(type)) {
+            if (sender.isEmpty()) return true;
+            if (noAuthYet) return isHost;
+            return fromAuth;
+        }
+        if (CombatProtocol.CB_END.equals(type)) {
+            if (claimedVictory) {
+                return fromAuth;
+            }
+            if (sender.isEmpty()) return true;
+            if (noAuthYet) return isHost;
+            return fromAuth;
+        }
+        return true;
+    }
+
+    /** Pure (M5.2): only battle authority or Host may mark a battle finished via CB_LEAVE(why=over). */
+    public static boolean canMarkBattleFinishedOnLeave(String senderPeerId, String battleAuthorityPeerId,
+                                                       String inviterPeerId, boolean senderIsHost) {
+        String sender = senderPeerId == null ? "" : senderPeerId.trim();
+        String effAuth = (battleAuthorityPeerId != null && !battleAuthorityPeerId.isEmpty())
+                ? battleAuthorityPeerId.trim()
+                : (inviterPeerId == null ? "" : inviterPeerId.trim());
+        if (sender.isEmpty()) return true;
+        boolean isHost = senderIsHost || MultiplayerSession.HOST_PEER_ID.equals(sender);
+        if (effAuth.isEmpty()) return isHost;
+        return effAuth.equals(sender) || isHost;
+    }
+
+    /**
+     * Pure (M5.2): verifies ship ownership in CB_SHIPS before applying destruction or state mutations.
+     * Battle authority may update any ship; non-authority peers may only update ships they own or pilot.
+     */
+    public static boolean canSenderMutateCombatShip(String senderPeerId, String battleAuthorityPeerId,
+                                                    String inviterPeerId, String shipKey, int shipSide,
+                                                    String effectivePilotPeerId, Collection<String> knownPeerIds) {
+        if (shipKey == null || shipKey.isEmpty()) return false;
+        String sender = senderPeerId == null ? "" : senderPeerId.trim();
+        String effAuth = (battleAuthorityPeerId != null && !battleAuthorityPeerId.isEmpty())
+                ? battleAuthorityPeerId.trim()
+                : (inviterPeerId == null ? "" : inviterPeerId.trim());
+        if (sender.isEmpty()) return true;
+        if (!effAuth.isEmpty() && effAuth.equals(sender)) return true;
+        if (LiveCombatPlugin.isNonPeerShipKey(shipKey)) return false;
+        if (effectivePilotPeerId != null && !effectivePilotPeerId.isEmpty() && effectivePilotPeerId.equals(sender)) {
+            return true;
+        }
+        String owner = LiveCombatPlugin.ownerPeerFromKey(shipKey, knownPeerIds);
+        if (!owner.isEmpty()) {
+            return owner.equals(sender);
+        }
+        if (shipSide == 1 && !effAuth.isEmpty()) return false;
+        return knownPeerIds == null || knownPeerIds.isEmpty();
     }
 }

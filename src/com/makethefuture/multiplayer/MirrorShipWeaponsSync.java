@@ -4,8 +4,10 @@ import java.awt.Color;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 
 import org.apache.log4j.Logger;
 import org.lwjgl.util.vector.Vector2f;
@@ -44,6 +46,35 @@ import com.fs.starfarer.api.loading.WeaponGroupType;
 public final class MirrorShipWeaponsSync {
     private static final Logger log = Global.getLogger(MirrorShipWeaponsSync.class);
     private MirrorShipWeaponsSync() {}
+
+    /** Pure snapshot of a carrier's launch bay state saved before mirror suppression so handoff restores it losslessly. */
+    public static final class CarrierBaySnapshot {
+        public final boolean pullBackFighters;
+        public final float fighterTimeBeforeRefit;
+        public final float[] bayRates;
+        public final int[] bayFastReplacements;
+
+        public CarrierBaySnapshot(boolean pullBackFighters, float fighterTimeBeforeRefit,
+                                  float[] bayRates, int[] bayFastReplacements) {
+            this.pullBackFighters = pullBackFighters;
+            this.fighterTimeBeforeRefit = Math.max(0f, fighterTimeBeforeRefit);
+            this.bayRates = bayRates == null ? new float[0] : bayRates.clone();
+            this.bayFastReplacements = bayFastReplacements == null ? new int[0] : bayFastReplacements.clone();
+        }
+    }
+
+    private static final Map<ShipAPI, CarrierBaySnapshot> SAVED_CARRIER_BAYS =
+            Collections.synchronizedMap(new WeakHashMap<ShipAPI, CarrierBaySnapshot>());
+
+    /** Pure: creates a snapshot of carrier launch bay state before mirror suppression. */
+    public static CarrierBaySnapshot captureCarrierBaySnapshot(boolean pullBackFighters, float fighterTimeBeforeRefit,
+                                                               float[] bayRates, int[] bayFastReplacements) {
+        return new CarrierBaySnapshot(pullBackFighters, fighterTimeBeforeRefit, bayRates, bayFastReplacements);
+    }
+
+    static CarrierBaySnapshot savedCarrierBaySnapshot(ShipAPI s) {
+        return s == null ? null : SAVED_CARRIER_BAYS.get(s);
+    }
 
 
     public static List<MirrorShipFactory.WeaponGroupData> parseWeaponGroups(String raw) {
@@ -302,9 +333,23 @@ public final class MirrorShipWeaponsSync {
         if (s == null || s.isFighter()) return;
         try {
             if (!s.hasLaunchBays() && (s.getAllWings() == null || s.getAllWings().isEmpty())) return;
+            List<FighterLaunchBayAPI> bays = s.getLaunchBaysCopy();
+            synchronized (SAVED_CARRIER_BAYS) {
+                if (!SAVED_CARRIER_BAYS.containsKey(s)) {
+                    int n = bays == null ? 0 : bays.size();
+                    float[] rates = new float[n];
+                    int[] fast = new int[n];
+                    for (int i = 0; i < n; i++) {
+                        FighterLaunchBayAPI bay = bays.get(i);
+                        rates[i] = bay == null ? 1f : bay.getCurrRate();
+                        fast[i] = bay == null ? 0 : bay.getFastReplacements();
+                    }
+                    SAVED_CARRIER_BAYS.put(s, new CarrierBaySnapshot(
+                            s.isPullBackFighters(), s.getFighterTimeBeforeRefit(), rates, fast));
+                }
+            }
             s.setPullBackFighters(true);
             s.setFighterTimeBeforeRefit(999999f);
-            List<FighterLaunchBayAPI> bays = s.getLaunchBaysCopy();
             if (bays != null) {
                 for (FighterLaunchBayAPI bay : bays) {
                     if (bay == null) continue;
@@ -345,18 +390,33 @@ public final class MirrorShipWeaponsSync {
         } catch (RuntimeException ignored) { log.debug("Multiplayer: ignored mirrored ship synchronization error in MirrorShipWeaponsSync"); }
     }
 
-    /** Restores normal launch bay operation when a mirrored carrier is released back to local AI on peer disconnect. */
+    /** Restores saved launch bay state (pull-back, refit time, per-bay rate & fast replacements) across authority handoff. */
     public static void restoreCarrierLaunchBays(ShipAPI s) {
         if (s == null || s.isFighter()) return;
         try {
             if (!s.hasLaunchBays()) return;
-            s.setPullBackFighters(false);
-            s.setFighterTimeBeforeRefit(0f);
+            CarrierBaySnapshot snap = SAVED_CARRIER_BAYS.remove(s);
             List<FighterLaunchBayAPI> bays = s.getLaunchBaysCopy();
-            if (bays != null) {
-                for (FighterLaunchBayAPI bay : bays) {
-                    if (bay == null) continue;
-                    if (bay.getCurrRate() <= 0f) bay.setCurrRate(1f);
+            if (snap != null) {
+                s.setPullBackFighters(snap.pullBackFighters);
+                s.setFighterTimeBeforeRefit(snap.fighterTimeBeforeRefit);
+                if (bays != null) {
+                    for (int i = 0; i < bays.size(); i++) {
+                        FighterLaunchBayAPI bay = bays.get(i);
+                        if (bay == null) continue;
+                        if (i < snap.bayRates.length) bay.setCurrRate(snap.bayRates[i]);
+                        else if (bay.getCurrRate() <= 0f) bay.setCurrRate(1f);
+                        if (i < snap.bayFastReplacements.length) bay.setFastReplacements(snap.bayFastReplacements[i]);
+                    }
+                }
+            } else {
+                s.setPullBackFighters(false);
+                s.setFighterTimeBeforeRefit(0f);
+                if (bays != null) {
+                    for (FighterLaunchBayAPI bay : bays) {
+                        if (bay == null) continue;
+                        if (bay.getCurrRate() <= 0f) bay.setCurrRate(1f);
+                    }
                 }
             }
         } catch (RuntimeException ignored) { log.debug("Multiplayer: ignored mirrored ship synchronization error in MirrorShipWeaponsSync"); }

@@ -88,6 +88,10 @@ public final class LiveCombatController {
     private String lastNotifiedCoopBattleId = "";
     private boolean mapResendNeeded = false;
     private final java.util.Set<String> destroyedRemoteKeys = new java.util.HashSet<String>();
+    private final java.util.Set<String> riderPeerIds = new java.util.HashSet<String>();
+    private final java.util.Set<String> deployedShipKeys = new java.util.HashSet<String>();
+    private int side0ReservedDp = 0;
+    private int side1ReservedDp = 0;
     private final java.util.LinkedHashSet<String> recentlyFinishedBattleIds = new java.util.LinkedHashSet<String>();
     private void recordFinishedBattle(String id) {
         if (id == null || id.isEmpty()) return;
@@ -953,14 +957,21 @@ public final class LiveCombatController {
             }
             return;
         }
+        String senderPeer = m.get("from", "").trim();
+        boolean senderIsHost = MultiplayerSession.HOST_PEER_ID.equals(senderPeer);
+        if (!SessionAuthorityPolicy.canSendCombatMessage(
+                type, senderPeer, battleAuthorityPeerId, inviterPeerId, senderIsHost, m.getBool("claimedVictory", false))) {
+            log.warn("Multiplayer: rejected unauthorized combat message " + type + " from " + senderPeer
+                    + " (authority=" + battleAuthorityPeerId + ")");
+            return;
+        }
         if (CombatProtocol.CB_END.equals(type) && m.getBool("claimedVictory", false)) {
-            String from = m.get("from", "");
-            if (battleId == null || !battleId.equals(id) || isPvp() || !from.equals(claimAuthority())
+            if (battleId == null || !battleId.equals(id) || isPvp() || !senderPeer.equals(claimAuthority())
                     || m.getLong("ep", -1L) != battleEpoch) return;
             if (phase == Phase.ENDED && endMessage != null) return;
         }
-        if (!id.isEmpty() && ((CombatProtocol.CB_LEAVE.equals(type) && "over".equals(m.get("why", "")))
-                || CombatProtocol.CB_END.equals(type))) {
+        if (!id.isEmpty() && CombatProtocol.CB_LEAVE.equals(type) && "over".equals(m.get("why", ""))
+                && SessionAuthorityPolicy.canMarkBattleFinishedOnLeave(senderPeer, battleAuthorityPeerId, inviterPeerId, senderIsHost)) {
             recordFinishedBattle(id);
         }
         if (battleId == null || !battleId.equals(id)) return;
@@ -1118,8 +1129,14 @@ public final class LiveCombatController {
                     latestAuthorityEnemyKeys.clear();
                 }
             }
+            java.util.Collection<String> knownIds = participants.keySet();
             for (ShipState s : decoded) {
                 if (s == null || s.key == null || s.key.isEmpty()) continue;
+                String effPilot = RiderCombatParity.get().effectivePilotOf(s.key);
+                if (!SessionAuthorityPolicy.canSenderMutateCombatShip(
+                        fromPeer, battleAuthorityPeerId, inviterPeerId, s.key, s.side, effPilot, knownIds)) {
+                    continue;
+                }
                 if (s.has(CombatProtocol.F_DESTROYED) || (!s.has(CombatProtocol.F_ALIVE) && !s.has(CombatProtocol.F_DISABLED))) {
                     destroyedRemoteKeys.add(s.key);
                     partnerShips.put(s.key, s);
@@ -1139,10 +1156,26 @@ public final class LiveCombatController {
             }
         } else if (CombatProtocol.CB_DEPLOY.equals(type)) {
             String key = m.get("key", "");
-            if (!key.isEmpty()) partnerDeploys.add(key);
+            String deployFrom = m.get("from", "").trim();
+            int dpCost = m.getInt("dp", 0);
+            int deploySide = isPvp() ? m.getInt("side", 0) : 0;
+            if (!key.isEmpty()) {
+                if (destroyedRemoteKeys.contains(key) || deployedShipKeys.contains(key)) {
+                    return;
+                }
+                if (dpCost > 0 && !tryReserveDeployment(deployFrom, key, dpCost, deploySide)) {
+                    return;
+                }
+                deployedShipKeys.add(key);
+                partnerDeploys.add(key);
+            }
             String raw = m.get("ships", "");
             if (raw != null && !raw.isEmpty()) {
-                partnerDeployShips.addAll(CombatProtocol.decodeRoster(raw));
+                for (RosterShip rs : CombatProtocol.decodeRoster(raw)) {
+                    if (rs == null || rs.key == null || rs.key.isEmpty()) continue;
+                    if (destroyedRemoteKeys.contains(rs.key)) continue;
+                    partnerDeployShips.add(rs);
+                }
             }
             attributeRemoteDeployment(m);
         } else if (CombatProtocol.CB_END.equals(type)) {
@@ -1190,19 +1223,25 @@ public final class LiveCombatController {
                 }
             }
         } else if (CombatProtocol.CB_LEAVE.equals(type)) {
-            String fromPeer = m.get("from", "");
-            if ("over".equals(m.get("why", "")) && !id.isEmpty()) {
+            String fromPeer = m.get("from", "").trim();
+            boolean overAuthorized = "over".equals(m.get("why", ""))
+                    && SessionAuthorityPolicy.canMarkBattleFinishedOnLeave(
+                            fromPeer, battleAuthorityPeerId, inviterPeerId,
+                            MultiplayerSession.HOST_PEER_ID.equals(fromPeer));
+            if (overAuthorized && !id.isEmpty()) {
                 recordFinishedBattle(id);
             }
             if (phase == Phase.IN_BATTLE) {
                 if (participants.size() > 2 && !fromPeer.isEmpty()) {
+                    if (!participants.containsKey(fromPeer) || disconnectedPeers.contains(fromPeer)) return;
                     handleParticipantDeparture(fromPeer, m.get("name", "A player"), false, out, now);
                 } else {
+                    if (!fromPeer.isEmpty() && !participants.isEmpty() && !participants.containsKey(fromPeer)) return;
                     partnerLeft = true;
                     note("Your partner left the battle. Your ships are back under your command.");
                 }
             } else if (phase == Phase.HOSTING_COOP || phase == Phase.CAN_JOIN || phase == Phase.JOIN_REQUESTED) {
-                if (id.isEmpty() || id.equals(battleId)) {
+                if ((id.isEmpty() || id.equals(battleId)) && overAuthorized) {
                     recordFinishedBattle(battleId);
                     reset("");
                 }
@@ -1586,6 +1625,9 @@ public final class LiveCombatController {
         lastCoopReannounceMs = 0L;
         mapResendNeeded = false;
         destroyedRemoteKeys.clear();
+        deployedShipKeys.clear();
+        side0ReservedDp = 0;
+        side1ReservedDp = 0;
         syncedMapWidth = 0f;
         syncedMapHeight = 0f;
         syncedObjectives.clear();
@@ -1632,12 +1674,97 @@ public final class LiveCombatController {
 
     // ------------------------------------------------------------------ 0.7.4: N-player roster, DP & authority handoff
 
-    /** Called by MultiplayerSession when a specific peer disconnects while an N-player battle is active. */
+    /** Sets the current Ride-Along peer IDs so authority handoff prefers Host -> Own-Fleet -> Ride-Along. */
+    public synchronized void setRiderPeerIds(java.util.Collection<String> ids) {
+        riderPeerIds.clear();
+        if (ids != null) {
+            for (String id : ids) {
+                if (id != null && !id.isEmpty()) riderPeerIds.add(id);
+            }
+        }
+    }
+
+    /**
+     * Pure (M5.2): selects the next battle authority on leader disconnect.
+     * Priority: Host (if participating & fighting) -> lowest-slot active Own-Fleet player -> Ride-Along player.
+     */
+    public static Participant selectNextAuthority(java.util.Collection<Participant> all, java.util.Set<String> riders) {
+        if (all == null || all.isEmpty()) return null;
+        Participant best = null;
+        int bestTier = Integer.MAX_VALUE;
+        for (Participant p : all) {
+            if (p == null || !p.isFighting() || p.peerId == null || p.peerId.isEmpty()) continue;
+            int tier;
+            if (MultiplayerSession.HOST_PEER_ID.equals(p.peerId)) tier = 0;
+            else if (riders == null || !riders.contains(p.peerId)) tier = 1;
+            else tier = 2;
+            if (best == null || tier < bestTier
+                    || (tier == bestTier && (p.slot < best.slot
+                            || (p.slot == best.slot && p.peerId.compareTo(best.peerId) < 0)))) {
+                best = p;
+                bestTier = tier;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Synchronized Host/authority deployment reservation (M5.2):
+     * deduplicates by ship key, rejects already-destroyed ships, and guarantees deployed + reserved DP never exceeds budget.
+     */
+    public synchronized boolean tryReserveDeployment(String senderPeerId, String shipKey, int dpCost, int side) {
+        if (shipKey == null || shipKey.isEmpty() || dpCost < 0) return false;
+        if (destroyedRemoteKeys.contains(shipKey) || deployedShipKeys.contains(shipKey)) return false;
+        if (senderPeerId != null && !senderPeerId.isEmpty() && !participants.isEmpty()) {
+            Participant p = participants.get(senderPeerId);
+            if (p == null || !p.isFighting() || disconnectedPeers.contains(senderPeerId)) return false;
+        }
+        int cur = (side == 1) ? side1ReservedDp : side0ReservedDp;
+        if (cur + dpCost > totalSideDp) return false;
+        if (side == 1) side1ReservedDp += dpCost;
+        else side0ReservedDp += dpCost;
+        deployedShipKeys.add(shipKey);
+        if (senderPeerId != null && !senderPeerId.isEmpty()) {
+            Participant p = participants.get(senderPeerId);
+            if (p != null) p.dpUsed += dpCost;
+        }
+        return true;
+    }
+
+    public synchronized java.util.Set<String> getDeployedShipKeys() {
+        return new java.util.LinkedHashSet<String>(deployedShipKeys);
+    }
+
+    public synchronized int getSideReservedDp(int side) {
+        return side == 1 ? side1ReservedDp : side0ReservedDp;
+    }
+
+    /** Called by MultiplayerSession when a specific peer disconnects while a battle is active. */
     public synchronized void onPeerDisconnected(String peerId, Sender out, long now) {
         if (phase != Phase.IN_BATTLE || peerId == null || peerId.isEmpty()) return;
-        if (participants.size() > 2 && participants.containsKey(peerId)) {
-            Participant p = participants.get(peerId);
-            handleParticipantDeparture(peerId, p != null && !p.name.isEmpty() ? p.name : "A player", false, out, now);
+        if (!participants.containsKey(peerId) || disconnectedPeers.contains(peerId)) return;
+        Participant p = participants.get(peerId);
+        if (p == null || !p.isFighting()) return;
+        if (participants.size() > 2) {
+            handleParticipantDeparture(peerId, !p.name.isEmpty() ? p.name : "A player", false, out, now);
+        } else {
+            p.active = false;
+            p.disconnected = true;
+            disconnectedPeers.add(peerId);
+            partnerLeft = true;
+            if (peerId.equals(battleAuthorityPeerId)) {
+                Participant next = selectNextAuthority(participants.values(), riderPeerIds);
+                if (next != null) {
+                    battleAuthorityPeerId = next.peerId;
+                    battleEpoch++;
+                    claimAuthorityChanged();
+                    authority = SessionAuthorityPolicy.isBattleAuthority(localPeerId, battleAuthorityPeerId);
+                    if (out != null && (authority || MultiplayerSession.HOST_PEER_ID.equals(localPeerId))) {
+                        out.send(CombatProtocol.authHandoffMessage(battleId, battleAuthorityPeerId, battleEpoch, "leave"));
+                    }
+                }
+            }
+            note("Your partner left the battle. Your ships are back under your command.");
         }
     }
 
@@ -1704,7 +1831,10 @@ public final class LiveCombatController {
     }
 
     private void handleParticipantDeparture(String peerId, String label, boolean conceded, Sender out, long now) {
+        if (peerId == null || peerId.isEmpty()) return;
         Participant gone = participants.get(peerId);
+        if (gone == null && participants.size() > 2) return;
+        if (disconnectedPeers.contains(peerId) || (gone != null && !gone.isFighting())) return;
         if (gone != null) {
             gone.active = false;
             if (conceded) gone.conceded = true;
@@ -1730,27 +1860,21 @@ public final class LiveCombatController {
         }
 
         if (peerId.equals(battleAuthorityPeerId)) {
-            Participant next = null;
-            for (Participant p : participants.values()) {
-                if (!p.isFighting()) continue;
-                if (next == null || p.slot < next.slot
-                        || (p.slot == next.slot && p.peerId.compareTo(next.peerId) < 0)) {
-                    next = p;
-                }
-            }
+            Participant next = selectNextAuthority(participants.values(), riderPeerIds);
             if (next != null) {
                 battleAuthorityPeerId = next.peerId;
                 battleEpoch++;
                 claimAuthorityChanged();
                 authority = SessionAuthorityPolicy.isBattleAuthority(localPeerId, battleAuthorityPeerId);
-                if (authority && out != null) {
+                boolean localIsHost = MultiplayerSession.HOST_PEER_ID.equals(localPeerId);
+                if ((localIsHost || authority) && out != null) {
                     out.send(CombatProtocol.authHandoffMessage(battleId, battleAuthorityPeerId, battleEpoch,
                             conceded ? "concede" : "leave"));
                 }
                 note("Battle command passed to " + (next.name.isEmpty() ? next.peerId : next.name) + ".");
             }
         }
-        if (authority) {
+        if (authority || MultiplayerSession.HOST_PEER_ID.equals(localPeerId)) {
             recomputeDpBudgets(out);
             broadcastParticipants(out);
         }

@@ -171,6 +171,7 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
 
             try {
                 tickPartnerTrade(sector, session, linked, now);
+        com.makethefuture.multiplayer.api.MultiplayerSyncAPI.drainAndDispatch();
             } catch (RuntimeException e) {
                 log.warn("Multiplayer: trade error", e);
             }

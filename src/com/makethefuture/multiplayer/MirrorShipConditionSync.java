@@ -63,8 +63,8 @@ public final class MirrorShipConditionSync {
         }
     }
 
-    /** Pure action for syncing EMP weapon/engine disabled state without permanently disabling components. */
-    public enum DisabledAction { NONE, DISABLE_TEMP, REPAIR }
+    /** Pure action for syncing temporary EMP and permanent weapon/engine disabled states. */
+    public enum DisabledAction { NONE, DISABLE_TEMP, DISABLE_PERM, REPAIR }
     private static final Logger log = Global.getLogger(MirrorShipConditionSync.class);
     private MirrorShipConditionSync() {}
 
@@ -308,6 +308,15 @@ public final class MirrorShipConditionSync {
 
     /** Pure: maps authoritative disabled bit + local disabled state to a non-permanent EMP action. */
     public static DisabledAction resolveDisabledAction(boolean wantDisabled, boolean currentlyDisabled, boolean permanentlyDisabled) {
+        return resolveDisabledAction(wantDisabled, false, currentlyDisabled, permanentlyDisabled);
+    }
+
+    /** Pure: maps authoritative disabled + permanent-disabled bits to temp disable, permanent disable, or repair. */
+    public static DisabledAction resolveDisabledAction(boolean wantDisabled, boolean wantPermanent,
+                                                       boolean currentlyDisabled, boolean permanentlyDisabled) {
+        if (wantPermanent) {
+            return permanentlyDisabled ? DisabledAction.NONE : DisabledAction.DISABLE_PERM;
+        }
         if (wantDisabled && !currentlyDisabled) return DisabledAction.DISABLE_TEMP;
         if (!wantDisabled && currentlyDisabled && !permanentlyDisabled) return DisabledAction.REPAIR;
         return DisabledAction.NONE;
@@ -321,6 +330,21 @@ public final class MirrorShipConditionSync {
             for (int i = 0; i < ws.size(); i++) {
                 WeaponAPI w = ws.get(i);
                 b[i] = w != null && (w.isDisabled() || w.isPermanentlyDisabled());
+            }
+            return encodeBits(b);
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    static String capturePermDisabledWeaponBits(ShipAPI s) {
+        try {
+            List<WeaponAPI> ws = s.getAllWeapons();
+            if (ws == null) return "";
+            boolean[] b = new boolean[ws.size()];
+            for (int i = 0; i < ws.size(); i++) {
+                WeaponAPI w = ws.get(i);
+                b[i] = w != null && w.isPermanentlyDisabled();
             }
             return encodeBits(b);
         } catch (RuntimeException e) {
@@ -344,7 +368,44 @@ public final class MirrorShipConditionSync {
         }
     }
 
+    static String capturePermDisabledEngineBits(ShipAPI s) {
+        try {
+            if (s.getEngineController() == null) return "";
+            List<ShipEngineAPI> es = s.getEngineController().getShipEngines();
+            if (es == null) return "";
+            boolean[] b = new boolean[es.size()];
+            for (int i = 0; i < es.size(); i++) {
+                ShipEngineAPI e = es.get(i);
+                b[i] = e != null && e.isPermanentlyDisabled();
+            }
+            return encodeBits(b);
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    static boolean captureFlamedOut(ShipAPI s) {
+        try {
+            return s != null && s.getEngineController() != null && s.getEngineController().isFlamedOut();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    static void applyFlamedOutToShip(ShipAPI s, boolean flamedOut) {
+        if (s == null || !flamedOut) return;
+        try {
+            if (s.getEngineController() != null && !s.getEngineController().isFlamedOut()) {
+                s.getEngineController().forceFlameout(true);
+            }
+        } catch (RuntimeException ignored) { log.debug("Multiplayer: ignored mirrored ship synchronization error in MirrorShipConditionSync"); }
+    }
+
     static void applyDisabledWeaponsToShip(ShipAPI s, String bits) {
+        applyDisabledWeaponsToShip(s, bits, "");
+    }
+
+    static void applyDisabledWeaponsToShip(ShipAPI s, String bits, String permBits) {
         if (s == null || bits == null) return;
         try {
             List<WeaponAPI> ws = s.getAllWeapons();
@@ -353,14 +414,20 @@ public final class MirrorShipConditionSync {
                 WeaponAPI w = ws.get(i);
                 if (w == null) continue;
                 boolean want = bitAt(bits, i);
-                DisabledAction act = resolveDisabledAction(want, w.isDisabled() || w.isPermanentlyDisabled(), w.isPermanentlyDisabled());
-                if (act == DisabledAction.DISABLE_TEMP) w.disable(false);
+                boolean wantPerm = bitAt(permBits, i);
+                DisabledAction act = resolveDisabledAction(want, wantPerm, w.isDisabled() || w.isPermanentlyDisabled(), w.isPermanentlyDisabled());
+                if (act == DisabledAction.DISABLE_PERM) w.disable(true);
+                else if (act == DisabledAction.DISABLE_TEMP) w.disable(false);
                 else if (act == DisabledAction.REPAIR) w.repair();
             }
         } catch (RuntimeException ignored) { log.debug("Multiplayer: ignored mirrored ship synchronization error in MirrorShipConditionSync"); }
     }
 
     static void applyDisabledEnginesToShip(ShipAPI s, String bits) {
+        applyDisabledEnginesToShip(s, bits, "");
+    }
+
+    static void applyDisabledEnginesToShip(ShipAPI s, String bits, String permBits) {
         if (s == null || bits == null) return;
         try {
             if (s.getEngineController() == null) return;
@@ -370,8 +437,10 @@ public final class MirrorShipConditionSync {
                 ShipEngineAPI e = es.get(i);
                 if (e == null) continue;
                 boolean want = bitAt(bits, i);
-                DisabledAction act = resolveDisabledAction(want, e.isDisabled() || e.isPermanentlyDisabled(), e.isPermanentlyDisabled());
-                if (act == DisabledAction.DISABLE_TEMP) e.disable(false);
+                boolean wantPerm = bitAt(permBits, i);
+                DisabledAction act = resolveDisabledAction(want, wantPerm, e.isDisabled() || e.isPermanentlyDisabled(), e.isPermanentlyDisabled());
+                if (act == DisabledAction.DISABLE_PERM) e.disable(true);
+                else if (act == DisabledAction.DISABLE_TEMP) e.disable(false);
                 else if (act == DisabledAction.REPAIR) e.repair();
             }
         } catch (RuntimeException ignored) { log.debug("Multiplayer: ignored mirrored ship synchronization error in MirrorShipConditionSync"); }
@@ -418,15 +487,35 @@ public final class MirrorShipConditionSync {
         } catch (RuntimeException ignored) { log.debug("Multiplayer: ignored mirrored ship synchronization error in MirrorShipConditionSync"); }
         }
 
+    /** Pure: clamps synced remaining overload duration; returns -1 when unset or non-finite. */
+    public static float sanitizeOverloadRemaining(float remainingDuration) {
+        if (Float.isNaN(remainingDuration) || Float.isInfinite(remainingDuration) || remainingDuration < 0f) return -1f;
+        return Math.min(60f, remainingDuration);
+    }
+
     static void applyOverload(final ShipAPI s, boolean overloaded) {
+        applyOverload(s, overloaded, -1f);
+    }
+
+    static void applyOverload(final ShipAPI s, boolean overloaded, float remainingDuration) {
         try {
-            if (overloaded && !s.getFluxTracker().isOverloaded()) {
-                s.getFluxTracker().beginOverloadWithTotalBaseDuration(2f);
-            } else if (!overloaded && s.getFluxTracker().isOverloaded()) {
+            float dur = sanitizeOverloadRemaining(remainingDuration);
+            if (overloaded) {
+                if (!s.getFluxTracker().isOverloaded()) {
+                    s.getFluxTracker().beginOverloadWithTotalBaseDuration(dur > 0.05f ? dur : 2f);
+                    if (dur > 0.05f) {
+                        s.getFluxTracker().setOverloadDuration(dur);
+                        s.getFluxTracker().setOverloadProgress(0f);
+                    }
+                } else if (dur > 0.05f && Math.abs(s.getFluxTracker().getOverloadTimeRemaining() - dur) > 0.35f) {
+                    s.getFluxTracker().setOverloadDuration(dur);
+                    s.getFluxTracker().setOverloadProgress(0f);
+                }
+            } else if (s.getFluxTracker().isOverloaded()) {
                 s.getFluxTracker().stopOverload();
             }
         } catch (RuntimeException ignored) { log.debug("Multiplayer: ignored mirrored ship synchronization error in MirrorShipConditionSync"); }
-        }
+    }
 
     static void applyVenting(final ShipAPI s, boolean venting) {
         try {
