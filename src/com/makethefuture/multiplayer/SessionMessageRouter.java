@@ -339,6 +339,16 @@ final class SessionMessageRouter {
             synchronized (session.qolQueue) { MultiplayerSession.enqueueBounded(session.qolQueue, m, 128); }
             session.broadcast(m, from.id);
             return false;
+        } else if (com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.isSharedScreenMessage(type)) {
+            if (com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.isHostOnlySharedScreenMessage(type)) {
+                MultiplayerSession.log.warn("Multiplayer: dropped Host-only SharedScreen message " + type + " from guest " + from.id);
+                return false;
+            }
+            m.put("peer", from.id);
+            synchronized (session.sharedScreenQueue) {
+                MultiplayerSession.enqueueBounded(session.sharedScreenQueue, m, 256);
+            }
+            return false;
         } else if (com.makethefuture.multiplayer.net.RiderProtocol.isRiderMessage(type)) {
             // 1.1.0 security (CRITICAL #2): Drop Host-only Rider/SharedFleet control packets from guests,
             // unconditionally stamp authenticated sender peer id, and never relay guest Rider packets to other guests.
@@ -679,6 +689,10 @@ final class SessionMessageRouter {
             }
         } else if (SharedMissionProtocol.isMissionMessage(type)) {
             MultiplayerSession.enqueueBounded(session.missionQueue, m, 200);
+        } else if (com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.isSharedScreenMessage(type)) {
+            synchronized (session.sharedScreenQueue) {
+                MultiplayerSession.enqueueBounded(session.sharedScreenQueue, m, 256);
+            }
         } else if (com.makethefuture.multiplayer.net.RiderProtocol.isRiderMessage(type)) {
             if (com.makethefuture.multiplayer.net.RiderProtocol.RIDER_REJOIN_STATUS.equals(type)) {
                 com.makethefuture.multiplayer.net.RiderProtocol.RiderRejoinStatus st =

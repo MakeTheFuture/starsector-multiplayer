@@ -180,6 +180,7 @@ public final class MultiplayerSession {
     final List<MultiplayerMessage> radarQueue = new ArrayList<MultiplayerMessage>();
     final List<MultiplayerMessage> qolQueue = new ArrayList<MultiplayerMessage>();
     final List<MultiplayerMessage> riderQueue = new ArrayList<MultiplayerMessage>();
+    final List<MultiplayerMessage> sharedScreenQueue = new ArrayList<MultiplayerMessage>();
     /** Guest side: latest remembered-ship status received from the Host in RIDER_REJOIN_STATUS (NONE until received). */
     volatile com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus riderRejoinStatus =
             new com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus();
@@ -740,6 +741,10 @@ public final class MultiplayerSession {
         if (p == null) return;
         p.riderShipId = shipId == null ? "" : shipId;
         broadcastRosterLocked();
+    }
+
+    public List<MultiplayerMessage> drainSharedScreenMessages() {
+        synchronized (sharedScreenQueue) { return drainList(sharedScreenQueue); }
     }
 
     public List<MultiplayerMessage> drainRiderMessages() {
@@ -2213,6 +2218,7 @@ public final class MultiplayerSession {
         synchronized (radarQueue) { radarQueue.clear(); }
         synchronized (qolQueue) { qolQueue.clear(); }
         synchronized (riderQueue) { riderQueue.clear(); }
+        synchronized (sharedScreenQueue) { sharedScreenQueue.clear(); }
     }
 
     // ------------------------------------------------------------------ helpers

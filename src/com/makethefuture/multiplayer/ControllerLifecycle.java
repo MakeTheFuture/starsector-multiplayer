@@ -69,6 +69,7 @@ public final class ControllerLifecycle {
             new Entry("LiveCombatController", s -> LiveCombatController.get().resetForTests(), null, null),
             new Entry("MultiplayerChatUI", s -> MultiplayerChatUI.get().reset(), null, null),
             new Entry("SharedFleetMirrorController", s -> SharedFleetMirrorController.get().reset(), null, null),
+            new Entry("SharedScreenSyncController", s -> SharedScreenSyncController.get().reset(), null, null),
             new Entry("RiderOfficerController", s -> RiderOfficerController.get().reset(), null, null),
             new Entry("RiderCombatParity", s -> RiderCombatParity.get().reset(), null, null),
             new Entry("MultiplayerHudPanel", s -> {

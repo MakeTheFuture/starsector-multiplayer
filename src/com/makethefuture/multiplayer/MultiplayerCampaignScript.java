@@ -265,6 +265,7 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
                 RiderFleetController.get().advance(partnerRegistry);
                 SharedFleetMirrorController.get().advance(sector);
                 RiderTradeLockController.get().advance(sector);
+                SharedScreenSyncController.get().advance(sector, session);
                 try {
                     FleetWarningPopupController.get().advance(sector, session);
                 } catch (RuntimeException e) {

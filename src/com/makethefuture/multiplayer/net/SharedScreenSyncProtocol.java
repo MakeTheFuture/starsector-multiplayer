@@ -1,0 +1,1043 @@
+package com.makethefuture.multiplayer.net;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Pure-Java protocol, Host-arbitrated concurrency engines, unified Rider screen-stack guard,
+ * and shared NPC/station dialogue mirroring state machine for Real-Time Shared Screen Sync.
+ *
+ * Zero Starsector API dependencies so every invariant and malicious-peer negative test runs
+ * directly offline in SharedScreenSyncTest.
+ */
+public final class SharedScreenSyncProtocol {
+
+    // ------------------------------------------------------------------ Message Types
+
+    /** Host -> peers: sub-second live delta / open-screen refresh trigger. */
+    public static final String SCREEN_SYNC_DELTA = "SCREEN_SYNC_DELTA";
+    /** Client -> Host: atomic market Buy/Sell/Storage transaction request. */
+    public static final String MARKET_TRADE_TX_REQ = "MARKET_TRADE_TX_REQ";
+    /** Host -> requester/broadcast: atomic market transaction result + updated stock/cargo/credits. */
+    public static final String MARKET_TRADE_TX_ACK = "MARKET_TRADE_TX_ACK";
+    /** Client -> Host: Host-arbitrated shared edit request (Refit/Cargo/Colony/Tier 2). */
+    public static final String SHARED_EDIT_REQ = "SHARED_EDIT_REQ";
+    /** Host -> requester/broadcast: Host-arbitrated edit accept/reject + monotonic revision. */
+    public static final String SHARED_EDIT_RESULT = "SHARED_EDIT_RESULT";
+    /** Host -> Ride-Along riders ONLY (never Own-Fleet): vanilla InteractionDialogAPI mirror state. */
+    public static final String DIALOG_MIRROR_STATE = "DIALOG_MIRROR_STATE";
+    /** Rider -> Host: rider clicked a native option in mirrored dialogue to suggest it. */
+    public static final String DIALOG_SUGGEST = "DIALOG_SUGGEST";
+    /** Host -> Ride-Along riders: aggregated inline option suggestion tags for current dialogEpoch. */
+    public static final String DIALOG_SUGGEST_SYNC = "DIALOG_SUGGEST_SYNC";
+
+    public static final int MAX_TX_QTY = 100_000;
+    public static final int MAX_LABEL_LEN = 24;
+    public static final int MAX_PARAGRAPHS = 40;
+    public static final int MAX_OPTIONS = 24;
+
+    private SharedScreenSyncProtocol() {}
+
+    public static boolean isSharedScreenMessage(String type) {
+        return SCREEN_SYNC_DELTA.equals(type)
+                || MARKET_TRADE_TX_REQ.equals(type)
+                || MARKET_TRADE_TX_ACK.equals(type)
+                || SHARED_EDIT_REQ.equals(type)
+                || SHARED_EDIT_RESULT.equals(type)
+                || DIALOG_MIRROR_STATE.equals(type)
+                || DIALOG_SUGGEST.equals(type)
+                || DIALOG_SUGGEST_SYNC.equals(type);
+    }
+
+    /** Security: packets that ONLY the Host may originate; guests injecting these are dropped. */
+    public static boolean isHostOnlySharedScreenMessage(String type) {
+        return SCREEN_SYNC_DELTA.equals(type)
+                || MARKET_TRADE_TX_ACK.equals(type)
+                || SHARED_EDIT_RESULT.equals(type)
+                || DIALOG_MIRROR_STATE.equals(type)
+                || DIALOG_SUGGEST_SYNC.equals(type);
+    }
+
+    // ------------------------------------------------------------------ Shared Screen Surfaces
+
+    public enum Surface {
+        FLEET,
+        OFFICERS,
+        REFIT,
+        CARGO,
+        COLONY,
+        MARKET_TRADE,
+        DOCTRINE,
+        PRODUCTION,
+        BLUEPRINTS,
+        INTEL,
+        ABILITIES
+    }
+
+    public static Surface parseSurface(String raw) {
+        if (raw == null || raw.isEmpty()) return null;
+        try {
+            return Surface.valueOf(raw.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    public static MultiplayerMessage buildScreenDelta(Surface surface, long rev, String entityId, String detail) {
+        MultiplayerMessage m = new MultiplayerMessage(SCREEN_SYNC_DELTA);
+        m.put("surface", surface == null ? "" : surface.name());
+        m.put("rev", Long.toString(Math.max(0L, rev)));
+        if (entityId != null && !entityId.isEmpty()) m.put("entityId", entityId);
+        if (detail != null && !detail.isEmpty()) m.put("detail", detail);
+        return m;
+    }
+
+    // ------------------------------------------------------------------ Atomic Market Trade & Storage Arbitrator
+
+    public enum TradeOp {
+        BUY,
+        SELL,
+        STORAGE_IN,
+        STORAGE_OUT,
+        BUY_SHIP,
+        SELL_SHIP
+    }
+
+    public static final class MarketTradeTxReq {
+        public final String txId;
+        public final String marketId;
+        public final String submarketId;
+        public final TradeOp op;
+        public final String itemId;
+        public final int qty;
+        public final int unitPrice;
+        public final boolean allowClamp;
+
+        public MarketTradeTxReq(String txId, String marketId, String submarketId, TradeOp op,
+                String itemId, int qty, int unitPrice, boolean allowClamp) {
+            this.txId = txId == null ? "" : txId.trim();
+            this.marketId = marketId == null ? "" : marketId.trim();
+            this.submarketId = submarketId == null ? "" : submarketId.trim();
+            this.op = op;
+            this.itemId = itemId == null ? "" : itemId.trim();
+            this.qty = qty;
+            this.unitPrice = unitPrice;
+            this.allowClamp = allowClamp;
+        }
+
+        public MultiplayerMessage toMessage() {
+            MultiplayerMessage m = new MultiplayerMessage(MARKET_TRADE_TX_REQ);
+            m.put("txId", txId);
+            m.put("marketId", marketId);
+            m.put("submarketId", submarketId);
+            m.put("op", op == null ? "" : op.name());
+            m.put("itemId", itemId);
+            m.put("qty", Integer.toString(qty));
+            m.put("unitPrice", Integer.toString(unitPrice));
+            m.put("clamp", allowClamp ? "1" : "0");
+            return m;
+        }
+
+        public static MarketTradeTxReq fromMessage(MultiplayerMessage m) {
+            if (m == null) return null;
+            TradeOp parsedOp = null;
+            try {
+                parsedOp = TradeOp.valueOf(m.get("op", "").trim().toUpperCase(java.util.Locale.ROOT));
+            } catch (IllegalArgumentException invalidOp) {
+                parsedOp = null;
+            }
+            return new MarketTradeTxReq(
+                    m.get("txId", ""),
+                    m.get("marketId", ""),
+                    m.get("submarketId", ""),
+                    parsedOp,
+                    m.get("itemId", ""),
+                    m.getInt("qty", 0),
+                    m.getInt("unitPrice", -1),
+                    m.getInt("clamp", 1) != 0);
+        }
+    }
+
+    public static final class MarketTradeTxResult {
+        public final String txId;
+        public final boolean accepted;
+        public final int appliedQty;
+        public final String reason;
+        public final long newCredits;
+        public final int newSubmarketQty;
+        public final int newFleetQty;
+
+        public MarketTradeTxResult(String txId, boolean accepted, int appliedQty, String reason,
+                long newCredits, int newSubmarketQty, int newFleetQty) {
+            this.txId = txId == null ? "" : txId;
+            this.accepted = accepted;
+            this.appliedQty = appliedQty;
+            this.reason = reason == null ? "" : reason;
+            this.newCredits = newCredits;
+            this.newSubmarketQty = newSubmarketQty;
+            this.newFleetQty = newFleetQty;
+        }
+
+        public MultiplayerMessage toMessage() {
+            MultiplayerMessage m = new MultiplayerMessage(MARKET_TRADE_TX_ACK);
+            m.put("txId", txId);
+            m.put("accepted", accepted ? "1" : "0");
+            m.put("appliedQty", Integer.toString(appliedQty));
+            m.put("reason", reason);
+            m.put("credits", Long.toString(newCredits));
+            m.put("subQty", Integer.toString(newSubmarketQty));
+            m.put("fleetQty", Integer.toString(newFleetQty));
+            return m;
+        }
+    }
+
+    /**
+     * Host-side atomic market trade & station storage arbitrator for free concurrent multi-player trading.
+     * Guarantees zero item duplication, zero credit duplication, idempotency against txId replays,
+     * and clean clamping or rejection on concurrent races.
+     */
+    public static final class AtomicMarketTradeArbitrator {
+        private long sharedCredits;
+        private final Map<String, Integer> fleetCargo = new LinkedHashMap<String, Integer>();
+        private final Map<String, Map<String, Integer>> submarketStock = new LinkedHashMap<String, Map<String, Integer>>();
+        private final Set<String> processedTxIds = new HashSet<String>();
+        private final Set<String> authorizedPeers = new HashSet<String>();
+        private long revision = 0L;
+
+        public AtomicMarketTradeArbitrator(long initialCredits) {
+            this.sharedCredits = Math.max(0L, initialCredits);
+        }
+
+        public synchronized void setAuthorizedPeers(Set<String> peers) {
+            authorizedPeers.clear();
+            if (peers != null) authorizedPeers.addAll(peers);
+        }
+
+        public synchronized void authorizePeer(String peerId) {
+            if (peerId != null && !peerId.isEmpty()) authorizedPeers.add(peerId);
+        }
+
+        public synchronized void setCredits(long credits) {
+            this.sharedCredits = Math.max(0L, credits);
+        }
+
+        public synchronized long getCredits() {
+            return sharedCredits;
+        }
+
+        public synchronized long getRevision() {
+            return revision;
+        }
+
+        public synchronized void setFleetCargo(String itemId, int qty) {
+            if (itemId == null || itemId.isEmpty()) return;
+            if (qty <= 0) fleetCargo.remove(itemId);
+            else fleetCargo.put(itemId, qty);
+        }
+
+        public synchronized int getFleetCargo(String itemId) {
+            Integer v = fleetCargo.get(itemId);
+            return v == null ? 0 : v;
+        }
+
+        public synchronized void setSubmarketStock(String marketId, String submarketId, String itemId, int qty) {
+            if (marketId == null || submarketId == null || itemId == null) return;
+            String key = marketId + "::" + submarketId;
+            Map<String, Integer> map = submarketStock.get(key);
+            if (map == null) {
+                map = new LinkedHashMap<String, Integer>();
+                submarketStock.put(key, map);
+            }
+            if (qty <= 0) map.remove(itemId);
+            else map.put(itemId, qty);
+        }
+
+        public synchronized int getSubmarketStock(String marketId, String submarketId, String itemId) {
+            Map<String, Integer> map = submarketStock.get(marketId + "::" + submarketId);
+            if (map == null) return 0;
+            Integer v = map.get(itemId);
+            return v == null ? 0 : v;
+        }
+
+        public synchronized MarketTradeTxResult processTransaction(MarketTradeTxReq req, String authenticatedPeerId) {
+            if (req == null || req.txId.isEmpty() || req.marketId.isEmpty() || req.submarketId.isEmpty()
+                    || req.itemId.isEmpty() || req.op == null) {
+                return new MarketTradeTxResult(req == null ? "" : req.txId, false, 0,
+                        "Invalid trade request.", sharedCredits, 0, 0);
+            }
+            if (authenticatedPeerId == null || authenticatedPeerId.isEmpty()
+                    || (!authorizedPeers.isEmpty() && !authorizedPeers.contains(authenticatedPeerId))) {
+                return new MarketTradeTxResult(req.txId, false, 0,
+                        "Not authorized to trade on this fleet.", sharedCredits,
+                        getSubmarketStock(req.marketId, req.submarketId, req.itemId),
+                        getFleetCargo(req.itemId));
+            }
+            if (processedTxIds.contains(req.txId)) {
+                return new MarketTradeTxResult(req.txId, false, 0,
+                        "Duplicate trade request ignored.", sharedCredits,
+                        getSubmarketStock(req.marketId, req.submarketId, req.itemId),
+                        getFleetCargo(req.itemId));
+            }
+            if (req.qty <= 0 || req.qty > MAX_TX_QTY) {
+                return new MarketTradeTxResult(req.txId, false, 0,
+                        "Invalid trade quantity.", sharedCredits,
+                        getSubmarketStock(req.marketId, req.submarketId, req.itemId),
+                        getFleetCargo(req.itemId));
+            }
+            boolean needsPrice = req.op == TradeOp.BUY || req.op == TradeOp.SELL
+                    || req.op == TradeOp.BUY_SHIP || req.op == TradeOp.SELL_SHIP;
+            if (needsPrice && req.unitPrice < 0) {
+                return new MarketTradeTxResult(req.txId, false, 0,
+                        "Invalid unit price.", sharedCredits,
+                        getSubmarketStock(req.marketId, req.submarketId, req.itemId),
+                        getFleetCargo(req.itemId));
+            }
+            if (needsPrice && req.unitPrice > 0 && (long) req.qty * (long) req.unitPrice > 1_000_000_000_000L) {
+                return new MarketTradeTxResult(req.txId, false, 0,
+                        "Trade total exceeds limits.", sharedCredits,
+                        getSubmarketStock(req.marketId, req.submarketId, req.itemId),
+                        getFleetCargo(req.itemId));
+            }
+
+            int subQty = getSubmarketStock(req.marketId, req.submarketId, req.itemId);
+            int fleetQty = getFleetCargo(req.itemId);
+
+            if (req.op == TradeOp.BUY || req.op == TradeOp.BUY_SHIP) {
+                if (subQty <= 0) {
+                    return new MarketTradeTxResult(req.txId, false, 0,
+                            "Item is out of stock.", sharedCredits, subQty, fleetQty);
+                }
+                int maxAffordable = req.unitPrice == 0 ? req.qty : (int) Math.min(Integer.MAX_VALUE, sharedCredits / req.unitPrice);
+                int maxPossible = Math.min(subQty, maxAffordable);
+                if (maxPossible <= 0) {
+                    return new MarketTradeTxResult(req.txId, false, 0,
+                            "Not enough shared credits.", sharedCredits, subQty, fleetQty);
+                }
+                if (!req.allowClamp && maxPossible < req.qty) {
+                    return new MarketTradeTxResult(req.txId, false, 0,
+                            "Stock or credits changed before purchase completed.", sharedCredits, subQty, fleetQty);
+                }
+                int applied = Math.min(req.qty, maxPossible);
+                long cost = (long) applied * (long) req.unitPrice;
+                sharedCredits -= cost;
+                setSubmarketStock(req.marketId, req.submarketId, req.itemId, subQty - applied);
+                setFleetCargo(req.itemId, fleetQty + applied);
+                processedTxIds.add(req.txId);
+                revision++;
+                String note = applied < req.qty ? "Purchased remaining available quantity." : "Purchase completed.";
+                return new MarketTradeTxResult(req.txId, true, applied, note,
+                        sharedCredits, subQty - applied, fleetQty + applied);
+            } else if (req.op == TradeOp.SELL || req.op == TradeOp.SELL_SHIP) {
+                if (fleetQty <= 0) {
+                    return new MarketTradeTxResult(req.txId, false, 0,
+                            "Item is no longer in shared cargo.", sharedCredits, subQty, fleetQty);
+                }
+                if (!req.allowClamp && fleetQty < req.qty) {
+                    return new MarketTradeTxResult(req.txId, false, 0,
+                            "Shared cargo quantity changed before sale completed.", sharedCredits, subQty, fleetQty);
+                }
+                int applied = Math.min(req.qty, fleetQty);
+                long gain = (long) applied * (long) req.unitPrice;
+                sharedCredits += gain;
+                setFleetCargo(req.itemId, fleetQty - applied);
+                setSubmarketStock(req.marketId, req.submarketId, req.itemId, subQty + applied);
+                processedTxIds.add(req.txId);
+                revision++;
+                String note = applied < req.qty ? "Sold remaining available quantity." : "Sale completed.";
+                return new MarketTradeTxResult(req.txId, true, applied, note,
+                        sharedCredits, subQty + applied, fleetQty - applied);
+            } else if (req.op == TradeOp.STORAGE_IN) {
+                if (fleetQty <= 0 || (!req.allowClamp && fleetQty < req.qty)) {
+                    return new MarketTradeTxResult(req.txId, false, 0,
+                            "Item is no longer available in shared cargo.", sharedCredits, subQty, fleetQty);
+                }
+                int applied = Math.min(req.qty, fleetQty);
+                setFleetCargo(req.itemId, fleetQty - applied);
+                setSubmarketStock(req.marketId, req.submarketId, req.itemId, subQty + applied);
+                processedTxIds.add(req.txId);
+                revision++;
+                return new MarketTradeTxResult(req.txId, true, applied, "Stored in station storage.",
+                        sharedCredits, subQty + applied, fleetQty - applied);
+            } else { // STORAGE_OUT
+                if (subQty <= 0 || (!req.allowClamp && subQty < req.qty)) {
+                    return new MarketTradeTxResult(req.txId, false, 0,
+                            "Item is no longer in station storage.", sharedCredits, subQty, fleetQty);
+                }
+                int applied = Math.min(req.qty, subQty);
+                setSubmarketStock(req.marketId, req.submarketId, req.itemId, subQty - applied);
+                setFleetCargo(req.itemId, fleetQty + applied);
+                processedTxIds.add(req.txId);
+                revision++;
+                return new MarketTradeTxResult(req.txId, true, applied, "Withdrawn from station storage.",
+                        sharedCredits, subQty - applied, fleetQty + applied);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Host-Arbitrated Conflict Resolution (Refit/Cargo/Colony)
+
+    public static final class EditResult {
+        public final boolean accepted;
+        public final String reason;
+        public final long revision;
+
+        public EditResult(boolean accepted, String reason, long revision) {
+            this.accepted = accepted;
+            this.reason = reason == null ? "" : reason;
+            this.revision = revision;
+        }
+    }
+
+    public static final class ShipRefitState {
+        public final String shipId;
+        public final int maxOp;
+        public final int maxVents;
+        public final int maxCaps;
+        public int usedOp;
+        public int vents;
+        public int caps;
+        public final Map<String, String> slotWeapons = new LinkedHashMap<String, String>();
+        public final Map<String, Integer> slotWeaponOp = new LinkedHashMap<String, Integer>();
+        public final Set<String> hullmods = new LinkedHashSet<String>();
+        public final Map<String, Integer> weaponGroups = new LinkedHashMap<String, Integer>();
+
+        public ShipRefitState(String shipId, int maxOp, int maxVents, int maxCaps) {
+            this.shipId = shipId;
+            this.maxOp = Math.max(0, maxOp);
+            this.maxVents = Math.max(0, maxVents);
+            this.maxCaps = Math.max(0, maxCaps);
+        }
+    }
+
+    /**
+     * Host-arbitrated conflict resolution across shared weapon/cargo pools, OP budgets,
+     * and colony AI cores / special items. Prevents item/core duplication and OP overruns.
+     */
+    public static final class SharedConflictArbitrator {
+        private final Map<String, Integer> weaponPool = new LinkedHashMap<String, Integer>();
+        private final Map<String, Integer> specialItemPool = new LinkedHashMap<String, Integer>();
+        private final Map<String, Integer> cargoPool = new LinkedHashMap<String, Integer>();
+        private final Map<String, ShipRefitState> ships = new LinkedHashMap<String, ShipRefitState>();
+        private final Map<String, String> industryAiCores = new LinkedHashMap<String, String>();
+        private final Map<String, String> industrySpecialItems = new LinkedHashMap<String, String>();
+        private final Set<String> authorizedPeers = new HashSet<String>();
+        private long revision = 0L;
+
+        public synchronized void authorizePeer(String peerId) {
+            if (peerId != null && !peerId.isEmpty()) authorizedPeers.add(peerId);
+        }
+
+        public synchronized long getRevision() {
+            return revision;
+        }
+
+        public synchronized void setWeaponPool(String weaponId, int count) {
+            if (count <= 0) weaponPool.remove(weaponId);
+            else weaponPool.put(weaponId, count);
+        }
+
+        public synchronized int getWeaponPool(String weaponId) {
+            Integer v = weaponPool.get(weaponId);
+            return v == null ? 0 : v;
+        }
+
+        public synchronized void setSpecialItemPool(String itemId, int count) {
+            if (count <= 0) specialItemPool.remove(itemId);
+            else specialItemPool.put(itemId, count);
+        }
+
+        public synchronized int getSpecialItemPool(String itemId) {
+            Integer v = specialItemPool.get(itemId);
+            return v == null ? 0 : v;
+        }
+
+        public synchronized void setCargoPool(String cargoId, int count) {
+            if (count <= 0) cargoPool.remove(cargoId);
+            else cargoPool.put(cargoId, count);
+        }
+
+        public synchronized int getCargoPool(String cargoId) {
+            Integer v = cargoPool.get(cargoId);
+            return v == null ? 0 : v;
+        }
+
+        public synchronized void registerShip(ShipRefitState ship) {
+            if (ship != null && ship.shipId != null) ships.put(ship.shipId, ship);
+        }
+
+        public synchronized ShipRefitState getShip(String shipId) {
+            return ships.get(shipId);
+        }
+
+        private boolean isAuthorized(String peerId) {
+            return peerId != null && !peerId.isEmpty()
+                    && (authorizedPeers.isEmpty() || authorizedPeers.contains(peerId));
+        }
+
+        public synchronized EditResult installWeapon(String peerId, String shipId, String slotId,
+                String weaponId, int opCost) {
+            if (!isAuthorized(peerId)) return new EditResult(false, "Not authorized to refit this fleet.", revision);
+            if (shipId == null || slotId == null || weaponId == null || opCost < 0) {
+                return new EditResult(false, "Invalid weapon refit request.", revision);
+            }
+            ShipRefitState ship = ships.get(shipId);
+            if (ship == null) return new EditResult(false, "Ship not found in shared fleet.", revision);
+            int avail = getWeaponPool(weaponId);
+            if (avail <= 0) {
+                return new EditResult(false, "Another player already installed that weapon.", revision);
+            }
+            String prevWeapon = ship.slotWeapons.get(slotId);
+            int prevOp = ship.slotWeaponOp.containsKey(slotId) ? ship.slotWeaponOp.get(slotId) : 0;
+            int newUsedOp = ship.usedOp - prevOp + opCost;
+            if (newUsedOp > ship.maxOp) {
+                return new EditResult(false, "Not enough ordnance points left on this ship.", revision);
+            }
+            // Atomic swap: return previous weapon to pool (if any), consume new weapon
+            setWeaponPool(weaponId, avail - 1);
+            if (prevWeapon != null && !prevWeapon.isEmpty()) {
+                setWeaponPool(prevWeapon, getWeaponPool(prevWeapon) + 1);
+            }
+            ship.slotWeapons.put(slotId, weaponId);
+            ship.slotWeaponOp.put(slotId, opCost);
+            ship.usedOp = newUsedOp;
+            revision++;
+            return new EditResult(true, "Weapon installed.", revision);
+        }
+
+        public synchronized EditResult setVentsAndCaps(String peerId, String shipId, int newVents, int newCaps) {
+            if (!isAuthorized(peerId)) return new EditResult(false, "Not authorized to refit this fleet.", revision);
+            ShipRefitState ship = ships.get(shipId);
+            if (ship == null) return new EditResult(false, "Ship not found in shared fleet.", revision);
+            if (newVents < 0 || newCaps < 0 || newVents > ship.maxVents || newCaps > ship.maxCaps) {
+                return new EditResult(false, "Flux vents or capacitors out of range.", revision);
+            }
+            int deltaOp = (newVents - ship.vents) + (newCaps - ship.caps);
+            if (ship.usedOp + deltaOp > ship.maxOp) {
+                return new EditResult(false, "Not enough ordnance points left on this ship.", revision);
+            }
+            ship.usedOp += deltaOp;
+            ship.vents = newVents;
+            ship.caps = newCaps;
+            revision++;
+            return new EditResult(true, "Flux stats updated.", revision);
+        }
+
+        public synchronized EditResult installColonyItem(String peerId, String colonyId, String industryId,
+                String itemId, boolean isAiCore) {
+            if (!isAuthorized(peerId)) return new EditResult(false, "Not authorized to manage colonies.", revision);
+            if (colonyId == null || industryId == null || itemId == null || itemId.isEmpty()) {
+                return new EditResult(false, "Invalid colony item request.", revision);
+            }
+            int avail = getSpecialItemPool(itemId);
+            if (avail <= 0) {
+                return new EditResult(false, "That item is already installed elsewhere.", revision);
+            }
+            String slotKey = colonyId + "::" + industryId;
+            Map<String, String> targetMap = isAiCore ? industryAiCores : industrySpecialItems;
+            String prev = targetMap.get(slotKey);
+            setSpecialItemPool(itemId, avail - 1);
+            if (prev != null && !prev.isEmpty()) {
+                setSpecialItemPool(prev, getSpecialItemPool(prev) + 1);
+            }
+            targetMap.put(slotKey, itemId);
+            revision++;
+            return new EditResult(true, isAiCore ? "AI core installed." : "Special item installed.", revision);
+        }
+
+        public synchronized EditResult ejectCargo(String peerId, String cargoId, int qty) {
+            if (!isAuthorized(peerId)) return new EditResult(false, "Not authorized to manage shared cargo.", revision);
+            if (cargoId == null || cargoId.isEmpty() || qty <= 0 || qty > MAX_TX_QTY) {
+                return new EditResult(false, "Invalid cargo quantity.", revision);
+            }
+            int avail = getCargoPool(cargoId);
+            if (avail < qty) {
+                return new EditResult(false, "Cargo quantity already changed.", revision);
+            }
+            setCargoPool(cargoId, avail - qty);
+            revision++;
+            return new EditResult(true, "Cargo updated.", revision);
+        }
+
+        public synchronized String getIndustryAiCore(String colonyId, String industryId) {
+            return industryAiCores.get(colonyId + "::" + industryId);
+        }
+
+        public synchronized String getIndustrySpecialItem(String colonyId, String industryId) {
+            return industrySpecialItems.get(colonyId + "::" + industryId);
+        }
+    }
+
+    // ------------------------------------------------------------------ Unified Rider Screen-Stack Restore Guard
+
+    /** Mirrors Starsector's 7 CoreUITabId values without importing Starsector API. */
+    public enum TabId {
+        CHARACTER,
+        FLEET,
+        REFIT,
+        CARGO,
+        MAP,
+        INTEL,
+        OUTPOSTS
+    }
+
+    public enum HostReturnTargetKind {
+        NONE,
+        DIALOGUE,
+        MARKET
+    }
+
+    public enum RestoreAction {
+        RETURN_TO_CAMPAIGN_MAP,
+        RESTORE_DIALOGUE,
+        RESTORE_MARKET_SUBMARKET,
+        RESTORE_REFIT_TAB,
+        AUTO_PULL_TO_REAL_COMBAT,
+        STAY_IN_MIRRORED_DIALOGUE
+    }
+
+    public enum MapJumpPolicy {
+        NORMAL,
+        CAMERA_PEEK_ONLY
+    }
+
+    public enum EscapeMenuAction {
+        SAVE,
+        SAVE_COPY,
+        SAVE_AND_EXIT,
+        LOAD,
+        QUICK_LOAD,
+        SETTINGS,
+        EXIT_TO_TITLE
+    }
+
+    public enum EscapeMenuPolicy {
+        ALLOWED,
+        BLOCKED_HOST_ONLY
+    }
+
+    /**
+     * Unified Rider screen-stack return-target guard covering all 7 CoreUITabId tabs
+     * (FLEET, REFIT, CARGO, CHARACTER, MAP, INTEL, OUTPOSTS) plus the 3 edge cases:
+     * Refit Simulator, Codex (F2), and Intel/Map Jump & Escape Menu.
+     */
+    public static final class RiderScreenStackGuard {
+        private HostReturnTargetKind hostTargetKind = HostReturnTargetKind.NONE;
+        private int hostDialogEpoch = 0;
+        private String hostEntityId = "";
+        private String hostMarketId = "";
+        private String hostSubmarketId = "";
+
+        private TabId openRiderTab = null;
+        private boolean inRefitSimulator = false;
+        private boolean inCodex = false;
+        private boolean inMirroredDialogue = false;
+
+        public synchronized void setHostInCampaignMap() {
+            this.hostTargetKind = HostReturnTargetKind.NONE;
+            this.hostEntityId = "";
+            this.hostMarketId = "";
+            this.hostSubmarketId = "";
+        }
+
+        public synchronized void setHostInDialogue(int dialogEpoch, String entityId) {
+            this.hostTargetKind = HostReturnTargetKind.DIALOGUE;
+            this.hostDialogEpoch = dialogEpoch;
+            this.hostEntityId = entityId == null ? "" : entityId;
+            this.hostMarketId = "";
+            this.hostSubmarketId = "";
+        }
+
+        public synchronized void setHostInMarket(String marketId, String submarketId) {
+            this.hostTargetKind = HostReturnTargetKind.MARKET;
+            this.hostMarketId = marketId == null ? "" : marketId;
+            this.hostSubmarketId = submarketId == null ? "" : submarketId;
+        }
+
+        public synchronized void setInMirroredDialogue(boolean active) {
+            this.inMirroredDialogue = active;
+        }
+
+        public synchronized boolean isInMirroredDialogue() {
+            return inMirroredDialogue;
+        }
+
+        public synchronized HostReturnTargetKind getHostTargetKind() {
+            return hostTargetKind;
+        }
+
+        public synchronized String getHostMarketId() {
+            return hostMarketId;
+        }
+
+        public synchronized String getHostSubmarketId() {
+            return hostSubmarketId;
+        }
+
+        public synchronized int getHostDialogEpoch() {
+            return hostDialogEpoch;
+        }
+
+        public synchronized TabId getOpenRiderTab() {
+            return openRiderTab;
+        }
+
+        public synchronized boolean isInRefitSimulator() {
+            return inRefitSimulator;
+        }
+
+        public synchronized boolean isInCodex() {
+            return inCodex;
+        }
+
+        public synchronized void onRiderOpenTab(TabId tab) {
+            this.openRiderTab = tab;
+        }
+
+        /** Called when Rider presses Esc / closes any of the 7 CoreUITabId tabs. */
+        public synchronized RestoreAction onRiderCloseTab(TabId closedTab) {
+            this.openRiderTab = null;
+            this.inRefitSimulator = false;
+            if (hostTargetKind == HostReturnTargetKind.DIALOGUE) {
+                this.inMirroredDialogue = true;
+                return RestoreAction.RESTORE_DIALOGUE;
+            }
+            if (hostTargetKind == HostReturnTargetKind.MARKET) {
+                return RestoreAction.RESTORE_MARKET_SUBMARKET;
+            }
+            this.inMirroredDialogue = false;
+            return RestoreAction.RETURN_TO_CAMPAIGN_MAP;
+        }
+
+        // Edge case 1: Refit Simulator
+        public synchronized void onEnterRefitSimulator() {
+            this.openRiderTab = TabId.REFIT;
+            this.inRefitSimulator = true;
+        }
+
+        public synchronized RestoreAction onExitRefitSimulator() {
+            this.inRefitSimulator = false;
+            return RestoreAction.RESTORE_REFIT_TAB;
+        }
+
+        public synchronized RestoreAction onHostEnteredRealCombat() {
+            if (this.inRefitSimulator) {
+                this.inRefitSimulator = false;
+                this.openRiderTab = null;
+                this.inMirroredDialogue = false;
+                return RestoreAction.AUTO_PULL_TO_REAL_COMBAT;
+            }
+            return RestoreAction.RETURN_TO_CAMPAIGN_MAP;
+        }
+
+        // Edge case 2: Codex (F2)
+        public synchronized void onOpenCodex() {
+            this.inCodex = true;
+        }
+
+        public synchronized RestoreAction onCloseCodex() {
+            this.inCodex = false;
+            if (this.openRiderTab != null) {
+                return this.openRiderTab == TabId.REFIT
+                        ? RestoreAction.RESTORE_REFIT_TAB
+                        : RestoreAction.STAY_IN_MIRRORED_DIALOGUE;
+            }
+            if (this.inMirroredDialogue && hostTargetKind == HostReturnTargetKind.DIALOGUE) {
+                return RestoreAction.STAY_IN_MIRRORED_DIALOGUE;
+            }
+            if (hostTargetKind == HostReturnTargetKind.MARKET) {
+                return RestoreAction.RESTORE_MARKET_SUBMARKET;
+            }
+            return RestoreAction.RETURN_TO_CAMPAIGN_MAP;
+        }
+
+        // Edge case 3: Intel/Map jump actions & Escape Menu
+        public static MapJumpPolicy evaluateMapJumpAction(boolean isRideAlong) {
+            return isRideAlong ? MapJumpPolicy.CAMERA_PEEK_ONLY : MapJumpPolicy.NORMAL;
+        }
+
+        public static EscapeMenuPolicy evaluateEscapeMenuAction(EscapeMenuAction action, boolean isHost) {
+            if (action == null) return EscapeMenuPolicy.BLOCKED_HOST_ONLY;
+            if (isHost) return EscapeMenuPolicy.ALLOWED;
+            switch (action) {
+                case SAVE:
+                case SAVE_COPY:
+                case SAVE_AND_EXIT:
+                case LOAD:
+                case QUICK_LOAD:
+                    return EscapeMenuPolicy.BLOCKED_HOST_ONLY;
+                case SETTINGS:
+                case EXIT_TO_TITLE:
+                default:
+                    return EscapeMenuPolicy.ALLOWED;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Shared Station & NPC Dialogue Mirroring
+
+    public static final class DialogOption {
+        public final String id;
+        public final String baseLabel;
+        public final boolean enabled;
+        public final String tooltip;
+
+        public DialogOption(String id, String baseLabel, boolean enabled, String tooltip) {
+            this.id = id == null ? "" : id.trim();
+            this.baseLabel = baseLabel == null ? "" : baseLabel;
+            this.enabled = enabled;
+            this.tooltip = tooltip == null ? "" : tooltip;
+        }
+    }
+
+    public static final class DialogSnapshot {
+        public final int epoch;
+        public final boolean active;
+        public final String entityId;
+        public final String entityName;
+        public final String prompt;
+        public final boolean npcDialogHold;
+        public final List<String> paragraphs;
+        public final List<DialogOption> options;
+
+        public DialogSnapshot(int epoch, boolean active, String entityId, String entityName,
+                String prompt, boolean npcDialogHold, List<String> paragraphs, List<DialogOption> options) {
+            this.epoch = epoch;
+            this.active = active;
+            this.entityId = entityId == null ? "" : entityId;
+            this.entityName = entityName == null ? "" : entityName;
+            this.prompt = prompt == null ? "" : prompt;
+            this.npcDialogHold = npcDialogHold;
+            this.paragraphs = paragraphs == null ? Collections.<String>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<String>(paragraphs));
+            this.options = options == null ? Collections.<DialogOption>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<DialogOption>(options));
+        }
+
+        public MultiplayerMessage toMessage() {
+            MultiplayerMessage m = new MultiplayerMessage(DIALOG_MIRROR_STATE);
+            m.put("epoch", Integer.toString(epoch));
+            m.put("active", active ? "1" : "0");
+            m.put("entityId", entityId);
+            m.put("entityName", entityName);
+            m.put("prompt", prompt);
+            m.put("hold", npcDialogHold ? "1" : "0");
+            int pCount = Math.min(paragraphs.size(), MAX_PARAGRAPHS);
+            m.put("pCount", Integer.toString(pCount));
+            for (int i = 0; i < pCount; i++) {
+                m.put("p" + i, paragraphs.get(i));
+            }
+            int oCount = Math.min(options.size(), MAX_OPTIONS);
+            m.put("oCount", Integer.toString(oCount));
+            for (int i = 0; i < oCount; i++) {
+                DialogOption opt = options.get(i);
+                m.put("oi" + i, opt.id);
+                m.put("ol" + i, opt.baseLabel);
+                m.put("oe" + i, opt.enabled ? "1" : "0");
+                if (!opt.tooltip.isEmpty()) m.put("ot" + i, opt.tooltip);
+            }
+            return m;
+        }
+
+        public static DialogSnapshot fromMessage(MultiplayerMessage m) {
+            if (m == null) return null;
+            int epoch = m.getInt("epoch", 0);
+            boolean active = m.getInt("active", 0) != 0;
+            int pCount = Math.max(0, Math.min(MAX_PARAGRAPHS, m.getInt("pCount", 0)));
+            List<String> paras = new ArrayList<String>(pCount);
+            for (int i = 0; i < pCount; i++) {
+                paras.add(m.get("p" + i, ""));
+            }
+            int oCount = Math.max(0, Math.min(MAX_OPTIONS, m.getInt("oCount", 0)));
+            List<DialogOption> opts = new ArrayList<DialogOption>(oCount);
+            for (int i = 0; i < oCount; i++) {
+                opts.add(new DialogOption(
+                        m.get("oi" + i, ""),
+                        m.get("ol" + i, ""),
+                        m.getInt("oe" + i, 1) != 0,
+                        m.get("ot" + i, "")));
+            }
+            return new DialogSnapshot(epoch, active, m.get("entityId", ""), m.get("entityName", ""),
+                    m.get("prompt", ""), m.getInt("hold", 0) != 0, paras, opts);
+        }
+    }
+
+    public static final class SuggestResult {
+        public final boolean accepted;
+        public final String reason;
+
+        public SuggestResult(boolean accepted, String reason) {
+            this.accepted = accepted;
+            this.reason = reason == null ? "" : reason;
+        }
+    }
+
+    /**
+     * Pure-Java dialogue mirror state machine managing dialogEpoch, option list,
+     * authenticated rider suggestions, inline player tag formatting, and Ride-Along-only targeting.
+     */
+    public static final class DialogueMirrorState {
+        private int currentEpoch = 0;
+        private boolean active = false;
+        private DialogSnapshot snapshot = null;
+        private final Map<String, DialogOption> optionById = new LinkedHashMap<String, DialogOption>();
+        // peerId -> optionId
+        private final Map<String, String> peerSuggestedOption = new LinkedHashMap<String, String>();
+        // peerId -> sanitized display name
+        private final Map<String, String> peerDisplayName = new LinkedHashMap<String, String>();
+
+        public synchronized int openOrAdvanceDialog(String entityId, String entityName, String prompt,
+                boolean npcDialogHold, List<String> paragraphs, List<DialogOption> options) {
+            currentEpoch++;
+            active = true;
+            peerSuggestedOption.clear();
+            optionById.clear();
+            if (options != null) {
+                for (DialogOption o : options) {
+                    if (o != null && !o.id.isEmpty()) optionById.put(o.id, o);
+                }
+            }
+            snapshot = new DialogSnapshot(currentEpoch, true, entityId, entityName, prompt,
+                    npcDialogHold, paragraphs, options);
+            return currentEpoch;
+        }
+
+        public synchronized void closeDialog() {
+            currentEpoch++;
+            active = false;
+            peerSuggestedOption.clear();
+            optionById.clear();
+            snapshot = new DialogSnapshot(currentEpoch, false, "", "", "", false,
+                    Collections.<String>emptyList(), Collections.<DialogOption>emptyList());
+        }
+
+        public synchronized int getCurrentEpoch() {
+            return currentEpoch;
+        }
+
+        public synchronized boolean isActive() {
+            return active;
+        }
+
+        public synchronized DialogSnapshot getSnapshot() {
+            return snapshot;
+        }
+
+        /** Own-Fleet players elsewhere are NEVER interrupted; only Ride-Along peers receive dialogue mirrors. */
+        public static boolean shouldMirrorToPeer(String peerId, boolean isRiderOfHost) {
+            return peerId != null && !peerId.isEmpty() && isRiderOfHost;
+        }
+
+        public static String sanitizePlayerTag(String raw, String fallback) {
+            if (raw == null) return fallback;
+            StringBuilder sb = new StringBuilder(MAX_LABEL_LEN);
+            for (int i = 0; i < raw.length() && sb.length() < MAX_LABEL_LEN; i++) {
+                char c = raw.charAt(i);
+                if (c >= 0x20 && c != 0x7F && c != '[' && c != ']') {
+                    sb.append(c);
+                }
+            }
+            String s = sb.toString().trim();
+            return s.isEmpty() ? fallback : s;
+        }
+
+        public synchronized SuggestResult recordSuggestion(String authenticatedPeerId, String rawPlayerName,
+                int epoch, String optionId, boolean clear, Set<String> authorizedRiderPeers) {
+            if (!active) {
+                return new SuggestResult(false, "No dialogue is currently open.");
+            }
+            if (epoch != currentEpoch) {
+                return new SuggestResult(false, "Dialogue already moved on.");
+            }
+            if (authenticatedPeerId == null || authenticatedPeerId.isEmpty()
+                    || authorizedRiderPeers == null || !authorizedRiderPeers.contains(authenticatedPeerId)) {
+                return new SuggestResult(false, "Only players riding in this fleet can suggest dialogue options.");
+            }
+            if (clear) {
+                peerSuggestedOption.remove(authenticatedPeerId);
+                return new SuggestResult(true, "Suggestion cleared.");
+            }
+            DialogOption opt = optionId == null ? null : optionById.get(optionId);
+            if (opt == null) {
+                return new SuggestResult(false, "Option does not exist in this dialogue.");
+            }
+            if (!opt.enabled) {
+                return new SuggestResult(false, "Disabled option cannot be suggested.");
+            }
+            peerDisplayName.put(authenticatedPeerId, sanitizePlayerTag(rawPlayerName, authenticatedPeerId));
+            peerSuggestedOption.put(authenticatedPeerId, optionId);
+            return new SuggestResult(true, "Suggestion recorded.");
+        }
+
+        public synchronized List<String> getSuggestersForOption(String optionId) {
+            if (optionId == null || optionId.isEmpty()) return Collections.emptyList();
+            List<String> names = new ArrayList<String>();
+            for (Map.Entry<String, String> e : peerSuggestedOption.entrySet()) {
+                if (optionId.equals(e.getValue())) {
+                    String name = peerDisplayName.get(e.getKey());
+                    names.add(name != null ? name : e.getKey());
+                }
+            }
+            return names;
+        }
+
+        /** Formats native vanilla option text with inline player tags, e.g. "Open comm directory [Player 2]". */
+        public synchronized String formatAnnotatedOptionLabel(String optionId) {
+            DialogOption opt = optionById.get(optionId);
+            if (opt == null) return "";
+            List<String> names = getSuggestersForOption(optionId);
+            if (names.isEmpty()) return opt.baseLabel;
+            StringBuilder sb = new StringBuilder(opt.baseLabel);
+            sb.append(" [");
+            for (int i = 0; i < names.size(); i++) {
+                if (i > 0) sb.append(", ");
+                sb.append(names.get(i));
+            }
+            sb.append("]");
+            return sb.toString();
+        }
+
+        public synchronized MultiplayerMessage buildSuggestSyncMessage() {
+            MultiplayerMessage m = new MultiplayerMessage(DIALOG_SUGGEST_SYNC);
+            m.put("epoch", Integer.toString(currentEpoch));
+            int idx = 0;
+            for (String optId : optionById.keySet()) {
+                List<String> names = getSuggestersForOption(optId);
+                if (!names.isEmpty()) {
+                    m.put("oid" + idx, optId);
+                    m.put("tag" + idx, String.join(", ", names));
+                    idx++;
+                }
+            }
+            m.put("count", Integer.toString(idx));
+            return m;
+        }
+
+        public static Map<String, String> parseSuggestSyncTags(MultiplayerMessage m) {
+            Map<String, String> out = new LinkedHashMap<String, String>();
+            if (m == null) return out;
+            int count = Math.max(0, Math.min(MAX_OPTIONS, m.getInt("count", 0)));
+            for (int i = 0; i < count; i++) {
+                String oid = m.get("oid" + i, "");
+                String tag = m.get("tag" + i, "");
+                if (!oid.isEmpty() && !tag.isEmpty()) out.put(oid, tag);
+            }
+            return out;
+        }
+    }
+
+    public static MultiplayerMessage buildDialogSuggest(int dialogEpoch, String optionId, String playerName, boolean clear) {
+        MultiplayerMessage m = new MultiplayerMessage(DIALOG_SUGGEST);
+        m.put("epoch", Integer.toString(dialogEpoch));
+        m.put("optionId", optionId == null ? "" : optionId);
+        m.put("playerName", DialogueMirrorState.sanitizePlayerTag(playerName, "Player"));
+        m.put("clear", clear ? "1" : "0");
+        return m;
+    }
+}
