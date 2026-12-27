@@ -203,6 +203,7 @@ public final class MultiplayerMenuUI {
     private static final Object BTN_COPY_CODE = "copy_code";
     private static final Object BTN_JOIN = "join";
     private static final Object BTN_LEAVE = "leave";
+    private static final Object BTN_CANCEL_JOIN = "cancel_join";
     private static final Object BTN_SAVE_PREV = "save_prev";
     private static final Object BTN_SAVE_NEXT = "save_next";
     private static final Object BTN_VISIBILITY = "visibility";
@@ -830,24 +831,49 @@ public final class MultiplayerMenuUI {
             panel.addUIElement(body).inTL(MARGIN, BODY_TOP);
         }
 
-        TooltipMakerAPI foot = panel.createUIElement(innerW, 30f, false);
+        float footBtnW = Math.min(innerW, 290f);
+        TooltipMakerAPI foot = panel.createUIElement(footBtnW, 30f, false);
         foot.setButtonFontDefault();
         ButtonAPI closeBtn = styledButton(foot, "Close", BTN_CLOSE, 120f, 26f, 0f, false, false);
         closeBtn.getPosition().inTR(0f, 0f);
         boolean on = online(snap);
         boolean busy = snap != null && !snap.busyAction.isEmpty();
         if (tab == TAB_JOIN) {
-            boolean joining = snap != null && "join".equals(snap.busyAction);
-            String st = snap == null || snap.status == null ? "" : snap.status.state;
-            boolean inJoinedGame = joinedReady || "connected".equals(st) || "joining".equals(st) || "downloading_save".equals(st);
+            boolean pendingJoin = isPendingJoin(snap);
+            boolean cancelling = snap != null && "cancel".equals(snap.busyAction);
+            boolean connectedGame = isJoinedConnected(snap, joinedReady);
             ButtonAPI primary;
-            if (inJoinedGame && !joining) {
+            if (pendingJoin) {
+                primary = styledButton(foot, "Cancel", BTN_CANCEL_JOIN, 148f, 26f, 0f, false, false);
+                primary.setEnabled(!cancelling);
+                addHoverTooltip(foot, primary, "Stop trying to join this game and return to the lobby list.");
+            } else if (connectedGame) {
                 primary = styledButton(foot, "Leave", BTN_LEAVE, 148f, 26f, 0f, false, false);
+                primary.setEnabled(!busy);
             } else {
-                primary = styledButton(foot, joining ? "Joining..." : "Join Game", BTN_JOIN, 148f, 26f, 0f, false, true);
-                primary.setEnabled(on && !joining && !busy);
+                primary = styledButton(foot, "Join Game", BTN_JOIN, 148f, 26f, 0f, false, true);
+                primary.setEnabled(on && !busy);
             }
             primary.getPosition().leftOfMid(closeBtn, 10f);
+            String[] joinSt = joinStatusText(snap);
+            String joinState = snap == null || snap.status == null ? "" : snap.status.state;
+            boolean showBar = "downloading_save".equals(joinState) && snap != null && snap.status != null;
+            float statusW = Math.max(160f, innerW - footBtnW - 10f);
+            if (joinSt != null || showBar) {
+                TooltipMakerAPI footStatus = panel.createUIElement(statusW, 40f, false);
+                if (joinSt != null) {
+                    Color stColor = "bad".equals(joinSt[1]) ? Misc.getNegativeHighlightColor()
+                            : "good".equals(joinSt[1]) ? Misc.getPositiveHighlightColor() : Misc.getHighlightColor();
+                    footStatus.addPara(joinSt[0], stColor, 0f);
+                }
+                if (showBar) {
+                    float barW = Math.min(360f, statusW);
+                    CustomPanelAPI bar = Global.getSettings().createCustom(barW, 8f,
+                            new ProgressBarPlugin(downloadFraction(snap.status)));
+                    footStatus.addCustom(bar, 2f).getPosition().setSize(barW, 8f);
+                }
+                panel.addUIElement(footStatus).inTL(MARGIN, curH - 42f);
+            }
         } else if (tab == TAB_HOST) {
             ButtonAPI primary;
             if (isHostingNow) {
@@ -860,7 +886,7 @@ public final class MultiplayerMenuUI {
             }
             primary.getPosition().leftOfMid(closeBtn, 10f);
         }
-        panel.addUIElement(foot).inTL(MARGIN, curH - 38f);
+        panel.addUIElement(foot).inTL(MARGIN + innerW - footBtnW, curH - 38f);
 
         if (snap != null) {
             shownVersion = snap.version;
@@ -872,6 +898,19 @@ public final class MultiplayerMenuUI {
 
     private static boolean online(MultiplayerHelperClient.Snapshot s) {
         return s != null && s.checked && s.online;
+    }
+
+    private static boolean isPendingJoin(MultiplayerHelperClient.Snapshot snap) {
+        if (snap == null) return false;
+        if ("join".equals(snap.busyAction) || "cancel".equals(snap.busyAction)) return true;
+        String st = snap.status == null ? "" : snap.status.state;
+        return "joining".equals(st) || "downloading_save".equals(st);
+    }
+
+    private static boolean isJoinedConnected(MultiplayerHelperClient.Snapshot snap, boolean joinedReady) {
+        if (isPendingJoin(snap)) return false;
+        String st = snap == null || snap.status == null ? "" : snap.status.state;
+        return joinedReady || "connected".equals(st);
     }
 
 
@@ -1282,11 +1321,10 @@ public final class MultiplayerMenuUI {
         }
 
         float fw = Math.max(140f, rightW - 16f);
-        boolean joining = snap != null && "join".equals(snap.busyAction);
         String st = snap == null || snap.status == null ? "" : snap.status.state;
-        boolean inJoinedGame = joinedReady || "connected".equals(st) || "joining".equals(st) || "downloading_save".equals(st);
+        boolean connectedGame = isJoinedConnected(snap, joinedReady);
 
-        if (!(inJoinedGame && !joining)) {
+        if (!connectedGame) {
             headingWithIcon(right, "graphics/icons/intel/discovered_entity.png", "Selected Game", 0f, fw);
             if (selected != null) {
                 detailRow(right, "Lobby", shorten(lobbyDisplayName(selected), 30), Misc.getTextColor(), fw);
@@ -1374,19 +1412,11 @@ public final class MultiplayerMenuUI {
         right.addPara("Password (Optional)", Misc.getHighlightColor(), 3f);
         joinPasswordField = addField(right, joinPassword, MultiplayerConfig.MAX_PASSWORD_CHARS, Math.min(220f, fw));
 
-        if (inJoinedGame && !joining) {
+        if (connectedGame) {
             addConnectionDetails(right);
         }
 
-        String[] status = joinStatusText(snap);
-        if (status != null) {
-            right.addPara(status[0], "bad".equals(status[1]) ? Misc.getNegativeHighlightColor()
-                    : "good".equals(status[1]) ? Misc.getPositiveHighlightColor() : Misc.getHighlightColor(), 4f);
-        }
-        if ("downloading_save".equals(st) && snap != null && snap.status != null) {
-            CustomPanelAPI bar = Global.getSettings().createCustom(fw, 12f, new ProgressBarPlugin(downloadFraction(snap.status)));
-            right.addCustom(bar, 3f).getPosition().setSize(fw, 12f);
-        }
+
     }
 
     /** 0.7.0: Two-pane host setup (left: 4-column Saves table, right: Selected Save + aligned Host Settings with PvE/PvP toggle). */
@@ -1647,6 +1677,9 @@ public final class MultiplayerMenuUI {
     private String[] joinStatusText(MultiplayerHelperClient.Snapshot snap) {
         if (!joinNote.isEmpty()) return new String[] {joinNote, joinNoteError ? "bad" : "info"};
         if (snap == null || !online(snap)) return null;
+        if ("cancel".equals(snap.busyAction)) {
+            return new String[] {"Cancelling...", "info"};
+        }
         if ("join".equals(snap.busyAction)) {
             String st = snap.status == null ? "" : snap.status.state;
             if ("downloading_save".equals(st)) return new String[] {copyProgress(snap.status), "info"};
@@ -1937,6 +1970,12 @@ public final class MultiplayerMenuUI {
             buildOverlayContents();
         } else if (BTN_JOIN.equals(buttonId)) {
             startJoin();
+        } else if (BTN_CANCEL_JOIN.equals(buttonId)) {
+            if (helper != null) helper.cancelJoin();
+            joinedReady = false;
+            joinNote = "Cancelling...";
+            joinNoteError = false;
+            buildOverlayContents();
         } else if (BTN_LEAVE.equals(buttonId)) {
             if (helper != null) helper.leave();
             joinedReady = false;
@@ -2201,6 +2240,10 @@ public final class MultiplayerMenuUI {
             hostedRoomCode = "";
             hostNote = r.ok ? "Stopped hosting." : (r.error.isEmpty() ? "Could not stop hosting." : r.error);
             hostNoteError = !r.ok;
+        } else if ("cancel".equals(action)) {
+            joinedReady = false;
+            joinNote = r.ok ? "Join cancelled." : (r.error.isEmpty() ? "Could not cancel joining." : r.error);
+            joinNoteError = !r.ok;
         } else if ("leave".equals(action)) {
             joinedReady = false;
             joinNote = r.ok ? "You left the game." : (r.error.isEmpty() ? "Could not leave." : r.error);

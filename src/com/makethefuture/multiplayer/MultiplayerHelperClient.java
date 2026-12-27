@@ -237,7 +237,7 @@ public final class MultiplayerHelperClient {
         public final List<Lobby> lobbies;
         public final List<Save> saves;
         public final Status status;
-        /** "host", "join", "stop" or "leave" while that action is running; "" otherwise. */
+        /** "host", "join", "stop", "leave" or "cancel" while that action is running; "" otherwise. */
         public final String busyAction;
         /** Counts finished actions, so the window can notice a new result. */
         public final int actionSerial;
@@ -307,6 +307,10 @@ public final class MultiplayerHelperClient {
             JSONObject o = new JSONObject(json == null ? "" : json);
             boolean ok = o.optBoolean("ok", false) && httpCode >= 200 && httpCode < 300;
             String error = o.optString("error", "");
+            if (ok && o.has("left") && !o.optBoolean("left", true)) {
+                ok = false;
+                if (error.isEmpty()) error = "Could not leave the game.";
+            }
             if (!ok && error.isEmpty()) error = "The Multiplayer Helper could not do that";
             return new ActionResult(ok, error, o.isNull("roomCode") ? "" : o.optString("roomCode", ""),
                     o.isNull("saveName") ? "" : o.optString("saveName", ""),
@@ -458,6 +462,7 @@ public final class MultiplayerHelperClient {
         private final int port;
         private final Object lock = new Object();
         private final ExecutorService actions;
+        private final ExecutorService cancels;
         private final ExecutorService polls;
         private volatile boolean closed = false;
         private volatile Snapshot snapshot;
@@ -474,10 +479,13 @@ public final class MultiplayerHelperClient {
         private int actionSerial = 0;
         private String lastAction = "";
         private ActionResult lastResult = null;
+        private long actionGeneration = 0L;
+        private long cancelledGeneration = 0L;
 
         public Session(int port) {
             this.port = port;
             this.actions = Executors.newSingleThreadExecutor(daemonFactory("Multiplayer-HelperActions"));
+            this.cancels = Executors.newSingleThreadExecutor(daemonFactory("Multiplayer-HelperCancel"));
             this.polls = Executors.newSingleThreadExecutor(daemonFactory("Multiplayer-HelperRefresh"));
             publish();
         }
@@ -610,9 +618,11 @@ public final class MultiplayerHelperClient {
         }
 
         private void runAction(final String name, final String path, final String body, final int readTimeout) {
+            final long myGen;
             synchronized (lock) {
                 if (!busyAction.isEmpty()) return;
                 busyAction = name;
+                myGen = ++actionGeneration;
             }
             publish();
             try {
@@ -627,17 +637,22 @@ public final class MultiplayerHelperClient {
                                     "Could not reach the Multiplayer Helper. Make sure it is running.", "", "", 0);
                         }
                         synchronized (lock) {
-                            busyAction = "";
-                            actionSerial++;
-                            lastAction = name;
-                            lastResult = result;
+                            boolean cancelled = "join".equals(name) && myGen <= cancelledGeneration;
+                            if (!cancelled && name.equals(busyAction)) busyAction = "";
+                            if (!cancelled) {
+                                actionSerial++;
+                                lastAction = name;
+                                lastResult = result;
+                            }
                         }
                         publish();
                         refresh();
                     }
                 });
             } catch (RuntimeException e) {
-                synchronized (lock) { busyAction = ""; }
+                synchronized (lock) {
+                    if (name.equals(busyAction)) busyAction = "";
+                }
                 publish();
             }
         }
@@ -709,7 +724,62 @@ public final class MultiplayerHelperClient {
             runAction("join", "/join", body, JOIN_READ_TIMEOUT_MS);
         }
 
+        /** Cancels an in-progress join on a dedicated thread so it is never blocked by /join. */
+        public void cancelJoin() {
+            synchronized (lock) {
+                if ("cancel".equals(busyAction)) return;
+                cancelledGeneration = actionGeneration;
+                busyAction = "cancel";
+            }
+            publish();
+            try {
+                cancels.execute(new Runnable() {
+                    public void run() {
+                        ActionResult result;
+                        Status updatedStatus = null;
+                        try {
+                            Response r = request(port, "POST", "/leave", "{}", READ_TIMEOUT_MS * 4);
+                            result = parseAction(r.body, r.code);
+                            if (result.ok) {
+                                try {
+                                    Response sr = request(port, "GET", "/status", null, READ_TIMEOUT_MS);
+                                    if (sr.code == 200) updatedStatus = parseStatus(sr.body);
+                                } catch (Exception ignored) {
+                                    // refresh() below will pick up the updated status
+                                }
+                            }
+                        } catch (Exception e) {
+                            result = new ActionResult(false,
+                                    "Could not reach the Multiplayer Helper. Make sure it is running.", "", "", 0);
+                        }
+                        synchronized (lock) {
+                            if (updatedStatus != null) status = updatedStatus;
+                            if ("cancel".equals(busyAction)) busyAction = "";
+                            actionSerial++;
+                            lastAction = "cancel";
+                            lastResult = result;
+                        }
+                        publish();
+                        refresh();
+                    }
+                });
+            } catch (RuntimeException e) {
+                synchronized (lock) {
+                    if ("cancel".equals(busyAction)) busyAction = "";
+                }
+                publish();
+            }
+        }
+
         public void leave() {
+            boolean joiningNow;
+            synchronized (lock) {
+                joiningNow = "join".equals(busyAction);
+            }
+            if (joiningNow) {
+                cancelJoin();
+                return;
+            }
             runAction("leave", "/leave", "{}", READ_TIMEOUT_MS * 4);
         }
 
@@ -717,6 +787,7 @@ public final class MultiplayerHelperClient {
         public void close() {
             closed = true;
             actions.shutdownNow();
+            cancels.shutdownNow();
             polls.shutdownNow();
         }
     }

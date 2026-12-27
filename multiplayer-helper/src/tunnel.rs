@@ -35,7 +35,9 @@ pub const TUNNEL_COPY_BUFFER: usize = 16 * 1024;
 /// Maximum simultaneous SAVE_SYNC streams (save handshakes / rider approval waits).
 pub const MAX_SAVE_SYNC_STREAMS: usize = 16;
 /// How long the host waits for the Host player to allow or deny a rider before declining.
-pub const RIDER_APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+pub const RIDER_APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// Maximum time the guest waits for the host's initial reply (including approval) before timing out.
+pub const SAVE_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// 1.1.0: the host declined (or did not answer) a rider's pre-download approval request.
 pub const REFUSE_RIDER_DENIED: &str = "rider_denied";
@@ -812,7 +814,10 @@ pub async fn request_save_full(
         player_name,
     };
     write_frame(&mut send, &serde_json::to_vec(&hello)?).await?;
-    let reply: HostReply = serde_json::from_slice(&read_frame(&mut recv).await?)?;
+    let reply_bytes = tokio::time::timeout(SAVE_REPLY_TIMEOUT, read_frame(&mut recv))
+        .await
+        .map_err(|_| anyhow!("The host did not respond in time"))??;
+    let reply: HostReply = serde_json::from_slice(&reply_bytes)?;
     if !reply.ok {
         let refusal = match reply.reason.as_deref() {
             Some(REFUSE_PASSWORD) => JoinRefusal::WrongPassword,

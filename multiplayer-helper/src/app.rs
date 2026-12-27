@@ -27,6 +27,13 @@ use crate::saves;
 use crate::ping::{self, PingProber, PingResponder};
 use crate::tunnel::{self, HostOffer, HostProtocol, HostStats};
 
+/// How long a Starsector window's /claim lease stays valid without a heartbeat.
+pub const CLAIM_TTL: Duration = Duration::from_secs(30);
+/// How often the heartbeat watchdog checks whether a claimed Starsector window closed.
+pub const CLAIM_WATCHDOG_INTERVAL: Duration = Duration::from_secs(5);
+/// Maximum total time allowed for downloading a host save once the host has replied.
+pub const SAVE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(600);
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub saves_dir: PathBuf,
@@ -51,6 +58,10 @@ pub struct Config {
     pub prefs_path: Option<PathBuf>,
     /// Stored identity key file (None = new key each start).
     pub identity_file: Option<PathBuf>,
+    /// Claim lease expiry duration (default 30s; overridable in tests).
+    pub claim_ttl: Duration,
+    /// Heartbeat watchdog poll interval (default 5s; overridable in tests).
+    pub watchdog_interval: Duration,
 }
 
 impl Default for Config {
@@ -68,6 +79,8 @@ impl Default for Config {
             update_continue: true,
             prefs_path: None,
             identity_file: None,
+            claim_ttl: CLAIM_TTL,
+            watchdog_interval: CLAIM_WATCHDOG_INTERVAL,
         }
     }
 }
@@ -143,6 +156,11 @@ struct Joined {
     downloaded_mtime: Option<std::time::SystemTime>,
 }
 
+struct PendingJoin {
+    generation: u64,
+    cancel: watch::Sender<bool>,
+}
+
 #[derive(Default)]
 struct Session {
     hosting: Option<Hosting>,
@@ -167,6 +185,12 @@ pub struct App {
     host_ops: Mutex<()>,
     /// Last Starsector window id that claimed this helper port, and timestamp (ms).
     claimed_by: Mutex<Option<(String, u64)>>,
+    /// Monotonic counter identifying each join attempt so leave/restart only cancels the active join.
+    join_gen: std::sync::atomic::AtomicU64,
+    /// Active in-progress join cancellation handle.
+    pending_join: Mutex<Option<PendingJoin>>,
+    /// Signaled when the helper should shut down cleanly (e.g. claimed Starsector window closed).
+    shutdown_tx: watch::Sender<bool>,
     /// Cached lobby browser ping results and the background probe scheduler.
     pub ping_prober: Arc<PingProber>,
     /// Tests only: probe lobbies on this PC as if they were remote.
@@ -324,9 +348,56 @@ impl App {
             session: Mutex::new(Session::default()),
             host_ops: Mutex::new(()),
             claimed_by: Mutex::new(None),
+            join_gen: std::sync::atomic::AtomicU64::new(0),
+            pending_join: Mutex::new(None),
+            shutdown_tx: watch::channel(false).0,
             ping_prober: Arc::new(PingProber::new()),
             treat_local_as_remote: std::sync::atomic::AtomicBool::new(false),
         });
+
+        // Heartbeat watchdog: once claimed by Starsector, if heartbeats stop for >= claim_ttl,
+        // stop hosting/joining and signal a clean helper shutdown. A helper that has never been
+        // claimed keeps waiting indefinitely.
+        {
+            let weak = Arc::downgrade(&app);
+            let mut stop_rx = app.subscribe_shutdown();
+            let interval = app.config.watchdog_interval.max(Duration::from_millis(10));
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep(interval) => {}
+                        _ = stop_rx.changed() => {
+                            if *stop_rx.borrow() {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                    let Some(app) = weak.upgrade() else { break };
+                    let expired_owner = {
+                        let mut g = app.claimed_by.lock().await;
+                        let ttl_ms = app.config.claim_ttl.as_millis() as u64;
+                        match g.as_ref() {
+                            Some((owner, ts)) if now_ms().saturating_sub(*ts) >= ttl_ms => {
+                                let name = owner.clone();
+                                *g = None;
+                                Some(name)
+                            }
+                            _ => None,
+                        }
+                    };
+                    if let Some(owner) = expired_owner {
+                        tracing::info!(
+                            "Starsector window {owner} stopped heartbeating; tearing down active session and shutting down helper"
+                        );
+                        app.stop_all().await;
+                        app.request_shutdown();
+                        break;
+                    }
+                    drop(app);
+                }
+            });
+        }
 
         // DHT discovery loop: find other lobby members and introduce them to gossip.
         if let Some(dht) = app.dht.clone() {
@@ -386,6 +457,13 @@ impl App {
         self.endpoint.addr()
     }
 
+    async fn clear_pending_join(&self, generation: u64) {
+        let mut pj = self.pending_join.lock().await;
+        if pj.as_ref().map(|p| p.generation == generation).unwrap_or(false) {
+            *pj = None;
+        }
+    }
+
     async fn set_status(&self, state: State, message: &str) {
         let mut s = self.status.lock().await;
         s.state = state;
@@ -393,20 +471,63 @@ impl App {
     }
 
 
-    /// Claims this helper port for a Starsector window (TTL 30s). Returns true if claimed by `window_id`.
+    /// Subscribes to the helper's clean shutdown signal (triggered when the claiming Starsector window closes).
+    pub fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
+        self.shutdown_tx.subscribe()
+    }
+
+    /// True if a clean helper shutdown has been signaled.
+    pub fn shutdown_requested(&self) -> bool {
+        *self.shutdown_tx.borrow()
+    }
+
+    /// Triggers the helper's clean shutdown signal.
+    pub fn request_shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+
+    /// Cancels any in-flight join, stops stale sessions, and resets non-idle guest state to Idle.
+    async fn reset_for_new_claim(&self) {
+        self.stop_all().await;
+        let mut s = self.status.lock().await;
+        if s.state != State::Idle {
+            s.state = State::Idle;
+            s.message = "Online".into();
+            s.bytes_transferred = 0;
+            s.total_bytes = 0;
+            s.save_name = None;
+            s.mismatch = None;
+        }
+    }
+
+    /// Claims this helper port for a Starsector window (TTL defaults to 30s).
+    /// Returns true if claimed by `window_id`. If a new Starsector window takes over after
+    /// the previous window's lease expired, any stale join or session state is reset to idle.
     pub async fn try_claim(&self, window_id: &str) -> bool {
         let id = window_id.trim();
         if id.is_empty() {
             return false;
         }
         let now = now_ms();
-        let mut g = self.claimed_by.lock().await;
-        if let Some((owner, ts)) = g.as_ref() {
-            if owner != id && now.saturating_sub(*ts) < 30_000 {
-                return false;
+        let ttl_ms = self.config.claim_ttl.as_millis() as u64;
+        let previous_owner_changed = {
+            let mut g = self.claimed_by.lock().await;
+            let mut changed = false;
+            if let Some((owner, ts)) = g.as_ref() {
+                if owner != id {
+                    if now.saturating_sub(*ts) < ttl_ms {
+                        return false;
+                    }
+                    changed = true;
+                }
             }
+            *g = Some((id.to_string(), now));
+            changed
+        };
+        if previous_owner_changed {
+            tracing::info!("new Starsector window {id} claimed helper; resetting stale session state");
+            self.reset_for_new_claim().await;
         }
-        *g = Some((id.to_string(), now));
         true
     }
 
@@ -996,8 +1117,23 @@ impl App {
         self.leave().await;
         self.status.lock().await.mismatch = None;
 
+        let my_gen = self.join_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        {
+            let mut pj = self.pending_join.lock().await;
+            if let Some(prev) = pj.take() {
+                let _ = prev.cancel.send(true);
+            }
+            *pj = Some(PendingJoin {
+                generation: my_gen,
+                cancel: cancel_tx,
+            });
+        }
+
+
         let code = req.room_code.trim().to_string();
         if code.is_empty() {
+            self.clear_pending_join(my_gen).await;
             return Err("Enter a room code or pick a game from the list".into());
         }
         // Accept a short 5-character room code, the short id of a public lobby we
@@ -1007,6 +1143,7 @@ impl App {
             match lobby::decode_room_code(&code) {
                 Ok(a) => (a, code.to_ascii_uppercase()),
                 Err(_) => {
+                    self.clear_pending_join(my_gen).await;
                     return Err("That room code is not valid. Check it and try again".into());
                 }
             }
@@ -1026,17 +1163,27 @@ impl App {
                         let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
                         let mut found;
                         loop {
-                            found = tokio::time::timeout(
-                                Duration::from_secs(20),
-                                dht.resolve_room(&short),
-                            )
-                            .await
-                            .ok()
-                            .flatten();
+                            let res = tokio::select! {
+                                _ = wait_cancelled(&mut cancel_rx) => {
+                                    self.clear_pending_join(my_gen).await;
+                                    return Err("Join cancelled".into());
+                                }
+                                r = tokio::time::timeout(
+                                    Duration::from_secs(20),
+                                    dht.resolve_room(&short),
+                                ) => r,
+                            };
+                            found = res.ok().flatten();
                             if found.is_some() || tokio::time::Instant::now() >= deadline {
                                 break;
                             }
-                            tokio::time::sleep(Duration::from_millis(500)).await;
+                            tokio::select! {
+                                _ = wait_cancelled(&mut cancel_rx) => {
+                                    self.clear_pending_join(my_gen).await;
+                                    return Err("Join cancelled".into());
+                                }
+                                _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                            }
                         }
                         found
                     }
@@ -1046,6 +1193,7 @@ impl App {
             match found {
                 Some(a) => (a, short),
                 None => {
+                    self.clear_pending_join(my_gen).await;
                     return Err(
                         "Could not find a game with that room code. Check the code and make sure the host is still waiting"
                             .into(),
@@ -1062,6 +1210,7 @@ impl App {
                 None => match lobby::decode_room_code(&code) {
                     Ok(a) => (a, code.clone()),
                     Err(_) => {
+                        self.clear_pending_join(my_gen).await;
                         return Err(
                             "That room code is not valid. Check it and try again".into(),
                         );
@@ -1069,6 +1218,11 @@ impl App {
                 },
             }
         };
+
+        if *cancel_rx.borrow() {
+            self.clear_pending_join(my_gen).await;
+            return Err("Join cancelled".into());
+        }
 
         {
             let mut s = self.status.lock().await;
@@ -1079,24 +1233,43 @@ impl App {
             s.save_name = None;
         }
 
-        let conn = match tokio::time::timeout(
-            Duration::from_secs(30),
-            self.endpoint.connect(addr.clone(), tunnel::ALPN),
-        )
-        .await
-        {
-            Ok(Ok(c)) => c,
-            _ => {
-                self.set_status(State::Error, "Could not reach the host").await;
-                return Err("Could not reach the host".into());
+        let conn = tokio::select! {
+            _ = wait_cancelled(&mut cancel_rx) => {
+                self.clear_pending_join(my_gen).await;
+                return Err("Join cancelled".into());
+            }
+            res = tokio::time::timeout(
+                Duration::from_secs(30),
+                self.endpoint.connect(addr.clone(), tunnel::ALPN),
+            ) => match res {
+                Ok(Ok(c)) => c,
+                _ => {
+                    self.clear_pending_join(my_gen).await;
+                    if !*cancel_rx.borrow() {
+                        self.set_status(State::Error, "Could not reach the host").await;
+                    }
+                    return Err("Could not reach the host".into());
+                }
             }
         };
         tunnel::monitor_connection(conn.clone(), "host");
 
         // 0.9.0: give hole punching a moment to find a direct path before copying the
         // save, so the copy does not go through a relay (which can be rate limited).
-        wait_for_direct_path(&conn, DIRECT_PATH_WAIT).await;
+        tokio::select! {
+            _ = wait_cancelled(&mut cancel_rx) => {
+                conn.close(0u32.into(), b"cancelled");
+                self.clear_pending_join(my_gen).await;
+                return Err("Join cancelled".into());
+            }
+            _ = wait_for_direct_path(&conn, DIRECT_PATH_WAIT) => {}
+        }
 
+        if *cancel_rx.borrow() {
+            conn.close(0u32.into(), b"cancelled");
+            self.clear_pending_join(my_gen).await;
+            return Err("Join cancelled".into());
+        }
         self.set_status(State::DownloadingSave, "Copying save...").await;
         let (ptx, mut prx) = watch::channel((0u64, 0u64));
         let progress_task = {
@@ -1105,8 +1278,10 @@ impl App {
                 while prx.changed().await.is_ok() {
                     let (done, total) = *prx.borrow();
                     let mut s = app.status.lock().await;
-                    s.bytes_transferred = done;
-                    s.total_bytes = total;
+                    if s.state == State::DownloadingSave {
+                        s.bytes_transferred = done;
+                        s.total_bytes = total;
+                    }
                 }
             })
         };
@@ -1118,19 +1293,26 @@ impl App {
             req.mod_version.clone(),
         )
         .fill_from_install(&self.config.saves_dir);
-        let received = tokio::time::timeout(
-            Duration::from_secs(600),
-            tunnel::request_save_full(
-                &conn,
-                &password,
-                &mods,
-                Some(my_profile.clone()),
-                req.rider_requested,
-                req.player_name.clone(),
-                ptx,
-            ),
-        )
-        .await;
+        let received = tokio::select! {
+            _ = wait_cancelled(&mut cancel_rx) => {
+                progress_task.abort();
+                conn.close(0u32.into(), b"cancelled");
+                self.clear_pending_join(my_gen).await;
+                return Err("Join cancelled".into());
+            }
+            res = tokio::time::timeout(
+                SAVE_TRANSFER_TIMEOUT,
+                tunnel::request_save_full(
+                    &conn,
+                    &password,
+                    &mods,
+                    Some(my_profile.clone()),
+                    req.rider_requested,
+                    req.player_name.clone(),
+                    ptx,
+                ),
+            ) => res,
+        };
         progress_task.abort();
         let received_len = match &received {
             Ok(Ok(Ok(r))) => Some(r.zip.len() as u64),
@@ -1145,9 +1327,10 @@ impl App {
         let received = match received {
             Ok(Ok(Ok(r))) => r,
             Ok(Ok(Err(tunnel::JoinRefusal::ModMismatch(host_profile)))) => {
-                let host_profile = host_profile.unwrap_or_default();
-                let info = MismatchInfo::new(&host_profile, &my_profile);
-                {
+                self.clear_pending_join(my_gen).await;
+                if !*cancel_rx.borrow() {
+                    let host_profile = host_profile.unwrap_or_default();
+                    let info = MismatchInfo::new(&host_profile, &my_profile);
                     let mut s = self.status.lock().await;
                     s.state = State::ModMismatch;
                     s.message = "Your mods do not match the host's mods".into();
@@ -1159,14 +1342,29 @@ impl App {
                 return Err("Your mods do not match the host's mods".into());
             }
             Ok(Ok(Err(refusal))) => {
+                self.clear_pending_join(my_gen).await;
                 let msg = refusal.message();
-                self.set_status(State::Error, &msg).await;
+                if !*cancel_rx.borrow() {
+                    self.set_status(State::Error, &msg).await;
+                }
                 conn.close(0u32.into(), b"refused");
                 return Err(msg);
             }
+            Ok(Err(e)) if e.to_string().contains("did not respond in time") => {
+                self.clear_pending_join(my_gen).await;
+                let msg = "The host did not respond in time".to_string();
+                if !*cancel_rx.borrow() {
+                    self.set_status(State::Error, &msg).await;
+                }
+                conn.close(0u32.into(), b"timeout");
+                return Err(msg);
+            }
             _ => {
-                self.set_status(State::Error, "Could not copy the host's save")
-                    .await;
+                self.clear_pending_join(my_gen).await;
+                if !*cancel_rx.borrow() {
+                    self.set_status(State::Error, "Could not copy the host's save")
+                        .await;
+                }
                 conn.close(0u32.into(), b"failed");
                 return Err("Could not copy the host's save".into());
             }
@@ -1184,11 +1382,20 @@ impl App {
             Ok(o) => o,
             Err(e) => {
                 tracing::warn!("save unpack failed: {e:#}");
-                self.set_status(State::Error, "Could not copy the host's save")
-                    .await;
+                self.clear_pending_join(my_gen).await;
+                if !*cancel_rx.borrow() {
+                    self.set_status(State::Error, "Could not copy the host's save")
+                        .await;
+                }
+                conn.close(0u32.into(), b"failed");
                 return Err("Could not copy the host's save".into());
             }
         };
+        if *cancel_rx.borrow() {
+            conn.close(0u32.into(), b"cancelled");
+            self.clear_pending_join(my_gen).await;
+            return Err("Join cancelled".into());
+        }
         // 0.9.0: make the copied save the newest one so Continue loads it.
         {
             let saves_dir = self.config.saves_dir.clone();
@@ -1254,6 +1461,20 @@ impl App {
         };
 
         {
+            let mut pj = self.pending_join.lock().await;
+            let still_active = pj
+                .as_ref()
+                .map(|p| p.generation == my_gen && !*p.cancel.borrow())
+                .unwrap_or(false);
+            if !still_active {
+                drop(pj);
+                let _ = stop_tx.send(true);
+                proxy.abort();
+                watcher.abort();
+                conn.close(0u32.into(), b"cancelled");
+                return Err("Join cancelled".into());
+            }
+            *pj = None;
             let mut session = self.session.lock().await;
             let joined_dir = self.config.saves_dir.join(&outcome.folder);
             let dl_mtime = std::fs::metadata(joined_dir.join("campaign.xml"))
@@ -1269,8 +1490,6 @@ impl App {
                 save_dir: Some(joined_dir),
                 downloaded_mtime: dl_mtime,
             });
-        }
-        {
             let mut s = self.status.lock().await;
             s.state = State::Connected;
             s.message = "Connected to host".into();
@@ -1286,39 +1505,74 @@ impl App {
         })
     }
 
-    /// Leaves a joined game.
+    /// Leaves a joined game or cancels an in-progress join.
     pub async fn leave(&self) -> bool {
+        let cancelled_pending = {
+            let mut pj = self.pending_join.lock().await;
+            if let Some(p) = pj.take() {
+                let _ = p.cancel.send(true);
+                true
+            } else {
+                false
+            }
+        };
         let joined = { self.session.lock().await.joined.take() };
-        let Some(j) = joined else { return false };
-        let _ = j.stop.send(true);
-        for t in j.tasks {
-            t.abort();
-        }
-        j.conn.close(0u32.into(), b"left");
-        if let (Some(dir), Some(mtime)) = (&j.save_dir, j.downloaded_mtime) {
-            if saves::delete_temp_save_if_unmodified(dir, mtime) {
-                tracing::info!("removed unmodified temporary joined save {}", dir.display());
-                // Never leave Starsector's Continue choice pointing at the deleted folder.
-                if let Some(folder) = dir.file_name().map(|n| n.to_string_lossy().to_string()) {
-                    if let Some(next) = saves::retarget_continue_after_delete(
-                        &self.config.saves_dir,
-                        &folder,
-                        self.config.prefs_path.as_deref(),
-                    ) {
-                        if next.is_empty() {
-                            tracing::info!("cleared Continue choice that pointed at the removed joined save");
-                        } else {
-                            tracing::info!("moved Continue choice off the removed joined save to {next}");
+        if let Some(j) = joined {
+            let _ = j.stop.send(true);
+            for t in j.tasks {
+                t.abort();
+            }
+            j.conn.close(0u32.into(), b"left");
+            if let (Some(dir), Some(mtime)) = (&j.save_dir, j.downloaded_mtime) {
+                if saves::delete_temp_save_if_unmodified(dir, mtime) {
+                    tracing::info!("removed unmodified temporary joined save {}", dir.display());
+                    // Never leave Starsector's Continue choice pointing at the deleted folder.
+                    if let Some(folder) = dir.file_name().map(|n| n.to_string_lossy().to_string()) {
+                        if let Some(next) = saves::retarget_continue_after_delete(
+                            &self.config.saves_dir,
+                            &folder,
+                            self.config.prefs_path.as_deref(),
+                        ) {
+                            if next.is_empty() {
+                                tracing::info!("cleared Continue choice that pointed at the removed joined save");
+                            } else {
+                                tracing::info!("moved Continue choice off the removed joined save to {next}");
+                            }
                         }
                     }
                 }
             }
+            let _ = (&j.room_code, &j.save_name);
+            let mut s = self.status.lock().await;
+            s.state = State::Idle;
+            s.message = "Online".into();
+            s.bytes_transferred = 0;
+            s.total_bytes = 0;
+            s.save_name = None;
+            s.mismatch = None;
+            return true;
         }
-        let _ = (&j.room_code, &j.save_name);
+        if cancelled_pending {
+            let mut s = self.status.lock().await;
+            s.state = State::Idle;
+            s.message = "Online".into();
+            s.bytes_transferred = 0;
+            s.total_bytes = 0;
+            s.save_name = None;
+            s.mismatch = None;
+            return true;
+        }
         let mut s = self.status.lock().await;
-        s.state = State::Idle;
-        s.message = "Online".into();
-        true
+        if s.state == State::Joining || s.state == State::DownloadingSave {
+            s.state = State::Idle;
+            s.message = "Online".into();
+            s.bytes_transferred = 0;
+            s.total_bytes = 0;
+            s.save_name = None;
+            s.mismatch = None;
+            return true;
+        }
+        false
     }
 
     /// Stops hosting or leaves, whichever applies.
@@ -1328,6 +1582,7 @@ impl App {
     }
 
     pub async fn shutdown(&self) {
+        self.request_shutdown();
         self.stop_all().await;
         self.gossip_sender.lock().await.take();
         let _ = self.router.shutdown().await;
@@ -1452,4 +1707,17 @@ pub async fn wait_for_direct_path(conn: &iroh::endpoint::Connection, max: Durati
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+}
+
+async fn wait_cancelled(rx: &mut watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
+    // Sender dropped without signaling cancellation; do not spuriously cancel.
+    std::future::pending::<()>().await;
 }

@@ -137,7 +137,13 @@ async fn main() -> Result<()> {
     tracing::info!("Multiplayer Helper is Online — waiting for Starsector (port {bridge_port})");
     tracing::info!("Keep this window open while you play. Press Ctrl+C to close the Multiplayer Helper.");
 
-    wait_for_shutdown().await;
+    let mut app_shutdown = app.subscribe_shutdown();
+    tokio::select! {
+        _ = wait_for_shutdown() => {}
+        _ = wait_for_app_shutdown(&mut app_shutdown) => {
+            tracing::info!("Starsector heartbeat expired; closing Multiplayer Helper");
+        }
+    }
     tracing::info!("Closing Multiplayer Helper");
     let _ = stop_tx.send(true);
     let _ = server.await;
@@ -159,4 +165,17 @@ async fn wait_for_shutdown() {
     {
         let _ = tokio::signal::ctrl_c().await;
     }
+}
+
+async fn wait_for_app_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
+    // Channel closed without signaling; wait forever so OS signal still governs shutdown.
+    std::future::pending::<()>().await;
 }
