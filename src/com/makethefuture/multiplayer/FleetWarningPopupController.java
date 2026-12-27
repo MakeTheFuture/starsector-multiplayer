@@ -17,6 +17,7 @@ import org.apache.log4j.Logger;
 
 import com.fs.starfarer.api.GameState;
 import com.fs.starfarer.api.Global;
+import com.fs.starfarer.api.SettingsAPI;
 import com.fs.starfarer.api.campaign.CampaignFleetAPI;
 import com.fs.starfarer.api.campaign.CampaignUIAPI;
 import com.fs.starfarer.api.campaign.CargoAPI;
@@ -164,31 +165,39 @@ public final class FleetWarningPopupController {
         String none = RiderProtocol.WARN_ACTION_NONE;
         String fleet = RiderProtocol.WARN_ACTION_FLEET;
         String cargo = RiderProtocol.WARN_ACTION_CARGO;
-        if (KIND_OVER_CARGO.equals(kind)) return new FleetWarningPopup(kind, "Fleet Warning",
-                "Your fleet is carrying more cargo than it has capacity for.\n\nThis will result in greatly increased daily supply consumption and a reduced travel speed.\n\nIt's recommended that you either jettison some of the cargo now or head to a station quickly so you can sell off the excess. You can jettison cargo from the crew/cargo screen.", cargo);
-        if (KIND_OVER_FUEL.equals(kind)) return new FleetWarningPopup(kind, "Fleet Warning",
-                "Your fleet is carrying more fuel than it has capacity for.\n\nThis will result in greatly increased daily supply consumption and a reduced travel speed.\n\nIt's recommended that you either jettison some of the fuel now or head to a station quickly so you can sell off the excess. You can jettison fuel from the crew/cargo screen.", cargo);
-        if (KIND_OVER_CREW.equals(kind)) return new FleetWarningPopup(kind, "Fleet Warning",
-                "Your fleet is carrying more personnel than it has capacity for.\n\nThis will result in greatly increased daily supply consumption and a reduced travel speed.\n\nIt's recommended that you head to a nearby market so you can drop them off there.", cargo);
-        if (KIND_LOW_FUEL.equals(kind)) return new FleetWarningPopup(kind, "Fleet Warning",
-                "Your fleet is running low on fuel.\n\nIf it runs out of fuel in hyperspace, it will drift towards the nearest star system and may become stranded if you're not able to acquire more fuel there.", none);
-        if (KIND_LOW_SUPPLIES.equals(kind)) return new FleetWarningPopup(kind, "Fleet Warning",
-                "Your fleet is running low on supplies.\n\nIf it runs out of supplies, all repairs will stop and ships will start to lose combat readiness over time. After more than a couple of days without supplies, the fleet begins to run the risk of accidents that range from minor (such as the loss of some cargo) to critical (losing a ship).\n\nIt's recommended that you acquire more supplies as quickly as possible.\n\nTo reduce supply consumption, you can suspend any ongoing ship repairs. A last resort way to get more supplies is to scuttle one of your ships.\n\nThe commands to do so are available on the fleet screen.", fleet);
-        if (KIND_NOT_ENOUGH_CREW.equals(kind)) return new FleetWarningPopup(kind, "Fleet Warning",
-                "Your fleet does not have enough personnel to fully crew all of your ships.\n\nThis results in reduced combat readiness and combat readiness recovery for the affected ships.\n\nYou can concentrate the available crew on specifc ships by mothballing some ships from the fleet screen. It's recommended that you hire more crew at a nearby space station as soon as possible.", fleet);
-        if (KIND_SOME_LOW_CR.equals(kind)) return new FleetWarningPopup(kind, "Fleet Warning",
-                "Some of the ships in your fleet are at low combat readiness (below 40%).\n\nTheir weapon systems and engines are likely to suffer malfunctions and become temporarily disabled during sustained use, making them less capable in combat.\n\nIt's recommended that you let these ships recover before using them in combat. Ships regain combat readiness over time, and friendly stations offer a quick way to do so and effect repairs, as well as hire on additional crew if needed.\n\nYou can check the combat readiness levels of your ships in the fleet screen.", fleet);
-        if (KIND_SOME_CRIT_CR.equals(kind)) return new FleetWarningPopup(kind, "Fleet Warning",
-                "Some of the ships in your fleet are at dangerously low combat readiness (below 20%).\n\nDeploying these ships in combat is likely to cause critical malfunctions - dealing damage, disabling some weapons and engines for the duration of the battle, and causing further critical malfunctions during the deployment.\n\nIt's recommended that you let these ships recover before using them in combat. Ships regain combat readiness over time, and friendly stations offer a quick way to do so and effect repairs, as well as hire on additional crew if needed.\n\nYou can check the combat readiness levels of your ships in the fleet screen.", fleet);
-        if (KIND_ALL_CRIT_CR.equals(kind)) return new FleetWarningPopup(kind, "Fleet Warning",
-                "All of the ships in your fleet are at dangerously low combat readiness (below 20%).\n\nDeploying these ships in combat is likely to cause critical malfunctions - dealing damage, disabling some weapons and engines for the duration of the battle, and causing further critical malfunctions during the deployment.\n\nIt's recommended that you let your fleet recover before engaging in combat. Ships regain combat readiness over time, and friendly stations offer a quick way to do so and effect repairs, as well as hire on additional crew if needed.\n\nYou can check the combat readiness levels of your ships in the fleet screen.", fleet);
-        if (KIND_SUPPLY_USE_AFTER_BATTLE.equals(kind)) return new FleetWarningPopup(kind, "Fleet Warning",
-                "Your fleet's supply consumption has just gone up!\n\nRecovering combat readiness used to deploy ships into battle costs supplies, as does repairing battle damage.\n\nTo reduce supply use, repairs and CR recovery on ships can be suspended from the fleet screen.", fleet);
-        if (KIND_RISK_OF_ACCIDENTS.equals(kind)) return new FleetWarningPopup(kind, "Fleet Warning",
-                "Some of the ships in your fleet are in danger of suffering accidents due to having 0% combat readiness.\n\nAccidents may damage or even destroy a ship.\n\nIt's recommended that you either mothball those ships or let them recover combat readiness as soon as possible.", none);
+        if (KIND_OVER_CARGO.equals(kind)) return helpPopup(KIND_OVER_CARGO, cargo);
+        if (KIND_OVER_FUEL.equals(kind)) return helpPopup(KIND_OVER_FUEL, cargo);
+        if (KIND_OVER_CREW.equals(kind)) return helpPopup(KIND_OVER_CREW, cargo);
+        if (KIND_LOW_FUEL.equals(kind)) return helpPopup(KIND_LOW_FUEL, none);
+        if (KIND_LOW_SUPPLIES.equals(kind)) return helpPopup(KIND_LOW_SUPPLIES, fleet);
+        if (KIND_NOT_ENOUGH_CREW.equals(kind)) return helpPopup(KIND_NOT_ENOUGH_CREW, fleet);
+        if (KIND_SOME_LOW_CR.equals(kind)) return helpPopup(KIND_SOME_LOW_CR, fleet);
+        if (KIND_SOME_CRIT_CR.equals(kind)) return helpPopup(KIND_SOME_CRIT_CR, fleet);
+        if (KIND_ALL_CRIT_CR.equals(kind)) return helpPopup(KIND_ALL_CRIT_CR, fleet);
+        if (KIND_SUPPLY_USE_AFTER_BATTLE.equals(kind)) return helpPopup(KIND_SUPPLY_USE_AFTER_BATTLE, fleet);
+        if (KIND_RISK_OF_ACCIDENTS.equals(kind)) return helpPopup(KIND_RISK_OF_ACCIDENTS, none);
         if (KIND_ACCIDENT_REPORT.equals(kind)) return new FleetWarningPopup(kind, "Accident Report",
                 "The fleet has suffered an accident.\n\nCheck the fleet and cargo screens for any losses or damage.", none);
         return null;
+    }
+
+    /** Reads vanilla campaign help text; built-in text is used only when settings are absent in headless tests. */
+    private static FleetWarningPopup helpPopup(String kind, String action) {
+        SettingsAPI settings = Global.getSettings();
+        String body = settings == null ? "Your fleet needs attention. Check the fleet and cargo screens."
+                : settings.getString("campaignHelp", kind + "_text");
+        return new FleetWarningPopup(kind, "Fleet Warning", body, action);
+    }
+
+    private static boolean isCampaignHelp(String kind) {
+        return KIND_OVER_CARGO.equals(kind) || KIND_OVER_FUEL.equals(kind) || KIND_OVER_CREW.equals(kind)
+                || KIND_LOW_FUEL.equals(kind) || KIND_LOW_SUPPLIES.equals(kind) || KIND_NOT_ENOUGH_CREW.equals(kind)
+                || KIND_SOME_LOW_CR.equals(kind) || KIND_SOME_CRIT_CR.equals(kind) || KIND_ALL_CRIT_CR.equals(kind)
+                || KIND_SUPPLY_USE_AFTER_BATTLE.equals(kind) || KIND_RISK_OF_ACCIDENTS.equals(kind);
+    }
+
+    private static boolean hasCampaignHelpAction(String kind) {
+        return isCampaignHelp(kind) && !KIND_LOW_FUEL.equals(kind) && !KIND_RISK_OF_ACCIDENTS.equals(kind);
     }
 
     /**
@@ -622,9 +631,17 @@ public final class FleetWarningPopupController {
                 if (!para.trim().isEmpty()) text.addParagraph(para.trim());
             }
             String label = RiderProtocol.warningActionLabel(warning.action);
+            String dismiss = "Dismiss";
+            SettingsAPI settings = Global.getSettings();
+            if (settings != null && isCampaignHelp(warning.kind)) {
+                if (!label.isEmpty() && hasCampaignHelpAction(warning.kind)) {
+                    label = settings.getString("campaignHelp", warning.kind + "_action");
+                }
+                dismiss = settings.getString("campaignHelp", warning.kind + "_dismiss");
+            }
             if (!label.isEmpty()) opts.addOption(label, OPT_ACTION);
-            opts.addOption("Dismiss", OPT_DISMISS);
-            dialog.setOptionOnEscape("Dismiss", OPT_DISMISS);
+            opts.addOption(dismiss, OPT_DISMISS);
+            dialog.setOptionOnEscape(dismiss, OPT_DISMISS);
         }
 
         @Override

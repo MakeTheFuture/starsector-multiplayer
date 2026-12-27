@@ -37,8 +37,6 @@ public final class MultiplayerMenuShared {
     static final Color PRIMARY_BG = new Color(30, 108, 136, 235);
     static final Color MUTED_BG = new Color(18, 40, 48, 180);
     static final Color MUTED_TEXT = new Color(115, 140, 152);
-    static final Color CHECK_ON_BG = new Color(26, 86, 108, 230);
-    static final Color CHECK_OFF_BG = new Color(14, 44, 56, 225);
     static final Color CARD_SEL_BORDER = new Color(110, 228, 255);
 
     private MultiplayerMenuShared() {}
@@ -254,40 +252,10 @@ public final class MultiplayerMenuShared {
         return cell;
     }
 
-    /**
-     * Vanilla-native checkbox toggle row (replaces jet-black unchecked addAreaCheckbox bars).
-     * Renders a crisp dark-teal vanilla button with a 14x14 framed checkbox indicator on the left.
-     */
-    static ButtonAPI checkboxBtn(TooltipMakerAPI t, String label, Object id, float w, float h, float pad, final boolean checked) {
-        CustomPanelAPI row = Global.getSettings().createCustom(w, h, new BaseCustomUIPanelPlugin() {
-            private PositionAPI pos;
-            @Override public void positionChanged(PositionAPI position) { this.pos = position; }
-            @Override public void render(float alphaMult) {
-                if (pos == null) return;
-                float boxSize = 14f;
-                float bx = pos.getX() + 10f;
-                float by = pos.getY() + (pos.getHeight() - boxSize) * 0.5f;
-                Color fill = checked ? new Color(26, 96, 118, 235) : new Color(8, 26, 34, 235);
-                Color border = checked ? CARD_SEL_BORDER : MpUiPrimitives.safeBasePlayerColor();
-                drawCrispBox(bx, by, boxSize, boxSize, fill, border, alphaMult);
-                if (checked) {
-                    MpUiPrimitives.drawNativeSprite(MpUiPrimitives.ICON_MOD_OK,
-                            bx + boxSize * 0.5f, by + boxSize * 0.5f, 11f, 11f, alphaMult);
-                }
-            }
-            @Override public void buttonPressed(Object buttonId) {
-                ButtonSink sink = activeButtonSink;
-                if (sink != null) sink.onButton(buttonId);
-            }
-        });
-        TooltipMakerAPI bt = row.createUIElement(w + 6f, h + 2f, false);
-        Color fg = checked ? ACTIVE_TEXT : MpUiPrimitives.safeButtonTextColor();
-        Color bg = checked ? CHECK_ON_BG : CHECK_OFF_BG;
-        ButtonAPI b = bt.addButton(label, id, fg, bg, Alignment.MID, CutStyle.ALL, w, h, 0f);
-        b.setShortcut(Keyboard.KEY_NONE, false);
-        b.getPosition().inTL(0f, 0f);
-        row.addUIElement(bt).inTL(0f, 0f);
-        t.addCustom(row, pad);
+    /** Native Starsector checkbox row; the owning tooltip dispatches the supplied id on click. */
+    static ButtonAPI checkboxBtn(TooltipMakerAPI t, String label, Object id, float w, float h, float pad, boolean checked) {
+        ButtonAPI b = t.addCheckbox(w, h, label, id, ButtonAPI.UICheckboxSize.SMALL, pad);
+        b.setChecked(checked);
         return b;
     }
 

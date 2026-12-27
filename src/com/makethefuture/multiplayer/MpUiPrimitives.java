@@ -70,19 +70,19 @@ public final class MpUiPrimitives {
 
     /** Title-screen-safe vanilla cyan colors (Misc.get*PlayerColor NPEs when Global.getSector() is null). */
     public static Color safeBrightPlayerColor() {
-        try { if (Global.getSector() != null) return safeBrightPlayerColor(); } catch (Throwable ignored) {}
+        try { if (Global.getSector() != null) return Misc.getBrightPlayerColor(); } catch (RuntimeException ignored) {}
         return new Color(170, 222, 255);
     }
     public static Color safeBasePlayerColor() {
-        try { if (Global.getSector() != null) return safeBasePlayerColor(); } catch (Throwable ignored) {}
+        try { if (Global.getSector() != null) return Misc.getBasePlayerColor(); } catch (RuntimeException ignored) {}
         return new Color(71, 184, 219);
     }
     public static Color safeDarkPlayerColor() {
-        try { if (Global.getSector() != null) return safeDarkPlayerColor(); } catch (Throwable ignored) {}
+        try { if (Global.getSector() != null) return Misc.getDarkPlayerColor(); } catch (RuntimeException ignored) {}
         return new Color(31, 94, 112);
     }
     public static Color safeButtonTextColor() {
-        try { if (Global.getSector() != null) return Misc.getButtonTextColor(); } catch (Throwable ignored) {}
+        try { if (Global.getSector() != null) return Misc.getButtonTextColor(); } catch (RuntimeException ignored) {}
         return new Color(170, 222, 255);
     }
 

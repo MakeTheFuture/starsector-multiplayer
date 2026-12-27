@@ -149,7 +149,7 @@ final class MultiplayerHostView {
                 hostPublic ? "Visibility: Public (listed in Join Game)" : "Visibility: Code only (private)",
                 BTN_VISIBILITY, rw - 4f, 26f, 10f, CutStyle.ALL, false, false);
 
-        // Crisp vanilla-native password checkbox row (zero jet-black bar)
+        // Native Starsector password checkbox
         MultiplayerMenuShared.checkboxBtn(rt, "Require a password", BTN_REQUIRE_PW, rw - 4f, 26f, 8f, requirePassword);
         if (requirePassword) {
             out.passwordField = MultiplayerMenuShared.addLabeledField(rt, "Room password", hostPassword, rw - 4f, 6f);
