@@ -1808,6 +1808,9 @@ public final class MultiplayerHudPanel {
     }
 
     /** Vanilla nine-slice Player List panel with vanilla icon sprites and click handlers. */
+    private final VanillaButtonRenderer.ButtonState minimizeBtnState = new VanillaButtonRenderer.ButtonState();
+    private final VanillaButtonRenderer.ButtonState expandBtnState = new VanillaButtonRenderer.ButtonState();
+
     private final class HudBgPlugin extends BaseCustomUIPanelPlugin {
         @Override
         public void buttonPressed(Object buttonId) {
@@ -1839,8 +1842,15 @@ public final class MultiplayerHudPanel {
         @Override public void processInput(List<InputEventAPI> events) {
             if (pos == null || events == null) return;
             float px = pos.getX(), py = pos.getY(), pw = pos.getWidth(), ph = pos.getHeight();
+            float minBx = px + pw - MINIMIZED_SIZE;
+            float minBy = py + ph - MINIMIZED_SIZE;
             for (InputEventAPI e : events) {
                 if (e == null || e.isConsumed()) continue;
+                if (e.isMouseMoveEvent()) {
+                    VanillaButtonRenderer.updateHover(minimizeBtnState, e.getX(), e.getY(),
+                            minBx, minBy, MINIMIZED_SIZE, MINIMIZED_SIZE);
+                    continue;
+                }
                 if (e.isMouseDownEvent() && e.isLMBDownEvent()) {
                     float mx = e.getX(); // InputEventAPI coords are already UI-scaled by the game
                     float my = e.getY();
@@ -1851,6 +1861,9 @@ public final class MultiplayerHudPanel {
 
                     if (hitTestMinimizeToggle(localX, localTopY, pw)) {
                         e.consume();
+                        VanillaButtonRenderer.handleMouseDown(minimizeBtnState, mx, my,
+                                minBx, minBy, MINIMIZED_SIZE, MINIMIZED_SIZE, true);
+                        minimizeBtnState.reset();
                         MultiplayerConfig.setHudMinimized(true);
                         lastSignature = "";
                         return;
@@ -1949,10 +1962,15 @@ public final class MultiplayerHudPanel {
                 }
             }
 
-            // Top-right minimize icon pinned at the exact same screen (x, y) anchor as the minimized expand square
-            float mx = x + w - toggleButtonRightInset();
-            float minCy = (y + h) - toggleButtonTopInset();
-            MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_ARROW_UP, mx, minCy, 12f, 12f, a, new Color(153, 224, 250));
+            // Top-right minimize button pinned at the exact same screen (x, y) center as the minimized expand square,
+            // sized 16x16 so its cut-corner fill sits cleanly inside the ui_border1 outer frame without border collision.
+            float minDrawSize = 16f;
+            float minBx = x + w - toggleButtonRightInset() - minDrawSize * 0.5f;
+            float minBy = y + h - toggleButtonTopInset() - minDrawSize * 0.5f;
+            VanillaButtonRenderer.renderIconButton(minBx, minBy, minDrawSize, minDrawSize,
+                    com.fs.starfarer.api.ui.CutStyle.ALL,
+                    MpUiPrimitives.safeButtonBgDarkColor(), MpUiPrimitives.safeButtonTextColor(),
+                    MpUiPrimitives.ICON_ARROW_UP, 10f, a, minimizeBtnState, true);
         }
     }
 
@@ -1966,12 +1984,16 @@ public final class MultiplayerHudPanel {
             float px = pos.getX(), py = pos.getY(), pw = pos.getWidth(), ph = pos.getHeight();
             for (InputEventAPI e : events) {
                 if (e == null || e.isConsumed()) continue;
+                if (e.isMouseMoveEvent()) {
+                    VanillaButtonRenderer.updateHover(expandBtnState, e.getX(), e.getY(), px, py, pw, ph);
+                    continue;
+                }
                 if (e.isMouseDownEvent() && e.isLMBDownEvent()) {
                     float mx = e.getX(); // InputEventAPI coords are already UI-scaled by the game
                     float my = e.getY();
-                    boolean inside = mx >= px && mx <= px + pw && my >= py && my <= py + ph;
-                    if (inside) {
+                    if (VanillaButtonRenderer.handleMouseDown(expandBtnState, mx, my, px, py, pw, ph, true)) {
                         e.consume();
+                        expandBtnState.reset();
                         MultiplayerConfig.setHudMinimized(false);
                         lastSignature = "";
                         return;
@@ -1984,11 +2006,10 @@ public final class MultiplayerHudPanel {
             if (pos == null) return;
             float x = pos.getX(), y = pos.getY(), w = pos.getWidth(), h = pos.getHeight();
             float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
-            MpUiPrimitives.drawVanillaWindowFrame(x, y, w, h, a, null);
-            float mx = x + w - toggleButtonRightInset();
-            float minCy = (y + h) - toggleButtonTopInset();
-            MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_ARROW_DOWN, mx, minCy,
-                    12f, 12f, a, new Color(166, 230, 255));
+            VanillaButtonRenderer.renderIconButton(x, y, w, h,
+                    com.fs.starfarer.api.ui.CutStyle.ALL,
+                    MpUiPrimitives.safeButtonBgDarkColor(), MpUiPrimitives.safeButtonTextColor(),
+                    MpUiPrimitives.ICON_ARROW_DOWN, 11f, a, expandBtnState, true);
         }
     }
 }

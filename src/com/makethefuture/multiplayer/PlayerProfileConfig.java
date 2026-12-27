@@ -23,7 +23,7 @@ import com.fs.starfarer.api.characters.PersonAPI;
 import com.fs.starfarer.api.fleet.FleetMemberAPI;
 import com.makethefuture.multiplayer.net.MultiplayerMessage;
 
-/** Local multiplayer identity. Only the display name and a verified vanilla portrait are stored or sent. */
+/** Local multiplayer identity. Only the display name and a verified vanilla or installed-pack portrait are stored or sent. */
 public final class PlayerProfileConfig {
     public static final String FILE = "multiplayer_profile.json";
     public static final String MESSAGE = "PLAYER_PROFILE";
@@ -87,10 +87,13 @@ public final class PlayerProfileConfig {
         "graphics/portraits/portrait_pirate17.png", "graphics/portraits/portrait_pirate18.png", "graphics/portraits/portrait_pirate19.png",
         "graphics/portraits/portrait_pirate20.png", "graphics/portraits/portrait_pirate21.png", "graphics/portraits/portrait_pirate22.png"
     ));
-    private static final Set<String> ALLOWED = new HashSet<String>(VANILLA);
+    private static final Set<String> VANILLA_SET = Collections.unmodifiableSet(new HashSet<String>(VANILLA));
+    public static final int MAX_PORTRAIT_PATH_CHARS = 192;
 
     private static boolean loaded;
     private static Profile current;
+    private static volatile List<String> cachedCatalog;
+    private static volatile Set<String> cachedAllowed;
 
     private PlayerProfileConfig() {}
 
@@ -104,15 +107,45 @@ public final class PlayerProfileConfig {
         }
     }
 
-    public static boolean isAllowedPortrait(String path) {
-        if (path == null || path.length() > 128) return false;
-        if (!path.startsWith("graphics/portraits/") || path.contains("..")
-                || path.indexOf('\\') >= 0 || path.indexOf(':') >= 0) return false;
+    /**
+     * Pure syntax check for portrait sprite paths from vanilla or installed portrait packs.
+     * Rejects traversal, URL/drive prefixes, percent-encoding, control chars, non-PNG files,
+     * and portrait background directories.
+     */
+    public static boolean isSafePortraitSyntax(String path) {
+        if (path == null || path.isEmpty() || path.length() > MAX_PORTRAIT_PATH_CHARS) return false;
+        if (!path.startsWith("graphics/") || !path.endsWith(".png")) return false;
+        if (path.startsWith("graphics/portraits/bgs/")) return false;
+        if (path.contains("..") || path.indexOf('\\') >= 0 || path.indexOf(':') >= 0
+                || path.indexOf('%') >= 0 || path.indexOf("//") >= 0) return false;
+        if (Character.isWhitespace(path.charAt(0)) || Character.isWhitespace(path.charAt(path.length() - 1))) {
+            return false;
+        }
         for (int i = 0; i < path.length(); i++) {
             char c = path.charAt(i);
-            if (Character.isISOControl(c)) return false;
+            if (Character.isISOControl(c) || c == '\r' || c == '\n' || c == '\t') return false;
         }
-        return ALLOWED.contains(path);
+        return true;
+    }
+
+    /**
+     * Strict wire &amp; local portrait allowlist: must pass syntax validation AND be present in
+     * either vanilla portraits or an installed faction/portrait pack's registered portrait list.
+     * Peers missing a portrait pack automatically reject its path here and fall back to DEFAULT_PORTRAIT.
+     */
+    public static boolean isAllowedPortrait(String path) {
+        if (!isSafePortraitSyntax(path)) return false;
+        return allowedPortraits().contains(path);
+    }
+
+    /** Returns the cached allowlist (vanilla portraits union all installed faction/portrait-pack portraits). */
+    private static Set<String> allowedPortraits() {
+        Set<String> set = cachedAllowed;
+        if (set == null) {
+            portraits();
+            set = cachedAllowed;
+        }
+        return set != null ? set : VANILLA_SET;
     }
 
     public static String safePortrait(String path) {
@@ -188,30 +221,46 @@ public final class PlayerProfileConfig {
         return "";
     }
 
-    /** Native new-game portrait lists, filtered to portraits every vanilla installation has. */
+    /**
+     * Dynamic captain portrait catalog: enumerates vanilla portraits and all installed portrait packs
+     * registered through Starsector's player and faction portrait specs (no hardcoded pack paths).
+     */
     public static List<String> portraits() {
+        List<String> cached = cachedCatalog;
+        if (cached != null) return cached;
         LinkedHashSet<String> found = new LinkedHashSet<String>();
         try {
             SettingsAPI s = Global.getSettings();
             if (s != null) {
                 addFaction(found, s.getFactionSpec("player"));
                 List<FactionSpecAPI> all = s.getAllFactionSpecs();
-                if (all != null) for (FactionSpecAPI f : all) addFaction(found, f);
+                if (all != null) {
+                    for (FactionSpecAPI f : all) addFaction(found, f);
+                }
             }
         } catch (RuntimeException ignored) {}
-        if (found.isEmpty()) found.addAll(VANILLA);
-        return Collections.unmodifiableList(new ArrayList<String>(found));
+        for (String v : VANILLA) found.add(v);
+        List<String> catalog = Collections.unmodifiableList(new ArrayList<String>(found));
+        Set<String> allowed = Collections.unmodifiableSet(new HashSet<String>(found));
+        cachedCatalog = catalog;
+        cachedAllowed = allowed;
+        return catalog;
     }
 
     private static void addFaction(Set<String> out, FactionSpecAPI f) {
         if (f == null) return;
-        addAllowed(out, f.getMalePortraitForNewGame());
-        addAllowed(out, f.getFemalePortraitForNewGame());
+        try { addSafe(out, f.getMalePortraitForNewGame()); } catch (RuntimeException ignored) {}
+        try { addSafe(out, f.getFemalePortraitForNewGame()); } catch (RuntimeException ignored) {}
+        try { addSafe(out, f.getAllPortraits(FullName.Gender.MALE)); } catch (RuntimeException ignored) {}
+        try { addSafe(out, f.getAllPortraits(FullName.Gender.FEMALE)); } catch (RuntimeException ignored) {}
+        try { addSafe(out, f.getAllPortraits(FullName.Gender.ANY)); } catch (RuntimeException ignored) {}
     }
 
-    private static void addAllowed(Set<String> out, Collection<String> paths) {
+    private static void addSafe(Set<String> out, Collection<String> paths) {
         if (paths == null) return;
-        for (String p : paths) if (isAllowedPortrait(p)) out.add(p);
+        for (String p : paths) {
+            if (isSafePortraitSyntax(p)) out.add(p);
+        }
     }
 
     public static String cycle(List<String> list, String selected, int delta) {
@@ -265,10 +314,12 @@ public final class PlayerProfileConfig {
         }
     }
 
-    /** Drops the in-memory copy so the next read reloads the saved profile. */
+    /** Drops the in-memory copy and portrait cache so the next read reloads from settings/mods. */
     public static synchronized void reset() {
         loaded = false;
         current = null;
+        cachedCatalog = null;
+        cachedAllowed = null;
     }
 
     public static MultiplayerMessage encode(String type, Profile p) {

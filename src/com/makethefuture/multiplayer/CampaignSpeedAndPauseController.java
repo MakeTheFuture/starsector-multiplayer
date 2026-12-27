@@ -350,10 +350,35 @@ public final class CampaignSpeedAndPauseController {
         advance(sector, session, localBlocked, 0f);
     }
 
+    /** Pure snapshot for solo Host (no remote peers connected yet): mirrors vanilla pause and fast-forward. */
+    public static final class SoloSnapshot {
+        public final PeerVote vote;
+        public final boolean paused;
+        public final boolean speedUp;
+        public final String footer;
+        public SoloSnapshot(PeerVote vote, boolean paused, boolean speedUp, String footer) {
+            this.vote = vote;
+            this.paused = paused;
+            this.speedUp = speedUp;
+            this.footer = footer;
+        }
+    }
+
+    /** Pure: builds the solo Host time-control snapshot from vanilla sector pause/fast-forward state. */
+    public static SoloSnapshot evaluateSoloState(String peerId, String name,
+                                                 boolean vanillaPaused, boolean vanillaFastForward,
+                                                 boolean hardBlocked, boolean localRider) {
+        boolean paused = vanillaPaused;
+        boolean speedUp = !paused && vanillaFastForward;
+        PeerVote vote = new PeerVote(peerId, name, speedUp, paused, hardBlocked && !localRider, null, localRider);
+        String footer = footerText(paused, speedUp, paused ? 1 : 0, speedUp ? 1 : 0, 1);
+        return new SoloSnapshot(vote, paused, speedUp, footer);
+    }
+
     /** Main per-frame campaign tick with frame delta for true 2x follower fast-forward. */
     public synchronized void advance(SectorAPI sector, MultiplayerSession session, boolean localBlocked, float amount) {
         long nowMs = System.currentTimeMillis();
-        if (sector == null || session == null || !session.isLinked()) {
+        if (sector == null || session == null || !(session.isLinked() || session.isHosting())) {
             reset(sector);
             return;
         }
@@ -410,6 +435,38 @@ public final class CampaignSpeedAndPauseController {
         String myFollowTarget = FollowPartnerController.get().isFollowing()
                 ? FollowPartnerController.get().getFollowingPeerId(session) : null;
         boolean localRider = localIsRider();
+
+        // Solo Host (nobody else connected yet): never fight vanilla Space/Shift; mirror vanilla
+        // pause and fast-forward state directly into the Players HUD icons and footer.
+        if (peers.isEmpty()) {
+            boolean vanillaFf = false;
+            boolean vanillaPaused = false;
+            try {
+                vanillaPaused = sector.isPaused();
+                vanillaFf = !vanillaPaused && ((sector.getCampaignUI() != null && sector.getCampaignUI().isFastForward())
+                        || isLocalSpeedUpRequested());
+            } catch (RuntimeException ignored) {}
+            SoloSnapshot solo = evaluateSoloState(myId, myName, vanillaPaused, vanillaFf, localHardBlocked, localRider);
+            votes.put(myId, solo.vote);
+            sharedPaused = solo.paused;
+            speedUpActive = solo.speedUp;
+            localPauseVote = solo.paused;
+            lastTotalPlayers = 1;
+            lastCaptainCount = 1;
+            lastPauseCount = solo.paused ? 1 : 0;
+            lastSpeedUpCount = solo.speedUp ? 1 : 0;
+            if (solo.speedUp) {
+                Set<String> soloSpeed = new HashSet<String>();
+                soloSpeed.add(myId);
+                effectiveSpeedVoters = soloSpeed;
+            } else {
+                effectiveSpeedVoters = Collections.emptySet();
+            }
+            lastVotes = votes;
+            restoreSpeedMult();
+            return;
+        }
+
         votes.put(myId, new PeerVote(myId, myName, isLocalSpeedUpRequested() && !localHardBlocked,
                 isLocalPauseVoted() && !localHardBlocked && !localRider, localHardBlocked && !localRider, myFollowTarget, localRider));
 
@@ -454,30 +511,13 @@ public final class CampaignSpeedAndPauseController {
             applyCampaignSpeed(sector, false);
             try { sector.setPaused(true); } catch (RuntimeException ignored) {}
             showPersistentBanner(pausedBannerText(c, localRider), nowMs);
+            lastVotes = votes;
+            lastCaptainCount = c.totalPlayers;
             return;
         }
 
-        // Shared Speed-Up state machine: solo play (nobody else linked) is ALWAYS unrestricted,
-        // while still reflecting vanilla pause/fast-forward state in the Players HUD icons.
-        if (peers.isEmpty()) {
-            boolean vanillaFf = false;
-            boolean vanillaPaused = false;
-            try {
-                vanillaPaused = sector.isPaused();
-                vanillaFf = !vanillaPaused && ((sector.getCampaignUI() != null && sector.getCampaignUI().isFastForward())
-                        || isLocalSpeedUpRequested());
-            } catch (RuntimeException ignored) {}
-            sharedPaused = vanillaPaused;
-            speedUpActive = vanillaFf;
-            if (vanillaFf) {
-                Set<String> soloSpeed = new HashSet<String>();
-                soloSpeed.add(myId);
-                effectiveSpeedVoters = soloSpeed;
-            } else {
-                effectiveSpeedVoters = Collections.emptySet();
-            }
-            restoreSpeedMult();
-        } else {
+        // Shared Speed-Up state machine
+        {
             speedUpActive = c.speedUpActive && !sharedPaused;
             applyCampaignSpeed(sector, speedUpActive);
             // Item 4: When consensus speed-up is active but local Shift isn't physically held
@@ -641,6 +681,8 @@ public final class CampaignSpeedAndPauseController {
         lastSpeedUpCount = 0;
         lastPauseCount = 0;
         lastTotalPlayers = 1;
+        lastCaptainCount = 1;
+        lastVotes = Collections.emptyMap();
         effectiveSpeedVoters = Collections.emptySet();
         knownRemotePeerIds.clear();
         bannerHoldUntilMs = 0L;

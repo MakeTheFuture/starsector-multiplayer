@@ -77,7 +77,7 @@ public final class MultiplayerMenuShared {
             try {
                 float sh = Global.getSettings().getScreenHeight();
                 if (pos.getY() + pos.getHeight() < -8f || pos.getY() > sh + 8f) return;
-            } catch (Throwable ignored) {}
+            } catch (RuntimeException ignored) {}
             MpUiPrimitives.drawNativeSprite(path, pos.getX() + pos.getWidth() * 0.5f,
                     pos.getY() + pos.getHeight() * 0.5f, pos.getWidth(), pos.getHeight(), alphaMult);
         }
@@ -126,28 +126,28 @@ public final class MultiplayerMenuShared {
 
     static ButtonAPI vanillaBtn(TooltipMakerAPI t, String text, Object id, float w, float h, float pad,
                                 CutStyle cut, boolean active, boolean primary) {
-        Color fg = (active || primary) ? ACTIVE_TEXT : MpUiPrimitives.safeButtonTextColor();
-        Color bg = active ? ACTIVE_BG : (primary ? PRIMARY_BG : MpUiPrimitives.safeDarkPlayerColor());
+        Color fg = MpUiPrimitives.safeButtonTextColor();
+        Color bg = MpUiPrimitives.safeButtonBgDarkColor();
         ButtonAPI b = t.addButton(text, id, fg, bg, Alignment.MID, cut, w, h, pad);
-        b.setShortcut(Keyboard.KEY_NONE, false);
+        if (b != null) {
+            b.setShortcut(Keyboard.KEY_NONE, false);
+            try { b.setChecked(active); } catch (RuntimeException ignored) {}
+            try { if (active) b.highlight(); else b.unhighlight(); } catch (RuntimeException ignored) {}
+        }
         return b;
     }
 
-    /** Footer primary/destructive button with clean muted disabled state. */
+    /** Footer primary/destructive button using native vanilla disabled styling. */
     static ButtonAPI footerActionBtn(TooltipMakerAPI t, String text, Object id, float w, float h,
                                      boolean enabled, boolean destructive) {
         if (destructive) {
             ButtonAPI b = destructiveBtn(t, text, id, w, h, 0f);
-            b.setEnabled(enabled);
+            if (b != null) b.setEnabled(enabled);
             return b;
         }
-        if (!enabled) {
-            ButtonAPI b = t.addButton(text, id, MUTED_TEXT, MUTED_BG, Alignment.MID, CutStyle.ALL, w, h, 0f);
-            b.setShortcut(Keyboard.KEY_NONE, false);
-            b.setEnabled(false);
-            return b;
-        }
-        return vanillaBtn(t, text, id, w, h, 0f, CutStyle.ALL, false, true);
+        ButtonAPI b = vanillaBtn(t, text, id, w, h, 0f, CutStyle.ALL, false, true);
+        if (b != null) b.setEnabled(enabled);
+        return b;
     }
 
     /** Crisp 1px inset GL outline helper (never blurs or overflows). */
@@ -232,7 +232,7 @@ public final class MultiplayerMenuShared {
                 try {
                     float sh = Global.getSettings().getScreenHeight();
                     if (pos.getY() + pos.getHeight() < -8f || pos.getY() > sh + 8f) return;
-                } catch (Throwable ignored) {}
+                } catch (RuntimeException ignored) {}
                 if (selected) {
                     drawCrispRectOutline(pos.getX() + 1f, pos.getY() + 1f, pos.getWidth() - 2f, pos.getHeight() - 2f,
                             2f, CARD_SEL_BORDER, alphaMult);
@@ -259,7 +259,7 @@ public final class MultiplayerMenuShared {
         return b;
     }
 
-    /** Destructive red button — ONLY for Kick Player and Return to Main Menu. */
+    /** Destructive red button — ONLY for Concede, Kick Player, Stop Hosting, and Return to Main Menu. */
     static ButtonAPI destructiveBtn(TooltipMakerAPI t, String text, Object id, float w, float h, float pad) {
         return MpUiPrimitives.addDestructiveButton(t, text, id, w, h, pad);
     }

@@ -19,7 +19,7 @@ import com.fs.starfarer.api.util.Misc;
  * Uses vanilla window border sprites ({@code ui_border1_*} and {@code ui_border4_*})
  * over {@code scanline11.png} with subtle teal tint, vanilla icons, and
  * {@code VANILLA_BUTTON_SPEC.md} styling: default vanilla cyan for all standard buttons,
- * destructive red ONLY for Concede, Kick Player, and Return to Main Menu.
+ * destructive red ONLY for Concede, Kick Player, Stop Hosting, and Return to Main Menu.
  */
 public final class MpUiPrimitives {
     // Verified vanilla outer window border sprites (ui_border1, 7-unit inset).
@@ -59,7 +59,7 @@ public final class MpUiPrimitives {
     public static final String ICON_ARROW_UP   = "graphics/ui/icons/codex_arrow_up.png";
     public static final String ICON_CHAT       = "graphics/icons/intel/comms.png";
 
-    // Destructive action button palette (used ONLY for Concede, Kick Player, Return to Main Menu).
+    // Destructive action button palette (used ONLY for Concede, Kick Player, Stop Hosting, Return to Main Menu).
     public static final Color DESTRUCTIVE_TEXT = new Color(255, 175, 165);
     public static final Color DESTRUCTIVE_BG   = new Color(135, 32, 30, 210);
 
@@ -82,8 +82,20 @@ public final class MpUiPrimitives {
         return new Color(31, 94, 112);
     }
     public static Color safeButtonTextColor() {
+        try {
+            Color c = Global.getSettings().getColor("buttonText");
+            if (c != null) return c;
+        } catch (RuntimeException ignored) {}
         try { if (Global.getSector() != null) return Misc.getButtonTextColor(); } catch (RuntimeException ignored) {}
         return new Color(170, 222, 255);
+    }
+    /** Vanilla default button fill color (buttonBgDark = (31, 94, 112, 175); safe on title screen). */
+    public static Color safeButtonBgDarkColor() {
+        try {
+            Color c = Global.getSettings().getColor("buttonBgDark");
+            if (c != null) return c;
+        } catch (RuntimeException ignored) {}
+        return new Color(31, 94, 112, 175);
     }
 
     private MpUiPrimitives() {}
@@ -95,13 +107,13 @@ public final class MpUiPrimitives {
     public static SpriteAPI getSprite(String path) {
         if (path == null || path.isEmpty()) return null;
         if (!LOADED_TEXTURES.contains(path)) {
-            try { Global.getSettings().loadTexture(path); } catch (Throwable ignored) {}
+            try { Global.getSettings().loadTexture(path); } catch (Exception ignored) {}
             LOADED_TEXTURES.add(path);
         }
         try {
             SpriteAPI sp = Global.getSettings().getSprite(path);
             if (sp != null) return sp;
-        } catch (Throwable ignored) {}
+        } catch (RuntimeException ignored) {}
         return null;
     }
 
@@ -263,7 +275,7 @@ public final class MpUiPrimitives {
             sp.setSize(w, h);
             sp.renderAtCenter(cx, cy);
             return true;
-        } catch (Throwable ignored) {
+        } catch (RuntimeException ignored) {
             return false;
         } finally {
             GL11.glPopAttrib();
@@ -273,6 +285,10 @@ public final class MpUiPrimitives {
     /** Draws a native sprite using the sprite API's own rendering state. */
     public static boolean drawNativeSprite(String path, float cx, float cy, float w, float h, float alpha) {
         SpriteAPI sp = getSprite(path);
+        if (sp == null && path != null && !PlayerProfileConfig.DEFAULT_PORTRAIT.equals(path)
+                && PlayerProfileConfig.isAllowedPortrait(path)) {
+            sp = getSprite(PlayerProfileConfig.DEFAULT_PORTRAIT);
+        }
         if (sp == null) return false;
         float oldW = sp.getWidth(), oldH = sp.getHeight(), oldAlpha = sp.getAlphaMult();
         java.awt.Color oldColor = sp.getColor();
@@ -379,16 +395,16 @@ public final class MpUiPrimitives {
     public static ButtonAPI addVanillaButton(TooltipMakerAPI t, String text, Object id,
                                              float w, float h, float pad, boolean active) {
         ButtonAPI b = t.addButton(text, id, w, h, pad);
-        if (b != null && active) {
-            try { b.setChecked(true); } catch (Throwable ignored) {}
-            try { b.highlight(); } catch (Throwable ignored) {}
+        if (b != null) {
+            try { b.setChecked(active); } catch (RuntimeException ignored) {}
+            try { if (active) b.highlight(); else b.unhighlight(); } catch (RuntimeException ignored) {}
         }
         return b;
     }
 
     /**
      * Destructive action button (red fill &amp; text, CutStyle.ALL, Alignment.MID).
-     * Per locked user decision, use ONLY for Concede, Kick Player, and Return to Main Menu.
+     * Per locked user decision, use ONLY for Concede, Kick Player, Stop Hosting, and Return to Main Menu.
      */
     public static ButtonAPI addDestructiveButton(TooltipMakerAPI t, String text, Object id,
                                                  float w, float h, float pad) {
@@ -406,6 +422,6 @@ public final class MpUiPrimitives {
                     tooltip.addPara(text, Misc.getHighlightColor(), 0f);
                 }
             }, comp, TooltipMakerAPI.TooltipLocation.BELOW);
-        } catch (Throwable ignored) {}
+        } catch (RuntimeException ignored) {}
     }
 }
