@@ -3,6 +3,9 @@ package com.makethefuture.multiplayer;
 import com.makethefuture.multiplayer.net.ContactsAndWorldProtocol;
 import com.makethefuture.multiplayer.net.FactionRepProtocol;
 import java.util.Collection;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import com.makethefuture.multiplayer.net.CombatProtocol;
 import com.makethefuture.multiplayer.net.MultiplayerMessage;
@@ -252,5 +255,74 @@ public final class SessionAuthorityPolicy {
         }
         if (shipSide == 1 && !effAuth.isEmpty()) return false;
         return knownPeerIds == null || knownPeerIds.isEmpty();
+    }
+
+    /**
+     * Pure (M5.2 / 1.1.0): Host-relay per-battleId authority tracker.
+     * Ensures Guest-started battles are authorized immediately on the Host network thread
+     * (even before the Host game thread drains CB_INVITE or when the Host is not in that battle),
+     * while blocking non-authority guests from forging CB_ENEMY/CB_MAP/CB_END or hijacking an
+     * existing battleId with a spoofed CB_INVITE.
+     */
+    public static final class RelayBattleAuthorityTable {
+        private static final int MAX_TRACKED_BATTLES = 32;
+        private final Map<String, String> authorityByBattleId = new LinkedHashMap<>();
+
+        public synchronized String observeAndResolveAuthority(String type, String battleId, String senderPeerId,
+                                                              String localBattleId, String localAuthPeer,
+                                                              String localInviterPeer) {
+            String bid = battleId == null ? "" : battleId.trim();
+            String sender = senderPeerId == null ? "" : senderPeerId.trim();
+            String localBid = localBattleId == null ? "" : localBattleId.trim();
+            String localEff = (localAuthPeer != null && !localAuthPeer.trim().isEmpty())
+                    ? localAuthPeer.trim()
+                    : (localInviterPeer == null ? "" : localInviterPeer.trim());
+
+            if (!bid.isEmpty()) {
+                // Never allow a guest CB_INVITE to hijack a battle the Host's own LiveCombatController already tracks.
+                if (!localEff.isEmpty() && bid.equals(localBid)) {
+                    authorityByBattleId.putIfAbsent(bid, localEff);
+                } else if (CombatProtocol.CB_INVITE.equals(type) && !sender.isEmpty()) {
+                    if (!authorityByBattleId.containsKey(bid)) {
+                        while (authorityByBattleId.size() >= MAX_TRACKED_BATTLES) {
+                            Iterator<String> it = authorityByBattleId.keySet().iterator();
+                            if (!it.hasNext()) break;
+                            it.next();
+                            it.remove();
+                        }
+                        authorityByBattleId.put(bid, sender);
+                    }
+                }
+                String tracked = authorityByBattleId.get(bid);
+                if (tracked != null && !tracked.isEmpty()) {
+                    return tracked;
+                }
+            }
+            return localEff;
+        }
+
+        public synchronized void applyPostAuthorization(String type, String battleId, String newAuthPeerId, String leaveWhy) {
+            String bid = battleId == null ? "" : battleId.trim();
+            if (bid.isEmpty()) return;
+            if (CombatProtocol.CB_AUTH_HANDOFF.equals(type)) {
+                String next = newAuthPeerId == null ? "" : newAuthPeerId.trim();
+                if (!next.isEmpty()) {
+                    authorityByBattleId.put(bid, next);
+                }
+            } else if (CombatProtocol.CB_END.equals(type)
+                    || (CombatProtocol.CB_LEAVE.equals(type) && "over".equals(leaveWhy))) {
+                authorityByBattleId.remove(bid);
+            }
+        }
+
+        public synchronized String getTrackedAuthority(String battleId) {
+            if (battleId == null) return "";
+            String v = authorityByBattleId.get(battleId.trim());
+            return v == null ? "" : v;
+        }
+
+        public synchronized void clear() {
+            authorityByBattleId.clear();
+        }
     }
 }

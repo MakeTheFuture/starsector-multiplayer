@@ -67,6 +67,12 @@ public final class SharedScreenSyncController {
         if (dialogueState.isActive()) dialogueState.closeDialog();
     }
 
+    /** Clears rider dialogue mirror state when a live combat join/launch dismisses the mirrored dialog. */
+    public synchronized void clearRiderMirroredDialogForCombat() {
+        activeRiderDialogPlugin = null;
+        screenGuard.setInMirroredDialogue(false);
+    }
+
     public AtomicMarketTradeArbitrator getMarketArbitrator() { return marketArbitrator; }
     public SharedConflictArbitrator getConflictArbitrator() { return conflictArbitrator; }
     public DialogueMirrorState getDialogueState() { return dialogueState; }
@@ -243,7 +249,7 @@ public final class SharedScreenSyncController {
             } else if (SharedScreenSyncProtocol.DIALOG_MIRROR_STATE.equals(m.type)) {
                 DialogSnapshot snap = DialogSnapshot.fromMessage(m);
                 if (snap == null) continue;
-                if (snap.active) {
+                if (snap.active && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
                     screenGuard.setHostInDialogue(snap.epoch, snap.entityId);
                     if (activeRiderDialogPlugin == null || ui.getCurrentInteractionDialog() == null) {
                         if (ui.getCurrentCoreTab() == null) {
@@ -286,6 +292,7 @@ public final class SharedScreenSyncController {
                 TabId closed = VanillaScreenRefreshBridge.toProtocolTabId(lastObservedRiderTab);
                 RestoreAction action = screenGuard.onRiderCloseTab(closed);
                 if (action == RestoreAction.RESTORE_DIALOGUE && activeRiderDialogPlugin != null
+                        && !LiveCombatGame.isLaunchOrCombatJoinActive()
                         && ui.getCurrentInteractionDialog() == null) {
                     SectorEntityToken target = sector.getPlayerFleet();
                     ui.showInteractionDialog(activeRiderDialogPlugin, target);

@@ -7,6 +7,7 @@ import com.makethefuture.multiplayer.net.TradeProtocol;
 /** Routes live combat and player-to-player trade packets with unconditional sender identity stamping. */
 final class SessionCombatTradeRoutes {
     private final MultiplayerSession session;
+    private final SessionAuthorityPolicy.RelayBattleAuthorityTable battleAuthorities = new SessionAuthorityPolicy.RelayBattleAuthorityTable();
 
     SessionCombatTradeRoutes(MultiplayerSession session) {
         this.session = session;
@@ -17,21 +18,23 @@ final class SessionCombatTradeRoutes {
         if (CombatProtocol.isCombatMessage(type)) {
             // 1.1.0 security (HIGH #5): Unconditionally bind combat sender identity to the authenticated connection.
             m.put("from", from.id);
-            // 1.1.0 security (M5.2): Enforce combat authority BEFORE relaying or enqueueing any packet.
+            // 1.1.0 security (M5.2): Enforce per-battleId combat authority BEFORE relaying or enqueueing any packet.
             LiveCombatController lcc = LiveCombatController.get();
-            String authPeer = lcc.getBattleAuthorityPeerId();
-            String inviter = lcc.getInviterPeerId();
+            String battleId = m.get("id", "");
+            String authPeer = battleAuthorities.observeAndResolveAuthority(
+                    type, battleId, from.id, lcc.getBattleId(), lcc.getBattleAuthorityPeerId(), lcc.getInviterPeerId());
             if (!SessionAuthorityPolicy.canSendCombatMessage(
-                    type, from.id, authPeer, inviter, false, m.getBool("claimedVictory", false))) {
+                    type, from.id, authPeer, authPeer, false, m.getBool("claimedVictory", false))) {
                 com.fs.starfarer.api.Global.getLogger(SessionCombatTradeRoutes.class)
                         .warn("Multiplayer: dropped unauthorized combat packet " + type + " from " + from.id
-                                + " (authority=" + authPeer + ")");
+                                + " (battle=" + battleId + ", authority=" + authPeer + ")");
                 return true;
             }
             if (CombatProtocol.CB_LEAVE.equals(type) && "over".equals(m.get("why", ""))
-                    && !SessionAuthorityPolicy.canMarkBattleFinishedOnLeave(from.id, authPeer, inviter, false)) {
+                    && !SessionAuthorityPolicy.canMarkBattleFinishedOnLeave(from.id, authPeer, authPeer, false)) {
                 m.put("why", "leave");
             }
+            battleAuthorities.applyPostAuthorization(type, battleId, m.get("auth", ""), m.get("why", ""));
             String target = m.get("to", "");
             if (target.isEmpty()) {
                 // 0.7.4: N-player (3-8) tactical battle broadcast to all connected peers + local host.

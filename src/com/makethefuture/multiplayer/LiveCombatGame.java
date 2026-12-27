@@ -1148,14 +1148,31 @@ public final class LiveCombatGame {
         }
     }
 
-    /** Closes a Multiplayer window (partner menu or challenge window) so the battle can start right away. */
+    /** True while a live combat join or battle launch is active (used to suppress Rider dialogue mirroring). */
+    public static boolean isLaunchOrCombatJoinActive() {
+        if (pendingPvpLaunch || pendingJoinLaunch) return true;
+        LiveCombatController.Phase ph = LiveCombatController.get().getPhase();
+        return ph == LiveCombatController.Phase.JOIN_REQUESTED || ph == LiveCombatController.Phase.IN_BATTLE;
+    }
+
+    /** Pure: true for Multiplayer-owned interaction dialogs that must yield to a live combat launch. */
+    public static boolean isDismissibleOurDialog(Object plugin) {
+        return plugin instanceof PartnerInteractionDialogPlugin
+                || plugin instanceof PvpChallengeDialogPlugin
+                || plugin instanceof RiderMirroredDialogPlugin;
+    }
+
+    /** Closes a Multiplayer window (partner menu, challenge window, or rider mirrored dialog) so the battle can start right away. */
     private static void dismissOurDialog(CampaignUIAPI ui) {
         try {
             if (!ui.isShowingDialog()) return;
             com.fs.starfarer.api.campaign.InteractionDialogAPI d = ui.getCurrentInteractionDialog();
             if (d == null) return;
             Object plugin = d.getPlugin();
-            if (plugin instanceof PartnerInteractionDialogPlugin || plugin instanceof PvpChallengeDialogPlugin) {
+            if (isDismissibleOurDialog(plugin)) {
+                if (plugin instanceof RiderMirroredDialogPlugin) {
+                    SharedScreenSyncController.get().clearRiderMirroredDialogForCombat();
+                }
                 d.dismiss();
             }
         } catch (RuntimeException e) { /* ignore */ }
