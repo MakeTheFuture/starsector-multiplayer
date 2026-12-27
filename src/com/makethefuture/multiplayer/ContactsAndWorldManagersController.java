@@ -192,14 +192,21 @@ public final class ContactsAndWorldManagersController {
 
     /** Immediately broadcasts a market's CommDirectory (e.g. when a HubMission adds a temporary quest contact). */
     public void syncMarketCommDirNow(MarketAPI market, MultiplayerSession session) {
-        if (market == null || session == null || !session.isLinked()) return;
+        if (market == null || session == null || !session.isLinked() || !canSendCommDir(session)) return;
         List<CommPerson> list = captureCommDir(market);
         String sig = signatureOf(list);
         lastCommDirSig.put(market.getId(), sig);
         session.send(ContactsAndWorldProtocol.buildCommDirMsg(session.getLocalPeerId(), ++seq, market.getId(), list));
     }
 
+    /** The Host server and its delegated world authority may publish communication directories. */
+    private static boolean canSendCommDir(MultiplayerSession session) {
+        return session.isHostSide() || SessionAuthorityPolicy.canPeerSendCampaignMessage(
+                ContactsAndWorldProtocol.COMM_DIR_SYNC, session.getLocalPeerId(), session.getWorldAuthorityPeerId());
+    }
+
     private void pollCommDirectories(SectorAPI sector, MultiplayerSession session, String localId) {
+        if (!canSendCommDir(session)) return;
         try {
             EconomyAPI econ = sector.getEconomy();
             if (econ == null) return;

@@ -85,6 +85,18 @@ public final class SharedScreenSyncController {
     public SharedConflictArbitrator getConflictArbitrator() { return conflictArbitrator; }
     public DialogueMirrorState getDialogueState() { return dialogueState; }
     public RiderScreenStackGuard getScreenGuard() { return screenGuard; }
+
+    /** True only while the rider is viewing the Host's mirrored station Market inside its mirrored dialogue. */
+    boolean isActiveRiderSharedMarket(CampaignUIAPI ui) {
+        if (ui == null || ui.getCurrentCoreTab() != CoreUITabId.CARGO) return false;
+        InteractionDialogAPI d = ui.getCurrentInteractionDialog();
+        if (d == null || d.isBeingDismissed2()) return false;
+        if (!(d.getPlugin() instanceof RiderMirroredDialogPlugin)) return false;
+        RiderMirroredDialogPlugin plugin = (RiderMirroredDialogPlugin) d.getPlugin();
+        DialogSnapshot snap = plugin.getCurrentSnapshot();
+        return plugin.isSharedMarketCoreOpen() && snap != null && snap.active
+                && screenGuard.getHostTargetKind() == SharedScreenSyncProtocol.HostReturnTargetKind.MARKET;
+    }
     public HostDialogMirrorBridge getHostDialogBridge() { return hostDialogBridge; }
 
     /** Submits a Rider market trade transaction to the Host's AtomicMarketTradeArbitrator. */
@@ -140,6 +152,7 @@ public final class SharedScreenSyncController {
                 session.sendTo(peer, res.toMessage());
                 if (res.accepted) {
                     applyArbitratedMarketResultToHost(sector, req, res);
+                    SharedFleetMirrorController.get().syncSharedFleetAfterMarketTrade(sector, session);
                     broadcastSurfaceDelta(session, Surface.MARKET_TRADE, req.marketId, req.submarketId);
                     broadcastSurfaceDelta(session, Surface.CARGO, "", "");
                     VanillaScreenRefreshBridge.refreshOpenSurface(ui, Surface.MARKET_TRADE);
@@ -212,9 +225,19 @@ public final class SharedScreenSyncController {
                         scraped.paragraphs,
                         scraped.toProtocolOptions(),
                         effectiveMarketId,
-                        openSubmarketId);
+                        openSubmarketId,
+                        scraped.activePersonId,
+                        scraped.activePersonName,
+                        scraped.activePersonPortrait,
+                        scraped.commDirOpen,
+                        scraped.commDirEntries);
+                hostDialogBridge.applyVoteTagsToHostDialog(dlg, dialogueState);
                 DialogSnapshot snap = dialogueState.getSnapshot();
                 if (snap != null) {
+                    if (snap.commDirOpen) {
+                        log.info("Multiplayer: Host Comm Directory mirrored | epoch=" + snap.epoch
+                                + " contacts=" + snap.commDirEntries.size());
+                    }
                     sendToRidersOnly(session, activeRiders, snap.toMessage());
                     lastMirroredRiders.clear();
                     lastMirroredRiders.addAll(activeRiders);
@@ -223,10 +246,19 @@ public final class SharedScreenSyncController {
                 // Same dialogue page: check if Host opened/switched/closed the Market screen inside it
                 String effectiveMarketId = (dialogueState.getSnapshot() != null && !dialogueState.getSnapshot().marketId.isEmpty())
                         ? dialogueState.getSnapshot().marketId : openMarketId;
-                if (dialogueState.updateMarketState(effectiveMarketId, openSubmarketId)) {
+                boolean marketUpdated = dialogueState.updateMarketState(effectiveMarketId, openSubmarketId);
+                boolean commDirUpdated = scraped != null
+                        && dialogueState.updateCommDirState(scraped.commDirOpen, scraped.commDirEntries);
+                if (marketUpdated || commDirUpdated) {
                     DialogSnapshot updatedSnap = dialogueState.getSnapshot();
                     if (updatedSnap != null) {
                         sendToRidersOnly(session, activeRiders, updatedSnap.toMessage());
+                    }
+                    if (commDirUpdated) {
+                        log.info("Multiplayer: Host Comm Directory state changed | open=" + scraped.commDirOpen
+                                + " contacts=" + scraped.commDirEntries.size());
+                        hostDialogBridge.applyVoteTagsToHostDialog(dlg, dialogueState);
+                        sendToRidersOnly(session, activeRiders, dialogueState.buildSuggestSyncMessage());
                     }
                 }
                 // If a rider disconnected, refresh Host vote tags and notify remaining riders
@@ -420,7 +452,10 @@ public final class SharedScreenSyncController {
             } else if (SharedScreenSyncProtocol.DIALOG_SUGGEST_SYNC.equals(m.type)) {
                 if (activeRiderDialogPlugin != null) {
                     int epoch = m.getInt("epoch", 0);
-                    activeRiderDialogPlugin.applySuggestionTags(epoch, DialogueMirrorState.parseSuggestSyncTags(m));
+                    activeRiderDialogPlugin.applySuggestionVoters(
+                            epoch,
+                            DialogueMirrorState.parseSuggestSyncTags(m),
+                            DialogueMirrorState.parseSuggestSyncVoters(m));
                 }
             }
         }

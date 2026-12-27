@@ -264,6 +264,7 @@ public final class SpaceEntitiesSyncController {
 
     private void pollContainers(SectorAPI sector, MultiplayerSession session, String localId) {
         try {
+            SharedFleetMirrorController.get().purgeBeforeContainerSync(sector, session);
             Set<String> seen = new LinkedHashSet<String>();
             List<LocationAPI> locs = new ArrayList<LocationAPI>();
             if (sector.getPlayerFleet() != null && sector.getPlayerFleet().getContainingLocation() != null) {
@@ -472,6 +473,7 @@ public final class SpaceEntitiesSyncController {
                     existing = pods;
                     created = true;
                 }
+                SharedFleetMirrorController.get().noteSyncedCargoPod(snap.entityId);
                 existing.setLocation(snap.x, snap.y);
                 CargoAPI cargo = existing.getCargo();
                 if (cargo != null) applyCargo(cargo, snap.cargoEncoded);

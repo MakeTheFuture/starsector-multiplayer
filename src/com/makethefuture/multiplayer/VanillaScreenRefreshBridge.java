@@ -1,5 +1,6 @@
 package com.makethefuture.multiplayer;
 
+import java.awt.Color;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -14,14 +15,20 @@ import com.fs.starfarer.api.campaign.CampaignUIAPI;
 import com.fs.starfarer.api.campaign.CargoTransferHandlerAPI;
 import com.fs.starfarer.api.campaign.CoreUIAPI;
 import com.fs.starfarer.api.campaign.CoreUITabId;
+import com.fs.starfarer.api.campaign.CommDirectoryEntryAPI;
 import com.fs.starfarer.api.campaign.InteractionDialogAPI;
+import com.fs.starfarer.api.characters.PersonAPI;
 import com.fs.starfarer.api.campaign.OptionPanelAPI;
 import com.fs.starfarer.api.campaign.TextPanelAPI;
 import com.fs.starfarer.api.campaign.econ.SubmarketAPI;
 import com.fs.starfarer.api.ui.LabelAPI;
 import com.fs.starfarer.api.ui.UIPanelAPI;
 
+import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol;
+import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.CommDirEntrySnapshot;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.Surface;
+import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.VoteHighlightPlan;
+import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.VoterEntry;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.TabId;
 
 /**
@@ -426,4 +433,536 @@ public final class VanillaScreenRefreshBridge {
         }
         return null;
     }
+
+    /**
+     * Closes the currently open native CoreUI screen.
+     * Vanilla CampaignState.showCoreUITab(null) does nothing because CoreUIV2.setCurrentTab
+     * ignores tabs without a button. CoreUIV2.dismiss(0) is the same path vanilla uses for Escape
+     * and for VisualPanelAPI.closeCoreUI().
+     */
+    public static boolean closeCoreUI(CampaignUIAPI ui) {
+        return closeCoreUI(ui, false);
+    }
+
+    /**
+     * Closes a lock-denied screen. A denied Refit discards unsaved changes and closes the whole
+     * CoreUI without showing Refit prompts.
+     */
+    public static boolean closeDeniedCoreUI(CampaignUIAPI ui) {
+        return closeCoreUI(ui, true);
+    }
+
+    private static boolean closeCoreUI(CampaignUIAPI ui, boolean denied) {
+        if (ui == null || ui.getCurrentCoreTab() == null) return false;
+        try {
+            CoreUIAPI core = ui.getCore2();
+            if (core == null) return false;
+            if (denied && ui.getCurrentCoreTab() == CoreUITabId.REFIT) {
+                Object refit = optionalGetter(core, "getCurrentTab", "com.fs.starfarer.ui.z");
+                if (refit == null && nativeDialogBase(core.getClass()) != null) {
+                    // The panel is already closed; only the stale tab selection remains.
+                    // Do not dismiss again, which could affect another campaign dialog.
+                    clearClosedRefitHighlight(core);
+                    return true;
+                }
+                if (refit != null && hasGetter(refit, "getRefitPanel")) {
+                    Object panel = optionalGetter(refit, "getRefitPanel", "com.fs.starfarer.coreui.refit.Objectsuper");
+                    if (panel != null) {
+                        MethodHandle edited = PUBLIC_LOOKUP.findVirtual(panel.getClass(), "isEditedSinceSave",
+                                MethodType.methodType(boolean.class));
+                        if ((boolean) edited.invoke(panel)) {
+                            Object design = optionalGetter(panel, "getDesignDisplay", "com.fs.starfarer.coreui.refit.R");
+                            if (design != null) {
+                                PUBLIC_LOOKUP.findVirtual(design.getClass(), "undo",
+                                        MethodType.methodType(void.class)).invoke(design);
+                            }
+                            PUBLIC_LOOKUP.findVirtual(panel.getClass(), "setEditedSinceSave",
+                                    MethodType.methodType(void.class, boolean.class)).invoke(panel, false);
+                        }
+                    }
+                }
+                try {
+                    dismissRefitPopups(core, core, refit);
+                    Object dialogParent = optionalGetter(core, "getDialogParent", "com.fs.starfarer.ui.z");
+                    if (dialogParent == null) dialogParent = core.getParent();
+                    if (dialogParent instanceof UIPanelAPI && dialogParent != core) {
+                        dismissRefitPopups((UIPanelAPI) dialogParent, core, refit);
+                    }
+                } catch (Throwable e) { // THROWABLE-EXEMPT: MethodHandles.invoke() declares throws Throwable
+                    log.warn("Multiplayer: could not close a Refit pop-up: " + e);
+                }
+
+                Class<?> base = nativeDialogBase(core.getClass());
+                if (base != null) {
+                    // CoreUIV2 disables the base dialog's own fade, so the base dialog's dismiss()
+                    // only notifies CoreUIV2.dialogDismissed(). Call that public callback directly
+                    // to bypass Refit prompts and close the current tab exactly once.
+                    Class<?> coreClass = loadVanilla(core, "com.fs.starfarer.ui.newui.oOOo");
+                    MethodHandle dismissed = PUBLIC_LOOKUP.findVirtual(coreClass, "dialogDismissed",
+                            MethodType.methodType(void.class, base, int.class));
+                    com.fs.starfarer.api.campaign.CoreInteractionListener listener =
+                            (com.fs.starfarer.api.campaign.CoreInteractionListener) PUBLIC_LOOKUP.findVirtual(
+                                    coreClass, "getListener",
+                                    MethodType.methodType(com.fs.starfarer.api.campaign.CoreInteractionListener.class))
+                                    .invoke(core);
+                    dismissed.invoke(core, core, 0);
+                    if (listener != null) listener.coreUIDismissed();
+                    clearClosedRefitHighlight(core);
+                    return true;
+                }
+            }
+            InteractionDialogAPI dialog = ui.getCurrentInteractionDialog();
+            if (dialog != null && dialog.getVisualPanel() != null) {
+                dialog.getVisualPanel().closeCoreUI();
+                return true;
+            }
+            MethodHandle dismiss = MethodHandles.publicLookup().findVirtual(
+                    core.getClass(), "dismiss", MethodType.methodType(void.class, int.class));
+            dismiss.invoke(core, 0);
+            if (denied && nativeDialogBase(core.getClass()) == null) {
+                clearClosedRefitHighlight(core);
+            }
+            return true;
+        } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandles.invoke() declares throws Throwable
+            log.warn("Multiplayer: could not close native CoreUI screen: " + t);
+            return false;
+        }
+    }
+
+    /**
+     * CampaignState.getCurrentCoreTab() derives the open tab from the highlighted tab button.
+     * CoreUIV2.closeCurrent() only unhighlights buttons when a panel is still attached, so a
+     * closed Refit can leave the Refit button highlighted and appear to remain open.
+     */
+    private static void clearClosedRefitHighlight(CoreUIAPI core) throws Throwable {
+        Class<?> coreClass = loadVanilla(core, "com.fs.starfarer.ui.newui.oOOo");
+        Object buttons;
+        Class<?> buttonClass;
+        Class<?> buttonsClass;
+        if (coreClass != null && coreClass.isInstance(core)) {
+            Class<?> panelClass = loadVanilla(core, "com.fs.starfarer.ui.z");
+            Object current = PUBLIC_LOOKUP.findVirtual(coreClass, "getCurrentTab",
+                    MethodType.methodType(panelClass)).invoke(core);
+            if (current != null) return;
+            buttonsClass = loadVanilla(core, "com.fs.starfarer.ui.newui.X");
+            buttonClass = loadVanilla(core, "com.fs.starfarer.ui.n");
+        } else {
+            // Alternate implementations used outside the game expose the same public methods.
+            buttonsClass = null;
+            buttonClass = null;
+            try {
+                PUBLIC_LOOKUP.findVirtual(core.getClass(), "getButtons", MethodType.methodType(Object.class));
+            } catch (NoSuchMethodException | IllegalAccessException e) {
+                return;
+            }
+            if (optionalGetter(core, "getCurrentTab", "com.fs.starfarer.ui.z") != null) return;
+        }
+        buttons = PUBLIC_LOOKUP.findVirtual(coreClass != null && coreClass.isInstance(core) ? coreClass : core.getClass(),
+                "getButtons", MethodType.methodType(buttonsClass != null ? buttonsClass : Object.class)).invoke(core);
+        if (buttons == null) return;
+        if (buttonsClass == null) buttonsClass = buttons.getClass();
+        Object map = PUBLIC_LOOKUP.findVirtual(buttonsClass, "getButtons",
+                MethodType.methodType(Map.class)).invoke(buttons);
+        if (!(map instanceof Map<?, ?>)) return;
+        for (Object button : ((Map<?, ?>) map).values()) {
+            if (button == null) continue;
+            Class<?> bc = buttonClass != null ? buttonClass : button.getClass();
+            PUBLIC_LOOKUP.findVirtual(bc, "unhighlight", MethodType.methodType(void.class)).invoke(button);
+        }
+    }
+
+    /** Vanilla's base dialog class; CoreUIV2 overrides its dismiss() to show Refit prompts. */
+    private static Class<?> nativeDialogBase(Class<?> cls) {
+        for (Class<?> c = cls.getSuperclass(); c != null; c = c.getSuperclass()) {
+            if ("com.fs.starfarer.ui.oo0O".equals(c.getName())) return c;
+        }
+        return null;
+    }
+
+    private static Class<?> loadVanilla(Object owner, String name) {
+        try {
+            return Class.forName(name, false, owner.getClass().getClassLoader());
+        } catch (ClassNotFoundException e) {
+            return null;
+        }
+    }
+
+    private static boolean hasGetter(Object target, String name) {
+        for (Class<?> c = target.getClass(); c != null; c = c.getSuperclass()) {
+            if ("com.fs.starfarer.coreui.refit.void".equals(c.getName())) return true;
+        }
+        try {
+            // Test and alternate implementations expose the same public Refit getter.
+            PUBLIC_LOOKUP.findVirtual(target.getClass(), name,
+                    MethodType.methodType(Object.class));
+            return true;
+        } catch (NoSuchMethodException | IllegalAccessException e) {
+            return false;
+        }
+    }
+
+    private static Object optionalGetter(Object target, String name, String vanillaReturnType) throws Throwable {
+        if (target == null) return null;
+        Class<?> rt = loadVanilla(target, vanillaReturnType);
+        if (rt != null) {
+            try {
+                return PUBLIC_LOOKUP.findVirtual(target.getClass(), name, MethodType.methodType(rt)).invoke(target);
+            } catch (NoSuchMethodException e) {
+                // Try the generic signature used by implementations outside vanilla.
+            }
+        }
+        try {
+            return PUBLIC_LOOKUP.findVirtual(target.getClass(), name, MethodType.methodType(Object.class)).invoke(target);
+        } catch (NoSuchMethodException e) {
+            return null;
+        }
+    }
+
+    private static void dismissRefitPopups(UIPanelAPI parent, CoreUIAPI core, Object refit) throws Throwable {
+        List<com.fs.starfarer.api.ui.UIComponentAPI> children = parent.getChildrenCopy2();
+        if (children == null) return;
+        for (com.fs.starfarer.api.ui.UIComponentAPI child : children) {
+            if (child == null || child == core) continue;
+            // Vanilla screens contain non-public components. Only inspect known dialog classes,
+            // and invoke their methods through the public class that declares them.
+            Class<?> dialogClass = null;
+            boolean warning = false;
+            for (Class<?> c = child.getClass(); c != null; c = c.getSuperclass()) {
+                if ("com.fs.starfarer.ui.newui.e".equals(c.getName())) warning = true;
+                if ("com.fs.starfarer.ui.impl.class".equals(c.getName())) dialogClass = c;
+            }
+            if (dialogClass != null) {
+                Class<?> base = loadVanilla(child, "com.fs.starfarer.ui.oo0O");
+                if (base != null) dialogClass = base;
+            } else {
+                try {
+                    // Alternate implementations expose a public generic delegate getter.
+                    PUBLIC_LOOKUP.findVirtual(child.getClass(), "getDelegate", MethodType.methodType(Object.class));
+                    dialogClass = child.getClass();
+                } catch (NoSuchMethodException | IllegalAccessException e) {
+                    // Non-public vanilla components, such as CampaignState$1, are not dialogs.
+                    continue;
+                }
+            }
+            if (dialogClass == null) continue;
+
+            Class<?> delegateType = loadVanilla(child, "com.fs.starfarer.ui.oo0O$o");
+            MethodHandle getter = null;
+            MethodHandle setter = null;
+            if (delegateType != null) {
+                try {
+                    getter = PUBLIC_LOOKUP.findVirtual(dialogClass, "getDelegate", MethodType.methodType(delegateType));
+                    setter = PUBLIC_LOOKUP.findVirtual(dialogClass, "setDelegate",
+                            MethodType.methodType(void.class, delegateType));
+                } catch (NoSuchMethodException e) {
+                    getter = null;
+                    setter = null;
+                }
+            }
+            if (getter == null) {
+                getter = PUBLIC_LOOKUP.findVirtual(dialogClass, "getDelegate", MethodType.methodType(Object.class));
+                setter = PUBLIC_LOOKUP.findVirtual(dialogClass, "setDelegate", MethodType.methodType(void.class, Object.class));
+            }
+            Object delegate = getter.invoke(child);
+            boolean related = delegate != null && (delegate == core || delegate == refit
+                    || delegate.getClass().getName().startsWith("com.fs.starfarer.ui.newui.oOOo$"));
+            if (!related && !(warning && parent == core)) continue;
+
+            // Detach the callback so closing the pop-up cannot reopen or save the denied Refit.
+            setter.invoke(child, (Object) null);
+            Class<?> dismissClass = dialogClass;
+            if ("com.fs.starfarer.ui.newui.e".equals(child.getClass().getName())) {
+                dismissClass = child.getClass();
+            } else {
+                for (Class<?> c = child.getClass(); c != null; c = c.getSuperclass()) {
+                    if ("com.fs.starfarer.ui.impl.class".equals(c.getName())) {
+                        dismissClass = c;
+                        break;
+                    }
+                }
+            }
+            PUBLIC_LOOKUP.findVirtual(dismissClass, "dismiss", MethodType.methodType(void.class, int.class))
+                    .invoke(child, 1);
+        }
+    }
+
+    /**
+     * True only when a real confirmation dialog is open over a managed CoreUI tab.
+     * CampaignState.isShowingDialog() also returns true for the CoreUI itself and for help pop-ups.
+     */
+    static boolean isConfirmationDialogOverCore(CampaignUIAPI ui) {
+        if (ui == null || !ui.isShowingDialog() || ui.getCurrentInteractionDialog() != null) return false;
+        try {
+            Class<?> type = loadVanilla(ui, "com.fs.starfarer.campaign.CampaignState$o");
+            Object dialogType = null;
+            boolean known = false;
+            if (type != null) {
+                try {
+                    dialogType = PUBLIC_LOOKUP.findVirtual(ui.getClass(), "getDialogType",
+                            MethodType.methodType(type)).invoke(ui);
+                    known = true;
+                } catch (NoSuchMethodException e) {
+                    known = false;
+                }
+            }
+            if (!known) {
+                try {
+                    dialogType = PUBLIC_LOOKUP.findVirtual(ui.getClass(), "getDialogType",
+                            MethodType.methodType(String.class)).invoke(ui);
+                    known = true;
+                } catch (NoSuchMethodException e) {
+                    known = false;
+                }
+            }
+            if (!known || dialogType == null) return false;
+            String name = dialogType instanceof Enum<?> ? ((Enum<?>) dialogType).name() : String.valueOf(dialogType);
+            return "MESSAGE".equals(name) || "MESSAGE_WITH_ACTION".equals(name);
+        } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandles.invoke() declares throws Throwable
+            log.warn("Multiplayer: could not read campaign dialog type: " + t);
+            return false;
+        }
+    }
+
+
+    // ------------------------------------------------------------------ Mid-Line Option Vote Colors & Comm Directory Bridge
+
+    public static final class ScrapedCommDirButton {
+        public final CommDirEntrySnapshot entry;
+        public final Object button;
+
+        public ScrapedCommDirButton(CommDirEntrySnapshot entry, Object button) {
+            this.entry = entry;
+            this.button = button;
+        }
+    }
+
+    /**
+     * Applies per-player mid-line highlight colors to the trailing " [Name1, Name2]" vote tag
+     * on a native OptionPanelAPI button while leaving the vanilla option text in its normal color.
+     * Uses com.fs.starfarer.ui.n.getRendererStandard() -> com.fs.starfarer.ui.o0o0.OÒ0000() ->
+     * com.fs.graphics.A.C (all public methods via MethodHandles.publicLookup()).
+     */
+    public static boolean applyOptionVoteHighlights(InteractionDialogAPI dialog, Object optionId,
+            List<VoterEntry> voters) {
+        if (dialog == null || optionId == null || dialog.getOptionPanel() == null) return false;
+        Map<?, ?> buttonMap = getOptionButtonMap(dialog.getOptionPanel());
+        if (buttonMap == null || buttonMap.isEmpty()) return false;
+
+        Object targetBtn = null;
+        for (Map.Entry<?, ?> e : buttonMap.entrySet()) {
+            Object item = e.getValue();
+            Object data = HostDialogMirrorBridge.extractOptionData(item);
+            if (optionId.equals(data) || optionId.equals(item)) {
+                targetBtn = e.getKey();
+                break;
+            }
+        }
+        if (targetBtn == null) return false;
+
+        try {
+            Class<?> o0o0Class = loadVanilla(targetBtn, "com.fs.starfarer.ui.o0o0");
+            Class<?> cClass = loadVanilla(targetBtn, "com.fs.graphics.A.C");
+            if (o0o0Class == null || cClass == null) return false;
+
+            Object renderer = PUBLIC_LOOKUP.findVirtual(targetBtn.getClass(), "getRendererStandard",
+                    MethodType.methodType(o0o0Class)).invoke(targetBtn);
+            if (renderer == null) return false;
+
+            Object textRenderer = PUBLIC_LOOKUP.findVirtual(o0o0Class, "O\u00D20000",
+                    MethodType.methodType(cClass)).invoke(renderer);
+            if (textRenderer == null) return false;
+
+            if (voters == null || voters.isEmpty()) {
+                PUBLIC_LOOKUP.findVirtual(cClass, "\u00D4O0000",
+                        MethodType.methodType(void.class)).invoke(textRenderer);
+                PUBLIC_LOOKUP.findVirtual(cClass, "o00000",
+                        MethodType.methodType(void.class, Color[].class)).invoke(textRenderer, (Color[]) null);
+                return true;
+            }
+
+            String renderedText = (String) PUBLIC_LOOKUP.findVirtual(cClass, "public",
+                    MethodType.methodType(String.class)).invoke(textRenderer);
+            VoteHighlightPlan plan = SharedScreenSyncProtocol.computeVoteHighlightPlan(renderedText, voters);
+            if (plan == null) return false;
+
+            Color[] colors = new Color[voters.size()];
+            for (int i = 0; i < voters.size(); i++) {
+                colors[i] = CommDirectoryPortraitBadgePlugin.resolveVoterColor(voters.get(i));
+            }
+            PUBLIC_LOOKUP.findVirtual(cClass, "o00000",
+                    MethodType.methodType(void.class, boolean[].class)).invoke(textRenderer, plan.mask);
+            PUBLIC_LOOKUP.findVirtual(cClass, "o00000",
+                    MethodType.methodType(void.class, int[].class)).invoke(textRenderer, plan.colorIndices);
+            PUBLIC_LOOKUP.findVirtual(cClass, "o00000",
+                    MethodType.methodType(void.class, Color[].class)).invoke(textRenderer, colors);
+            PUBLIC_LOOKUP.findVirtual(cClass, "o00000",
+                    MethodType.methodType(void.class, float.class, boolean.class)).invoke(textRenderer, 1f, true);
+            return true;
+        } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandles.invoke() declares throws Throwable
+            log.debug("Multiplayer: applyOptionVoteHighlights skipped: " + t.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Finds the active vanilla Comm Directory popup (com.fs.starfarer.ui.newui.V) attached to
+     * the Host's InteractionDialogAPI, or null if no Comm Directory popup is currently open.
+     */
+    public static Object findActiveCommDirectoryPopup(InteractionDialogAPI dialog) {
+        if (dialog == null) return null;
+        Object found = findCommDirInSubtree(dialog, 0);
+        if (found != null) return found;
+        try {
+            Object parent = optionalGetter(dialog, "getParent", "com.fs.starfarer.ui.z");
+            if (parent != null) {
+                found = findCommDirInSubtree(parent, 0);
+                if (found != null) return found;
+            }
+        } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandles.invoke() declares throws Throwable
+            log.debug("Multiplayer: findActiveCommDirectoryPopup parent probe skipped: " + t.getMessage());
+        }
+        return null;
+    }
+
+    private static Object findCommDirInSubtree(Object node, int depth) {
+        if (node == null || depth > 2) return null;
+        Object childrenObj = invokeZeroArg(node, "getChildrenCopy");
+        if (!(childrenObj instanceof List<?>)) {
+            childrenObj = invokeZeroArg(node, "getChildrenCopy2");
+        }
+        if (!(childrenObj instanceof List<?>)) return null;
+        for (Object child : (List<?>) childrenObj) {
+            if (child == null) continue;
+            if ("com.fs.starfarer.ui.newui.V".equals(child.getClass().getName())) {
+                if (!isDialogFadingOrFadedOut(child)) return child;
+            }
+            Object nested = findCommDirInSubtree(child, depth + 1);
+            if (nested != null) return nested;
+        }
+        return null;
+    }
+
+    private static boolean isDialogFadingOrFadedOut(Object uiObj) {
+        if (uiObj == null) return true;
+        try {
+            Class<?> faderCls = loadVanilla(uiObj, "com.fs.graphics.util.Fader");
+            if (faderCls == null) return false;
+            Object fader = PUBLIC_LOOKUP.findVirtual(uiObj.getClass(), "getFader",
+                    MethodType.methodType(faderCls)).invoke(uiObj);
+            if (fader == null) return false;
+            boolean fadingOut = (boolean) PUBLIC_LOOKUP.findVirtual(faderCls, "isFadingOut",
+                    MethodType.methodType(boolean.class)).invoke(fader);
+            boolean fadedOut = (boolean) PUBLIC_LOOKUP.findVirtual(faderCls, "isFadedOut",
+                    MethodType.methodType(boolean.class)).invoke(fader);
+            return fadingOut || fadedOut;
+        } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandles.invoke() declares throws Throwable
+            log.debug("Multiplayer: fader check skipped: " + t.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Scrapes the visible PERSON contact buttons from an open vanilla Comm Directory popup (V).
+     */
+    public static List<ScrapedCommDirButton> scrapeCommDirectoryButtons(Object commDirPopup) {
+        List<ScrapedCommDirButton> out = new ArrayList<ScrapedCommDirButton>();
+        if (commDirPopup == null) return out;
+        Object inner = null;
+        try {
+            inner = optionalGetter(commDirPopup, "getInnerPanel", "com.fs.starfarer.ui.z");
+        } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandles.invoke() declares throws Throwable
+            log.debug("Multiplayer: getInnerPanel skipped: " + t.getMessage());
+        }
+        if (inner == null) inner = commDirPopup;
+        List<Object> grids = new ArrayList<Object>();
+        collectByClassName(inner, "com.fs.starfarer.coreui.x", grids, 0);
+
+        Class<?> oo0oCls = loadVanilla(commDirPopup, "com.fs.starfarer.ui.OO0o");
+        if (oo0oCls == null) return out;
+
+        for (Object grid : grids) {
+            if (out.size() >= SharedScreenSyncProtocol.MAX_COMM_DIR_ENTRIES) break;
+            Object itemsObj = invokeZeroArg(grid, "getItems");
+            if (!(itemsObj instanceof List<?>)) continue;
+            MethodHandle getDataMh;
+            try {
+                getDataMh = PUBLIC_LOOKUP.findVirtual(grid.getClass(), "getData",
+                        MethodType.methodType(Object.class, oo0oCls));
+            } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandles lookup on optional vanilla grid class
+                log.debug("Multiplayer: coreui.x.getData lookup skipped: " + t.getMessage());
+                continue;
+            }
+            for (Object item : (List<?>) itemsObj) {
+                if (out.size() >= SharedScreenSyncProtocol.MAX_COMM_DIR_ENTRIES) break;
+                if (item == null) continue;
+                Object data;
+                try {
+                    data = getDataMh.invoke(grid, item);
+                } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandles.invoke() declares throws Throwable
+                    continue;
+                }
+                if (!(data instanceof CommDirectoryEntryAPI)) continue;
+                CommDirectoryEntryAPI entry = (CommDirectoryEntryAPI) data;
+                if (entry.getType() != CommDirectoryEntryAPI.EntryType.PERSON) continue;
+                Object ed = entry.getEntryData();
+                if (!(ed instanceof PersonAPI)) continue;
+                PersonAPI p = (PersonAPI) ed;
+                String pid = p.getId() != null ? p.getId().trim() : "";
+                if (pid.isEmpty()) continue;
+                String name = p.getNameString() != null ? p.getNameString() : "";
+                String rank = p.getRank() != null ? p.getRank().trim() : "";
+                String post = p.getPost() != null ? p.getPost().trim() : "";
+                String rankAndPost;
+                if (!rank.isEmpty() && !post.isEmpty()) {
+                    rankAndPost = rank + ", " + post;
+                } else {
+                    rankAndPost = !post.isEmpty() ? post : rank;
+                }
+                String factionId = p.getFaction() != null && p.getFaction().getId() != null ? p.getFaction().getId() : "";
+                String factionName = p.getFaction() != null && p.getFaction().getDisplayName() != null
+                        ? p.getFaction().getDisplayName() : "";
+                String portrait = p.getPortraitSprite() != null ? p.getPortraitSprite() : "";
+                boolean important = p.getImportance() != null
+                        && p.getImportance() != com.fs.starfarer.api.campaign.PersonImportance.VERY_LOW
+                        && p.getImportance() != com.fs.starfarer.api.campaign.PersonImportance.LOW;
+                CommDirEntrySnapshot snap = new CommDirEntrySnapshot(
+                        pid, name, rankAndPost, factionId, factionName, portrait, important);
+                out.add(new ScrapedCommDirButton(snap, item));
+            }
+        }
+        return out;
+    }
+
+    private static void collectByClassName(Object node, String className, List<Object> out, int depth) {
+        if (node == null || depth > 5) return;
+        if (className.equals(node.getClass().getName())) {
+            out.add(node);
+            return;
+        }
+        Object childrenObj = invokeZeroArg(node, "getChildrenCopy");
+        if (childrenObj instanceof List<?>) {
+            for (Object child : (List<?>) childrenObj) {
+                collectByClassName(child, className, out, depth + 1);
+            }
+        }
+    }
+
+    /**
+     * Returns the UIPanelAPI backing a custom-panel button (com.fs.starfarer.ui.n.getButtonPanel()),
+     * such as each contact card (OoOO) inside the vanilla Comm Directory popup.
+     */
+    public static UIPanelAPI getButtonPanel(Object buttonObj) {
+        if (buttonObj == null) return null;
+        try {
+            Class<?> iface = loadVanilla(buttonObj, "com.fs.starfarer.ui.Stringnew$o");
+            if (iface == null) return null;
+            Object panel = PUBLIC_LOOKUP.findVirtual(buttonObj.getClass(), "getButtonPanel",
+                    MethodType.methodType(iface)).invoke(buttonObj);
+            return panel instanceof UIPanelAPI ? (UIPanelAPI) panel : null;
+        } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandles.invoke() declares throws Throwable
+            log.debug("Multiplayer: getButtonPanel skipped: " + t.getMessage());
+            return null;
+        }
+    }
+
 }

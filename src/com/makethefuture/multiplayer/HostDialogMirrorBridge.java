@@ -16,12 +16,17 @@ import org.apache.log4j.Logger;
 import com.fs.starfarer.api.campaign.InteractionDialogAPI;
 import com.fs.starfarer.api.campaign.OptionPanelAPI;
 import com.fs.starfarer.api.campaign.SectorEntityToken;
+import com.fs.starfarer.api.characters.PersonAPI;
+import com.fs.starfarer.api.ui.CustomPanelAPI;
+import com.fs.starfarer.api.ui.UIPanelAPI;
 import com.fs.starfarer.api.ui.ButtonAPI;
 
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.DialogOption;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.DialogSnapshot;
+import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.CommDirEntrySnapshot;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.DialogueMirrorState;
+import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.VoterEntry;
 
 /**
  * Bytecode-verified Host-side bridge for scraping live InteractionDialogAPI state
@@ -60,16 +65,35 @@ public final class HostDialogMirrorBridge {
         public final String entityName;
         public final String prompt;
         public final String marketId;
+        public final String activePersonId;
+        public final String activePersonName;
+        public final String activePersonPortrait;
+        public final boolean commDirOpen;
+        public final List<CommDirEntrySnapshot> commDirEntries;
         public final List<String> paragraphs;
         public final List<ScrapedOption> options;
         public final String fingerprint;
 
         public ScrapedDialog(String entityId, String entityName, String prompt, String marketId,
                 List<String> paragraphs, List<ScrapedOption> options, String fingerprint) {
+            this(entityId, entityName, prompt, marketId, "", "", "", false,
+                    Collections.<CommDirEntrySnapshot>emptyList(), paragraphs, options, fingerprint);
+        }
+
+        public ScrapedDialog(String entityId, String entityName, String prompt, String marketId,
+                String activePersonId, String activePersonName, String activePersonPortrait,
+                boolean commDirOpen, List<CommDirEntrySnapshot> commDirEntries,
+                List<String> paragraphs, List<ScrapedOption> options, String fingerprint) {
             this.entityId = entityId == null ? "" : entityId;
             this.entityName = entityName == null ? "" : entityName;
             this.prompt = prompt == null ? "" : prompt;
             this.marketId = marketId == null ? "" : marketId;
+            this.activePersonId = activePersonId == null ? "" : activePersonId;
+            this.activePersonName = activePersonName == null ? "" : activePersonName;
+            this.activePersonPortrait = activePersonPortrait == null ? "" : activePersonPortrait;
+            this.commDirOpen = commDirOpen;
+            this.commDirEntries = commDirEntries == null ? Collections.<CommDirEntrySnapshot>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<CommDirEntrySnapshot>(commDirEntries));
             this.paragraphs = paragraphs == null ? Collections.<String>emptyList()
                     : Collections.unmodifiableList(new ArrayList<String>(paragraphs));
             this.options = options == null ? Collections.<ScrapedOption>emptyList()
@@ -95,6 +119,9 @@ public final class HostDialogMirrorBridge {
     // Maps wire optionId -> original vanilla tooltip before "Suggested by: ..." suffix
     private final Map<String, String> originalTooltipById = new LinkedHashMap<String, String>();
     private String lastFingerprint = null;
+    private Object trackedCommDirPopup = null;
+    private final Map<String, CommDirectoryPortraitBadgePlugin> hostCommDirBadges =
+            new LinkedHashMap<String, CommDirectoryPortraitBadgePlugin>();
 
     public synchronized void reset() {
         optionDataById.clear();
@@ -102,6 +129,8 @@ public final class HostDialogMirrorBridge {
         lastAppliedTaggedLabel.clear();
         originalTooltipById.clear();
         lastFingerprint = null;
+        trackedCommDirPopup = null;
+        hostCommDirBadges.clear();
     }
 
     public synchronized String getLastFingerprint() {
@@ -135,9 +164,26 @@ public final class HostDialogMirrorBridge {
             paragraphs = Collections.singletonList("Host is speaking with " + entityName + ".");
         }
 
+        PersonAPI activePerson = target != null ? target.getActivePerson() : null;
+        String activePersonId = (activePerson != null && activePerson.getId() != null) ? activePerson.getId() : "";
+        String activePersonName = (activePerson != null && activePerson.getNameString() != null) ? activePerson.getNameString() : "";
+        String activePersonPortrait = (activePerson != null && activePerson.getPortraitSprite() != null) ? activePerson.getPortraitSprite() : "";
+
+        Object commPopup = VanillaScreenRefreshBridge.findActiveCommDirectoryPopup(dialog);
+        boolean commDirOpen = commPopup != null;
+        List<CommDirEntrySnapshot> commDirEntries = new ArrayList<CommDirEntrySnapshot>();
+        if (commDirOpen) {
+            for (VanillaScreenRefreshBridge.ScrapedCommDirButton b : VanillaScreenRefreshBridge.scrapeCommDirectoryButtons(commPopup)) {
+                commDirEntries.add(b.entry);
+            }
+        }
+
         List<ScrapedOption> scrapedOptions = scrapeOptions(dialog.getOptionPanel());
-        String fingerprint = computeFingerprint(entityId, entityName, prompt, marketId, paragraphs, scrapedOptions);
-        return new ScrapedDialog(entityId, entityName, prompt, marketId, paragraphs, scrapedOptions, fingerprint);
+        String fingerprint = computeFingerprint(entityId, entityName, prompt, marketId,
+                activePersonId, paragraphs, scrapedOptions);
+        return new ScrapedDialog(entityId, entityName, prompt, marketId,
+                activePersonId, activePersonName, activePersonPortrait,
+                commDirOpen, commDirEntries, paragraphs, scrapedOptions, fingerprint);
     }
 
     /**
@@ -189,8 +235,53 @@ public final class HostDialogMirrorBridge {
                 combinedTip = origTip.isEmpty() ? voteLine : (origTip + "\n" + voteLine);
             }
 
+            List<VoterEntry> voters = state.getVoterEntriesForOption(opt.id);
             if (VanillaScreenRefreshBridge.annotateNativeDialogOption(dialog, realData, formatted, combinedTip)) {
+                VanillaScreenRefreshBridge.applyOptionVoteHighlights(dialog, realData, voters);
                 lastAppliedTaggedLabel.put(realData, formatted);
+                updated++;
+            }
+        }
+        updated += applyCommDirBadgesToHostDialog(dialog, state);
+        return updated;
+    }
+
+    /**
+     * Attaches and updates compact colored '*' vote marks (and colored hover tooltips) on
+     * each contact portrait inside the Host's native Comm Directory popup (V).
+     */
+    public synchronized int applyCommDirBadgesToHostDialog(InteractionDialogAPI dialog, DialogueMirrorState state) {
+        if (dialog == null || state == null || !state.isActive()) return 0;
+        Object commPopup = VanillaScreenRefreshBridge.findActiveCommDirectoryPopup(dialog);
+        if (commPopup == null) {
+            trackedCommDirPopup = null;
+            hostCommDirBadges.clear();
+            return 0;
+        }
+        if (commPopup != trackedCommDirPopup) {
+            trackedCommDirPopup = commPopup;
+            hostCommDirBadges.clear();
+        }
+        List<VanillaScreenRefreshBridge.ScrapedCommDirButton> buttons =
+                VanillaScreenRefreshBridge.scrapeCommDirectoryButtons(commPopup);
+        int updated = 0;
+        for (VanillaScreenRefreshBridge.ScrapedCommDirButton sb : buttons) {
+            String pid = sb.entry.personId;
+            List<VoterEntry> voters = state.getVoterEntriesForOption(sb.entry.voteOptionId());
+            CommDirectoryPortraitBadgePlugin badge = hostCommDirBadges.get(pid);
+            if (badge == null) {
+                UIPanelAPI cardPanel = VanillaScreenRefreshBridge.getButtonPanel(sb.button);
+                if (cardPanel != null) {
+                    badge = new CommDirectoryPortraitBadgePlugin(voters);
+                    CustomPanelAPI overlay = CommDirectoryPortraitBadgePlugin.createHostPortraitOverlay(badge);
+                    if (overlay != null) {
+                        cardPanel.addComponent(overlay).inTL(2f, 2f);
+                        hostCommDirBadges.put(pid, badge);
+                        updated++;
+                    }
+                }
+            } else {
+                badge.setVoters(voters);
                 updated++;
             }
         }
@@ -323,7 +414,7 @@ public final class HostDialogMirrorBridge {
     }
 
     /** Extracts optionData from vanilla com.fs.starfarer.ui.newui.O$Oo (field Ö00000 / getter new()). */
-    private static Object extractOptionData(Object item) {
+    static Object extractOptionData(Object item) {
         if (item == null) return null;
         if (item instanceof DialogOption) return ((DialogOption) item).id;
         Class<?> cls = item.getClass();
@@ -381,9 +472,15 @@ public final class HostDialogMirrorBridge {
 
     public static String computeFingerprint(String entityId, String entityName, String prompt,
             String marketId, List<String> paragraphs, List<ScrapedOption> options) {
+        return computeFingerprint(entityId, entityName, prompt, marketId, "", paragraphs, options);
+    }
+
+    public static String computeFingerprint(String entityId, String entityName, String prompt,
+            String marketId, String activePersonId, List<String> paragraphs, List<ScrapedOption> options) {
         StringBuilder sb = new StringBuilder(256);
         sb.append(entityId).append('|').append(entityName).append('|')
-          .append(prompt).append('|').append(marketId).append("||P:");
+          .append(prompt).append('|').append(marketId).append('|')
+          .append(activePersonId == null ? "" : activePersonId).append("||P:");
         if (paragraphs != null) {
             for (String p : paragraphs) {
                 sb.append(p == null ? "" : p).append('\u001F');

@@ -794,6 +794,95 @@ public final class SharedScreenSyncProtocol {
 
     // ------------------------------------------------------------------ Shared Station & NPC Dialogue Mirroring
 
+    public static final int MAX_COMM_DIR_ENTRIES = 32;
+    public static final String COMM_DIR_OPTION_PREFIX = "commdir:";
+
+    public static final class VoterEntry {
+        public final String peerId;
+        public final String displayName;
+
+        public VoterEntry(String peerId, String displayName) {
+            this.peerId = peerId == null ? "" : peerId.trim();
+            this.displayName = displayName == null ? "" : displayName.trim();
+        }
+    }
+
+    public static final class VoteHighlightPlan {
+        public final boolean[] mask;
+        public final int[] colorIndices;
+        public final List<VoterEntry> voters;
+
+        public VoteHighlightPlan(boolean[] mask, int[] colorIndices, List<VoterEntry> voters) {
+            this.mask = mask;
+            this.colorIndices = colorIndices;
+            this.voters = voters == null ? Collections.<VoterEntry>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<VoterEntry>(voters));
+        }
+    }
+
+    /**
+     * Pure: computes exact per-character highlight mask and 0-based voter color indices for a
+     * rendered option string ending in " [Name1, Name2]". Highlights ONLY the trailing player
+     * names inside the bracket tag, never matching earlier words in the vanilla option text.
+     */
+    public static VoteHighlightPlan computeVoteHighlightPlan(String renderedText, List<VoterEntry> voters) {
+        if (renderedText == null || renderedText.isEmpty() || voters == null || voters.isEmpty()) {
+            return null;
+        }
+        String clean = renderedText.replace("\n", "");
+        StringBuilder suffix = new StringBuilder(" [");
+        for (int i = 0; i < voters.size(); i++) {
+            if (i > 0) suffix.append(", ");
+            VoterEntry v = voters.get(i);
+            suffix.append(v != null && !v.displayName.isEmpty() ? v.displayName : "Player");
+        }
+        suffix.append("]");
+        String expectedSuffix = suffix.toString();
+        int suffixStart = clean.lastIndexOf(expectedSuffix);
+        if (suffixStart < 0) return null;
+
+        boolean[] mask = new boolean[clean.length()];
+        int[] colorIdx = new int[clean.length()];
+        int cursor = suffixStart + 2; // skip " ["
+        for (int i = 0; i < voters.size(); i++) {
+            if (i > 0) cursor += 2; // skip ", "
+            VoterEntry v = voters.get(i);
+            String name = (v != null && !v.displayName.isEmpty()) ? v.displayName : "Player";
+            int end = Math.min(clean.length(), cursor + name.length());
+            for (int c = cursor; c < end; c++) {
+                mask[c] = true;
+                colorIdx[c] = i;
+            }
+            cursor = end;
+        }
+        return new VoteHighlightPlan(mask, colorIdx, voters);
+    }
+
+    public static final class CommDirEntrySnapshot {
+        public final String personId;
+        public final String name;
+        public final String rankAndPost;
+        public final String factionId;
+        public final String factionName;
+        public final String portraitSprite;
+        public final boolean important;
+
+        public CommDirEntrySnapshot(String personId, String name, String rankAndPost,
+                String factionId, String factionName, String portraitSprite, boolean important) {
+            this.personId = personId == null ? "" : personId.trim();
+            this.name = name == null ? "" : name.trim();
+            this.rankAndPost = rankAndPost == null ? "" : rankAndPost.trim();
+            this.factionId = factionId == null ? "" : factionId.trim();
+            this.factionName = factionName == null ? "" : factionName.trim();
+            this.portraitSprite = portraitSprite == null ? "" : portraitSprite.trim();
+            this.important = important;
+        }
+
+        public String voteOptionId() {
+            return COMM_DIR_OPTION_PREFIX + personId;
+        }
+    }
+
     public static final class DialogOption {
         public final String id;
         public final String baseLabel;
@@ -819,15 +908,30 @@ public final class SharedScreenSyncProtocol {
         public final List<DialogOption> options;
         public final String marketId;
         public final String activeSubmarketId;
+        public final String activePersonId;
+        public final String activePersonName;
+        public final String activePersonPortrait;
+        public final boolean commDirOpen;
+        public final List<CommDirEntrySnapshot> commDirEntries;
 
         public DialogSnapshot(int epoch, boolean active, String entityId, String entityName,
                 String prompt, boolean npcDialogHold, List<String> paragraphs, List<DialogOption> options) {
-            this(epoch, active, entityId, entityName, prompt, npcDialogHold, paragraphs, options, "", "");
+            this(epoch, active, entityId, entityName, prompt, npcDialogHold, paragraphs, options,
+                    "", "", "", "", "", false, Collections.<CommDirEntrySnapshot>emptyList());
         }
 
         public DialogSnapshot(int epoch, boolean active, String entityId, String entityName,
                 String prompt, boolean npcDialogHold, List<String> paragraphs, List<DialogOption> options,
                 String marketId, String activeSubmarketId) {
+            this(epoch, active, entityId, entityName, prompt, npcDialogHold, paragraphs, options,
+                    marketId, activeSubmarketId, "", "", "", false, Collections.<CommDirEntrySnapshot>emptyList());
+        }
+
+        public DialogSnapshot(int epoch, boolean active, String entityId, String entityName,
+                String prompt, boolean npcDialogHold, List<String> paragraphs, List<DialogOption> options,
+                String marketId, String activeSubmarketId,
+                String activePersonId, String activePersonName, String activePersonPortrait,
+                boolean commDirOpen, List<CommDirEntrySnapshot> commDirEntries) {
             this.epoch = epoch;
             this.active = active;
             this.entityId = entityId == null ? "" : entityId;
@@ -840,6 +944,12 @@ public final class SharedScreenSyncProtocol {
                     : Collections.unmodifiableList(new ArrayList<DialogOption>(options));
             this.marketId = marketId == null ? "" : marketId.trim();
             this.activeSubmarketId = activeSubmarketId == null ? "" : activeSubmarketId.trim();
+            this.activePersonId = activePersonId == null ? "" : activePersonId.trim();
+            this.activePersonName = activePersonName == null ? "" : activePersonName.trim();
+            this.activePersonPortrait = activePersonPortrait == null ? "" : activePersonPortrait.trim();
+            this.commDirOpen = commDirOpen;
+            this.commDirEntries = commDirEntries == null ? Collections.<CommDirEntrySnapshot>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<CommDirEntrySnapshot>(commDirEntries));
         }
 
         public boolean hasMarket() {
@@ -860,6 +970,22 @@ public final class SharedScreenSyncProtocol {
             m.put("hold", npcDialogHold ? "1" : "0");
             if (!marketId.isEmpty()) m.put("marketId", marketId);
             if (!activeSubmarketId.isEmpty()) m.put("submarketId", activeSubmarketId);
+            if (!activePersonId.isEmpty()) m.put("apId", activePersonId);
+            if (!activePersonName.isEmpty()) m.put("apName", activePersonName);
+            if (!activePersonPortrait.isEmpty()) m.put("apPort", activePersonPortrait);
+            m.put("cdOpen", commDirOpen ? "1" : "0");
+            int cdCount = commDirOpen ? Math.min(commDirEntries.size(), MAX_COMM_DIR_ENTRIES) : 0;
+            m.put("cdCount", Integer.toString(cdCount));
+            for (int i = 0; i < cdCount; i++) {
+                CommDirEntrySnapshot c = commDirEntries.get(i);
+                m.put("cdId" + i, c.personId);
+                m.put("cdNm" + i, c.name);
+                if (!c.rankAndPost.isEmpty()) m.put("cdRp" + i, c.rankAndPost);
+                if (!c.factionId.isEmpty()) m.put("cdFid" + i, c.factionId);
+                if (!c.factionName.isEmpty()) m.put("cdFnm" + i, c.factionName);
+                if (!c.portraitSprite.isEmpty()) m.put("cdPt" + i, c.portraitSprite);
+                if (c.important) m.put("cdImp" + i, "1");
+            }
             int pCount = Math.min(paragraphs.size(), MAX_PARAGRAPHS);
             m.put("pCount", Integer.toString(pCount));
             for (int i = 0; i < pCount; i++) {
@@ -895,9 +1021,27 @@ public final class SharedScreenSyncProtocol {
                         m.getInt("oe" + i, 1) != 0,
                         m.get("ot" + i, "")));
             }
+            boolean cdOpen = m.getInt("cdOpen", 0) != 0;
+            int cdCount = cdOpen ? Math.max(0, Math.min(MAX_COMM_DIR_ENTRIES, m.getInt("cdCount", 0))) : 0;
+            List<CommDirEntrySnapshot> cdEntries = new ArrayList<CommDirEntrySnapshot>(cdCount);
+            for (int i = 0; i < cdCount; i++) {
+                String pid = m.get("cdId" + i, "");
+                if (!pid.isEmpty()) {
+                    cdEntries.add(new CommDirEntrySnapshot(
+                            pid,
+                            m.get("cdNm" + i, ""),
+                            m.get("cdRp" + i, ""),
+                            m.get("cdFid" + i, ""),
+                            m.get("cdFnm" + i, ""),
+                            m.get("cdPt" + i, ""),
+                            m.getInt("cdImp" + i, 0) != 0));
+                }
+            }
             return new DialogSnapshot(epoch, active, m.get("entityId", ""), m.get("entityName", ""),
                     m.get("prompt", ""), m.getInt("hold", 0) != 0, paras, opts,
-                    m.get("marketId", ""), m.get("submarketId", ""));
+                    m.get("marketId", ""), m.get("submarketId", ""),
+                    m.get("apId", ""), m.get("apName", ""), m.get("apPort", ""),
+                    cdOpen, cdEntries);
         }
     }
 
@@ -912,38 +1056,56 @@ public final class SharedScreenSyncProtocol {
     }
 
     /**
-     * Pure-Java dialogue mirror state machine managing dialogEpoch, option list,
-     * authenticated rider suggestions, inline player tag formatting, and Ride-Along-only targeting.
+     * Host-authoritative dialogue mirror & inline player suggestion tracker.
+     * Supports both native dialogue options and Comm Directory contact suggestions.
      */
     public static final class DialogueMirrorState {
         private int currentEpoch = 0;
         private boolean active = false;
         private DialogSnapshot snapshot = null;
         private final Map<String, DialogOption> optionById = new LinkedHashMap<String, DialogOption>();
-        // peerId -> optionId
+        private final Set<String> commDirOptionIds = new LinkedHashSet<String>();
+        // peerId -> optionId (one active suggestion per rider per dialog epoch)
         private final Map<String, String> peerSuggestedOption = new LinkedHashMap<String, String>();
         // peerId -> sanitized display name
         private final Map<String, String> peerDisplayName = new LinkedHashMap<String, String>();
 
         public synchronized int openOrAdvanceDialog(String entityId, String entityName, String prompt,
                 boolean npcDialogHold, List<String> paragraphs, List<DialogOption> options) {
-            return openOrAdvanceDialog(entityId, entityName, prompt, npcDialogHold, paragraphs, options, "", "");
+            return openOrAdvanceDialog(entityId, entityName, prompt, npcDialogHold, paragraphs, options,
+                    "", "", "", "", "", false, Collections.<CommDirEntrySnapshot>emptyList());
         }
 
         public synchronized int openOrAdvanceDialog(String entityId, String entityName, String prompt,
                 boolean npcDialogHold, List<String> paragraphs, List<DialogOption> options,
                 String marketId, String activeSubmarketId) {
+            return openOrAdvanceDialog(entityId, entityName, prompt, npcDialogHold, paragraphs, options,
+                    marketId, activeSubmarketId, "", "", "", false, Collections.<CommDirEntrySnapshot>emptyList());
+        }
+
+        public synchronized int openOrAdvanceDialog(String entityId, String entityName, String prompt,
+                boolean npcDialogHold, List<String> paragraphs, List<DialogOption> options,
+                String marketId, String activeSubmarketId,
+                String activePersonId, String activePersonName, String activePersonPortrait,
+                boolean commDirOpen, List<CommDirEntrySnapshot> commDirEntries) {
             currentEpoch++;
             active = true;
             peerSuggestedOption.clear();
             optionById.clear();
+            commDirOptionIds.clear();
             if (options != null) {
                 for (DialogOption o : options) {
                     if (o != null && !o.id.isEmpty()) optionById.put(o.id, o);
                 }
             }
+            if (commDirOpen && commDirEntries != null) {
+                for (CommDirEntrySnapshot c : commDirEntries) {
+                    if (c != null && !c.personId.isEmpty()) commDirOptionIds.add(c.voteOptionId());
+                }
+            }
             snapshot = new DialogSnapshot(currentEpoch, true, entityId, entityName, prompt,
-                    npcDialogHold, paragraphs, options, marketId, activeSubmarketId);
+                    npcDialogHold, paragraphs, options, marketId, activeSubmarketId,
+                    activePersonId, activePersonName, activePersonPortrait, commDirOpen, commDirEntries);
             return currentEpoch;
         }
 
@@ -954,7 +1116,58 @@ public final class SharedScreenSyncProtocol {
             String sId = activeSubmarketId == null ? "" : activeSubmarketId.trim();
             if (mId.equals(snapshot.marketId) && sId.equals(snapshot.activeSubmarketId)) return false;
             snapshot = new DialogSnapshot(snapshot.epoch, true, snapshot.entityId, snapshot.entityName,
-                    snapshot.prompt, snapshot.npcDialogHold, snapshot.paragraphs, snapshot.options, mId, sId);
+                    snapshot.prompt, snapshot.npcDialogHold, snapshot.paragraphs, snapshot.options, mId, sId,
+                    snapshot.activePersonId, snapshot.activePersonName, snapshot.activePersonPortrait,
+                    snapshot.commDirOpen, snapshot.commDirEntries);
+            return true;
+        }
+
+        /**
+         * Updates Comm Directory popup visibility and contacts on the current snapshot without
+         * resetting dialogue option votes. Clears stale comm-directory votes when closed.
+         */
+        public synchronized boolean updateCommDirState(boolean commDirOpen, List<CommDirEntrySnapshot> entries) {
+            if (!active || snapshot == null) return false;
+            List<CommDirEntrySnapshot> list = (commDirOpen && entries != null)
+                    ? entries : Collections.<CommDirEntrySnapshot>emptyList();
+            boolean changed = (commDirOpen != snapshot.commDirOpen)
+                    || !sameCommDirEntries(snapshot.commDirEntries, list);
+            if (!changed) return false;
+
+            commDirOptionIds.clear();
+            if (commDirOpen) {
+                for (CommDirEntrySnapshot c : list) {
+                    if (c != null && !c.personId.isEmpty()) commDirOptionIds.add(c.voteOptionId());
+                }
+            }
+            // Clear any peer vote pointing at a comm-dir entry that is no longer open/present
+            java.util.Iterator<Map.Entry<String, String>> it = peerSuggestedOption.entrySet().iterator();
+            while (it.hasNext()) {
+                String oid = it.next().getValue();
+                if (oid != null && oid.startsWith(COMM_DIR_OPTION_PREFIX) && !commDirOptionIds.contains(oid)) {
+                    it.remove();
+                }
+            }
+            snapshot = new DialogSnapshot(snapshot.epoch, true, snapshot.entityId, snapshot.entityName,
+                    snapshot.prompt, snapshot.npcDialogHold, snapshot.paragraphs, snapshot.options,
+                    snapshot.marketId, snapshot.activeSubmarketId,
+                    snapshot.activePersonId, snapshot.activePersonName, snapshot.activePersonPortrait,
+                    commDirOpen, list);
+            return true;
+        }
+
+        private static boolean sameCommDirEntries(List<CommDirEntrySnapshot> a, List<CommDirEntrySnapshot> b) {
+            if (a.size() != b.size()) return false;
+            for (int i = 0; i < a.size(); i++) {
+                CommDirEntrySnapshot x = a.get(i);
+                CommDirEntrySnapshot y = b.get(i);
+                if (!x.personId.equals(y.personId) || !x.name.equals(y.name)
+                        || !x.rankAndPost.equals(y.rankAndPost)
+                        || !x.portraitSprite.equals(y.portraitSprite)
+                        || x.important != y.important) {
+                    return false;
+                }
+            }
             return true;
         }
 
@@ -972,6 +1185,7 @@ public final class SharedScreenSyncProtocol {
             active = false;
             peerSuggestedOption.clear();
             optionById.clear();
+            commDirOptionIds.clear();
             snapshot = new DialogSnapshot(currentEpoch, false, "", "", "", false,
                     Collections.<String>emptyList(), Collections.<DialogOption>emptyList());
         }
@@ -1022,6 +1236,14 @@ public final class SharedScreenSyncProtocol {
                 peerSuggestedOption.remove(authenticatedPeerId);
                 return new SuggestResult(true, "Suggestion cleared.");
             }
+            if (optionId != null && optionId.startsWith(COMM_DIR_OPTION_PREFIX)) {
+                if (snapshot == null || !snapshot.commDirOpen || !commDirOptionIds.contains(optionId)) {
+                    return new SuggestResult(false, "Contact is not available in the comm directory.");
+                }
+                peerDisplayName.put(authenticatedPeerId, sanitizePlayerTag(rawPlayerName, authenticatedPeerId));
+                peerSuggestedOption.put(authenticatedPeerId, optionId);
+                return new SuggestResult(true, "Contact suggestion recorded.");
+            }
             DialogOption opt = optionId == null ? null : optionById.get(optionId);
             if (opt == null) {
                 return new SuggestResult(false, "Option does not exist in this dialogue.");
@@ -1034,15 +1256,24 @@ public final class SharedScreenSyncProtocol {
             return new SuggestResult(true, "Suggestion recorded.");
         }
 
-        public synchronized List<String> getSuggestersForOption(String optionId) {
+        public synchronized List<VoterEntry> getVoterEntriesForOption(String optionId) {
             if (optionId == null || optionId.isEmpty()) return Collections.emptyList();
-            List<String> names = new ArrayList<String>();
+            List<VoterEntry> voters = new ArrayList<VoterEntry>();
             for (Map.Entry<String, String> e : peerSuggestedOption.entrySet()) {
                 if (optionId.equals(e.getValue())) {
-                    String name = peerDisplayName.get(e.getKey());
-                    names.add(name != null ? name : e.getKey());
+                    String pid = e.getKey();
+                    String name = peerDisplayName.get(pid);
+                    voters.add(new VoterEntry(pid, name != null ? name : pid));
                 }
             }
+            return voters;
+        }
+
+        public synchronized List<String> getSuggestersForOption(String optionId) {
+            List<VoterEntry> voters = getVoterEntriesForOption(optionId);
+            if (voters.isEmpty()) return Collections.emptyList();
+            List<String> names = new ArrayList<String>(voters.size());
+            for (VoterEntry v : voters) names.add(v.displayName);
             return names;
         }
 
@@ -1065,12 +1296,23 @@ public final class SharedScreenSyncProtocol {
         public synchronized MultiplayerMessage buildSuggestSyncMessage() {
             MultiplayerMessage m = new MultiplayerMessage(DIALOG_SUGGEST_SYNC);
             m.put("epoch", Integer.toString(currentEpoch));
+            List<String> allIds = new ArrayList<String>(optionById.keySet());
+            allIds.addAll(commDirOptionIds);
             int idx = 0;
-            for (String optId : optionById.keySet()) {
-                List<String> names = getSuggestersForOption(optId);
-                if (!names.isEmpty()) {
+            for (String optId : allIds) {
+                List<VoterEntry> voters = getVoterEntriesForOption(optId);
+                if (!voters.isEmpty()) {
                     m.put("oid" + idx, optId);
-                    m.put("tag" + idx, String.join(", ", names));
+                    StringBuilder tag = new StringBuilder();
+                    m.put("vc" + idx, Integer.toString(voters.size()));
+                    for (int j = 0; j < voters.size(); j++) {
+                        VoterEntry v = voters.get(j);
+                        if (j > 0) tag.append(", ");
+                        tag.append(v.displayName);
+                        m.put("vp" + idx + "_" + j, v.peerId);
+                        m.put("vn" + idx + "_" + j, v.displayName);
+                    }
+                    m.put("tag" + idx, tag.toString());
                     idx++;
                 }
             }
@@ -1081,11 +1323,44 @@ public final class SharedScreenSyncProtocol {
         public static Map<String, String> parseSuggestSyncTags(MultiplayerMessage m) {
             Map<String, String> out = new LinkedHashMap<String, String>();
             if (m == null) return out;
-            int count = Math.max(0, Math.min(MAX_OPTIONS, m.getInt("count", 0)));
+            int max = MAX_OPTIONS + MAX_COMM_DIR_ENTRIES;
+            int count = Math.max(0, Math.min(max, m.getInt("count", 0)));
             for (int i = 0; i < count; i++) {
                 String oid = m.get("oid" + i, "");
                 String tag = m.get("tag" + i, "");
                 if (!oid.isEmpty() && !tag.isEmpty()) out.put(oid, tag);
+            }
+            return out;
+        }
+
+        public static Map<String, List<VoterEntry>> parseSuggestSyncVoters(MultiplayerMessage m) {
+            Map<String, List<VoterEntry>> out = new LinkedHashMap<String, List<VoterEntry>>();
+            if (m == null) return out;
+            int max = MAX_OPTIONS + MAX_COMM_DIR_ENTRIES;
+            int count = Math.max(0, Math.min(max, m.getInt("count", 0)));
+            for (int i = 0; i < count; i++) {
+                String oid = m.get("oid" + i, "");
+                if (oid.isEmpty()) continue;
+                int vc = Math.max(0, Math.min(16, m.getInt("vc" + i, 0)));
+                List<VoterEntry> voters = new ArrayList<VoterEntry>();
+                if (vc > 0) {
+                    for (int j = 0; j < vc; j++) {
+                        String pid = m.get("vp" + i + "_" + j, "");
+                        String name = m.get("vn" + i + "_" + j, "");
+                        if (!name.isEmpty()) {
+                            voters.add(new VoterEntry(pid, name));
+                        }
+                    }
+                } else {
+                    String tag = m.get("tag" + i, "");
+                    if (!tag.isEmpty()) {
+                        for (String part : tag.split(",")) {
+                            String trimmed = part.trim();
+                            if (!trimmed.isEmpty()) voters.add(new VoterEntry("", trimmed));
+                        }
+                    }
+                }
+                if (!voters.isEmpty()) out.put(oid, voters);
             }
             return out;
         }
