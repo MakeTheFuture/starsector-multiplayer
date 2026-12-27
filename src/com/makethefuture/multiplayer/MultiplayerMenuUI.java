@@ -1525,6 +1525,10 @@ public final class MultiplayerMenuUI {
         }
         saveProfileFromMenu(false);
         MultiplayerConfig.saveMenuSettings(formRole, host, port, pw, hp);
+        // Pin this window's choice in memory. saveMenuSettings only refreshes an existing pin, so a
+        // window that never hosted or joined stayed unpinned and re-read the other window's role/port
+        // from the shared saves/common/multiplayer_config.json.
+        MultiplayerConfig.pinWindowConnection(formRole, host, port, pw);
         MultiplayerHelperClient.setConfiguredPort(hp);
         MultiplayerSession.get().onMenuSettingsSaved();
     }
@@ -1598,6 +1602,10 @@ public final class MultiplayerMenuUI {
                 HostNewGameFlow.setHostingRoom(true);
                 hostedRoomCode = r.roomCode;
                 hostNote = "";
+                // A previous Guest join saved and pinned ROLE_OFFICER (and the guest's local port).
+                // Starting to host must switch this window back to Host, otherwise loading the hosted
+                // save connects to 127.0.0.1 as an officer instead of starting the Host server.
+                applyHostConnection(r);
                 if (pendingHostNewGame) {
                     pendingHostNewGame = false;
                     HostNewGameFlow.beginHeldNewGame();
@@ -1615,12 +1623,40 @@ public final class MultiplayerMenuUI {
                 hostNote = r.error == null || r.error.isEmpty() ? "Could not start hosting." : r.error;
                 hostNoteError = true;
             }
-        } else if ("host_stop".equals(action)) {
+        } else if ("stop".equals(action) || "host_stop".equals(action)) {
+            // MultiplayerHelperClient.hostStop() reports its result as "stop".
             HostNewGameFlow.setHostingRoom(false);
             hostedRoomCode = "";
             hostNote = r.ok ? "Hosting stopped." : clean(r.error);
             hostNoteError = !r.ok;
         }
+    }
+
+    /** Saves and pins this window as Host, on the port the Multiplayer Helper forwards guests to. */
+    private void applyHostConnection(MultiplayerHelperClient.ActionResult r) {
+        int port = hostGamePort(r);
+        String pw = hostRequirePassword ? clean(hostPassword) : "";
+        MultiplayerConfig.saveMenuSettings(MultiplayerConfig.ROLE_COMMANDER, "127.0.0.1", port, pw);
+        MultiplayerConfig.pinWindowConnection(MultiplayerConfig.ROLE_COMMANDER, "127.0.0.1", port, pw);
+        formRole = MultiplayerConfig.ROLE_COMMANDER;
+        lanHost = null;
+        lanPort = null;
+        lanPassword = null;
+        MultiplayerSession.get().onMenuSettingsSaved();
+    }
+
+    /**
+     * Port the Host game listens on. /host/start returns the helper's --game-port (19420 by default),
+     * which is where the helper forwards guests. A saved guest local port (e.g. 19425) must not be reused.
+     */
+    private int hostGamePort(MultiplayerHelperClient.ActionResult r) {
+        if (r != null && r.localGamePort > 0) return r.localGamePort;
+        MultiplayerHelperClient.Snapshot snap = helper == null ? null : helper.snapshot();
+        if (snap != null && snap.status != null && "hosting".equals(snap.status.state)
+                && snap.status.localGamePort > 0) {
+            return snap.status.localGamePort;
+        }
+        return 19420;
     }
 
     private boolean saveExistsNow(String saveName) {
