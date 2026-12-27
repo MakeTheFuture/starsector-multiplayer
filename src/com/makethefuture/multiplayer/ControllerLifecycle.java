@@ -73,8 +73,7 @@ public final class ControllerLifecycle {
             new Entry("RiderCombatParity", s -> RiderCombatParity.get().reset(), null, null),
             new Entry("MultiplayerHudPanel", s -> {
                 MultiplayerHudPanel.get().hide();
-                MultiplayerHudPanel.get().closeKickConfirmPrompt();
-            }, null, null),
+                    }, null, null),
             new Entry("OrbitAndClockSyncController", s -> OrbitAndClockSyncController.get().reset(), null, null),
             new Entry("FleetWarningPopupController", s -> FleetWarningPopupController.get().reset(), null, null),
             new Entry("CombatPauseController", s -> CombatPauseController.get().reset(), null, null),

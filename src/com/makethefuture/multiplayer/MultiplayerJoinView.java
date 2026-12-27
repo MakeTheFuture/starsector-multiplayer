@@ -136,17 +136,18 @@ final class MultiplayerJoinView {
                 }
                 boolean isSel = !curCode.isEmpty() && curCode.equalsIgnoreCase(lb.roomCode);
                 if (isSel) selected = lb;
-                boolean modsOk = MultiplayerMenuShared.modListMatchesHost(lb);
+                MultiplayerMenuShared.ModMatchState modState = MultiplayerMenuShared.modMatchState(lb);
+                boolean modsOk = modState != MultiplayerMenuShared.ModMatchState.MISMATCH;
 
                 float rowH = 48f;
                 CustomPanelAPI row = Global.getSettings().createCustom(rowW, rowH, null);
                 CustomPanelAPI rowBox = MultiplayerMenuShared.createInnerPane(row, 0f, 0f, rowW, rowH, isSel);
                 MultiplayerMenuShared.addRowHitArea(rowBox, LOBBY_PREFIX + i, rowW, rowH, isSel);
 
-                // Vanilla mod compatibility tick / cross
-                MultiplayerMenuShared.addIconPanel(rowBox,
+                // Vanilla mod compatibility tick / cross with hover tooltip
+                MultiplayerMenuShared.addIconPanelWithTooltip(rowBox,
                         modsOk ? MpUiPrimitives.ICON_MOD_OK : MpUiPrimitives.ICON_MOD_MISMATCH,
-                        8f, 14f, 18f);
+                        8f, 14f, 18f, MultiplayerMenuShared.modCompatibilityTooltip(modState));
 
                 // Line 1: Game name + lock tag, players, ping
                 String line1 = name + (lb.hasPassword ? "  [Password]" : "");

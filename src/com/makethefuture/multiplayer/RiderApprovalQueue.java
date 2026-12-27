@@ -27,20 +27,20 @@ final class RiderApprovalQueue {
 
     private String decidedPeer = "";
     private boolean decidedApproved = false;
-    private List<String> decidedShelve = new ArrayList<String>();
+    private String decidedApprovedShips = "";
     private String decidedShip = "";
 
     static final class Decision {
         final String peerId;
         final boolean approved;
-        final List<String> shelve;
         final String chosenShip;
+        final String approvedShips;
 
-        Decision(String peerId, boolean approved, List<String> shelve, String chosenShip) {
+        Decision(String peerId, boolean approved, String chosenShip, String approvedShips) {
             this.peerId = peerId;
             this.approved = approved;
-            this.shelve = shelve;
             this.chosenShip = chosenShip;
+            this.approvedShips = approvedShips == null ? "" : approvedShips;
         }
     }
 
@@ -82,20 +82,21 @@ final class RiderApprovalQueue {
         synchronized (lock) { return pendingJoinRequests.get(peerId); }
     }
 
-    void recordDecision(String peerId, boolean approved, List<String> shelvePicks, String chosenShipId) {
+    void recordDecision(String peerId, boolean approved, String chosenShipId, String approvedShips) {
         synchronized (lock) {
             decidedPeer = peerId == null ? "" : peerId;
             decidedApproved = approved;
-            decidedShelve = shelvePicks == null ? new ArrayList<String>() : new ArrayList<String>(shelvePicks);
             decidedShip = chosenShipId == null ? "" : chosenShipId.trim();
+            decidedApprovedShips = approvedShips == null ? "" : approvedShips;
         }
     }
 
     Decision takeDecision() {
         synchronized (lock) {
-            Decision d = new Decision(decidedPeer, decidedApproved, decidedShelve, decidedShip);
+            Decision d = new Decision(decidedPeer, decidedApproved, decidedShip, decidedApprovedShips);
             decidedPeer = "";
             decidedShip = "";
+            decidedApprovedShips = "";
             return d;
         }
     }

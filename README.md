@@ -121,6 +121,8 @@ Download `Multiplayer-1.0.0-0.98.5a-RC10.zip` from the [Releases page](https://g
 |---|---|
 | **Enter** | Open chat while flying on the campaign map. Press Enter again to send and close, or Escape to close without sending. |
 | **Right-click a teammate's fleet** | Follow them in open space. Right-clicking anywhere else still moves the camera as usual. |
+| **Alt + P** | Ping your current location on the campaign map for all teammates (open flight only). |
+| **Alt + B** | Send a Distress Beacon at your current location for all teammates (open flight only). |
 
 Clicking a teammate's fleet on the campaign map opens their menu: **Hail / Chat**, **Follow Partner**, **Trade**, and battle options.
 

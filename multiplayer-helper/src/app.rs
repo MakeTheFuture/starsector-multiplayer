@@ -115,6 +115,8 @@ pub struct StatusView {
     /// 0.6.0: "direct", "relayed" or "none" for the online link through the helper.
     pub connection_type: String,
     pub ping_ms: Option<u32>,
+    /// 1.1.0: rolling QUIC packet-loss percentage (0.0..=100.0), or null when disconnected.
+    pub packet_loss_pct: Option<f32>,
     /// 0.9.0: helper version.
     pub helper_version: String,
     /// 0.9.0: set only while state is "mod_mismatch".
@@ -556,12 +558,12 @@ impl App {
                 if j.conn.close_reason().is_none() {
                     tunnel::link_quality(&j.conn)
                 } else {
-                    tunnel::LinkQuality { kind: "none".into(), ping_ms: None }
+                    tunnel::LinkQuality::none()
                 }
             } else if session.hosting.is_some() {
                 self.host_stats.best_link_quality()
             } else {
-                tunnel::LinkQuality { kind: "none".into(), ping_ms: None }
+                tunnel::LinkQuality::none()
             };
             let peer_count = if session.hosting.is_some() {
                 let tunnels = self.host_stats.active_tunnels.load(Ordering::SeqCst) as u32;
@@ -589,6 +591,7 @@ impl App {
             node_id: self.node_id(),
             connection_type: quality.kind,
             ping_ms: quality.ping_ms,
+            packet_loss_pct: quality.packet_loss_pct,
             helper_version: crate::VERSION.to_string(),
             mismatch: if s.state == State::ModMismatch {
                 s.mismatch.clone().unwrap_or_default()

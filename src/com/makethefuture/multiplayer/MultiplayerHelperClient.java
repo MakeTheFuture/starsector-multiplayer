@@ -233,6 +233,32 @@ public final class MultiplayerHelperClient {
             this.advertisedGameVersion = "";
             this.advertisedModVersion = "";
         }
+
+        public Lobby(String roomId, String roomCode, String roomName, String hostName,
+                     String modListHash, List<String> enabledMods, boolean hasPassword,
+                     int playerCount, int maxPlayers, int pingMs) {
+            this.roomId = roomId == null ? "" : roomId;
+            this.roomCode = roomCode == null ? "" : roomCode;
+            this.roomName = roomName == null ? "" : roomName;
+            this.hostName = hostName == null ? "" : hostName;
+            this.starsectorVersion = "";
+            this.modListHash = modListHash == null ? "" : modListHash;
+            this.hasPassword = hasPassword;
+            this.pvpEnabled = true;
+            this.sharedRadar = true;
+            this.sharedSurveys = true;
+            this.lootSplit = true;
+            this.playerCount = playerCount;
+            this.maxPlayers = maxPlayers;
+            this.pingMs = pingMs;
+            this.campaignId = "";
+            this.hostPortrait = MultiplayerMetadata.EMBLEM;
+            this.enabledMods = enabledMods == null
+                    ? Collections.<String>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<String>(enabledMods));
+            this.advertisedGameVersion = "";
+            this.advertisedModVersion = "";
+        }
     }
 
     /** One Starsector save on this computer, as listed by the Multiplayer Helper. */
@@ -275,6 +301,8 @@ public final class MultiplayerHelperClient {
         public final String connectionType;
         /** 0.5.0: ping of the online link in ms, or -1 if unknown. */
         public final int pingMs;
+        /** 1.1.0: rolling QUIC packet-loss percentage (0..100), or -1f when unknown/disconnected. */
+        public final float packetLossPct;
         /** 0.9.0: Helper version & pre-join mod mismatch details. */
         public final String helperVersion;
         public final String hostGameVersion, clientGameVersion, hostModVersion, clientModVersion;
@@ -291,6 +319,8 @@ public final class MultiplayerHelperClient {
             localGamePort = o.isNull("localGamePort") ? 0 : o.optInt("localGamePort", 0);
             connectionType = o.isNull("connectionType") ? "" : o.optString("connectionType", "");
             pingMs = o.isNull("pingMs") ? -1 : o.optInt("pingMs", -1);
+            packetLossPct = (o.has("packetLossPct") && !o.isNull("packetLossPct"))
+                    ? (float) o.optDouble("packetLossPct", -1.0) : -1f;
             helperVersion = o.isNull("helperVersion") ? "" : o.optString("helperVersion", "");
             hostGameVersion = o.isNull("hostGameVersion") ? "" : o.optString("hostGameVersion", "");
             clientGameVersion = o.isNull("clientGameVersion") ? "" : o.optString("clientGameVersion", "");
@@ -454,7 +484,7 @@ public final class MultiplayerHelperClient {
         o.put("saveName", saveName == null ? "" : saveName);
         o.put("isPublic", isPublic);
         o.put("password", password == null ? "" : password);
-        o.put("modListHash", "");
+        o.put("modListHash", localModListHash());
         o.put("starsectorVersion", starsectorVersion == null ? "" : starsectorVersion);
         o.put("pvpEnabled", pvpEnabled);
         o.put("sharedRadar", sharedRadar);
@@ -480,13 +510,51 @@ public final class MultiplayerHelperClient {
         JSONObject o = new JSONObject();
         o.put("roomCode", roomCode == null ? "" : roomCode.trim());
         o.put("password", password == null ? "" : password);
-        o.put("modListHash", "");
+        o.put("modListHash", localModListHash());
         attachLocalModParityFields(o, null);
         if (riderRequested) {
             o.put("riderRequested", true);
             o.put("playerName", PlayerProfileConfig.cleanDisplayName(playerName));
         }
         return o.toString();
+    }
+
+    /** Deterministic, sandbox-safe 128-bit hex hash of sorted, lowercased enabled mod IDs. */
+    public static String computeModListHash(List<String> enabledMods) {
+        if (enabledMods == null || enabledMods.isEmpty()) return "";
+        List<String> clean = new ArrayList<String>();
+        for (String raw : enabledMods) {
+            if (raw == null) continue;
+            String s = raw.trim().toLowerCase(java.util.Locale.ROOT);
+            if (!s.isEmpty() && !clean.contains(s)) clean.add(s);
+        }
+        if (clean.isEmpty()) return "";
+        Collections.sort(clean);
+        long h1 = 0xcbf29ce484222325L;
+        long h2 = 0x84222325cbf29ce4L;
+        for (String mod : clean) {
+            for (int i = 0; i < mod.length(); i++) {
+                long c = mod.charAt(i) & 0xffffL;
+                h1 ^= c;
+                h1 *= 0x100000001b3L;
+                h2 ^= (c + 31L * (i + 1));
+                h2 *= 0x9e3779b97f4a7c15L;
+            }
+            h1 ^= 0x1fL;
+            h1 *= 0x100000001b3L;
+            h2 ^= 0x1fL;
+            h2 *= 0x9e3779b97f4a7c15L;
+        }
+        return String.format(java.util.Locale.ROOT, "%016x%016x", h1, h2);
+    }
+
+    /** Returns the deterministic hash of this client's currently enabled mods, or "" if unavailable. */
+    public static String localModListHash() {
+        try {
+            List<String> mods = MultiplayerSession.localModList();
+            if (mods != null && !mods.isEmpty()) return computeModListHash(mods);
+        } catch (RuntimeException ignored) {}
+        return computeModListHash(MultiplayerMenuShared.localEnabledModIds());
     }
 
     private static void attachLocalModParityFields(JSONObject o, String fallbackGameVer) throws JSONException {

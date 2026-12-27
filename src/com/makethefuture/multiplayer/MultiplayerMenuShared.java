@@ -27,7 +27,7 @@ import com.fs.starfarer.api.util.Misc;
  * Shared vanilla-styled UI builders, pure layout metrics, and formatting helpers
  * for the redesigned 1120 x 660 Multiplayer window.
  */
-final class MultiplayerMenuShared {
+public final class MultiplayerMenuShared {
     static final Color HEAD_BG = new Color(16, 56, 72, 220);
     static final Color COL_HEAD_TEXT = new Color(135, 215, 238);
     static final Color SUB_TEXT = new Color(175, 208, 222);
@@ -208,19 +208,65 @@ final class MultiplayerMenuShared {
         return out;
     }
 
+    /** Pre-join mod compatibility state for a lobby row. */
+    public enum ModMatchState { MATCH, MISMATCH, UNKNOWN }
+
+    public static final String TOOLTIP_MOD_MATCH = "Your enabled mods match the host's.";
+    public static final String TOOLTIP_MOD_MISMATCH = "Mod list mismatch — click Join to see which mods differ";
+    public static final String TOOLTIP_MOD_UNKNOWN = "Mod list will be checked when you join.";
+
+    /** Pure comparison of local mod hash / enabled mod list against a lobby's advertised mod info. */
+    public static ModMatchState modMatchState(MultiplayerHelperClient.Lobby lobby, String localHash, List<String> localMods) {
+        if (lobby == null) return ModMatchState.UNKNOWN;
+        String rh = lobby.modListHash == null ? "" : lobby.modListHash.trim();
+        String lh = localHash == null ? "" : localHash.trim();
+        if (!rh.isEmpty() && !lh.isEmpty()) {
+            return rh.equalsIgnoreCase(lh) ? ModMatchState.MATCH : ModMatchState.MISMATCH;
+        }
+        if (lobby.enabledMods != null && !lobby.enabledMods.isEmpty() && localMods != null && !localMods.isEmpty()) {
+            Set<String> a = new HashSet<String>();
+            for (String s : localMods) {
+                if (s != null && !s.trim().isEmpty()) a.add(s.trim().toLowerCase(Locale.ROOT));
+            }
+            Set<String> b = new HashSet<String>();
+            for (String s : lobby.enabledMods) {
+                if (s != null && !s.trim().isEmpty()) b.add(s.trim().toLowerCase(Locale.ROOT));
+            }
+            if (!a.isEmpty() && !b.isEmpty()) {
+                return a.equals(b) ? ModMatchState.MATCH : ModMatchState.MISMATCH;
+            }
+        }
+        return ModMatchState.UNKNOWN;
+    }
+
+    /** Plain-English hover tooltip for the lobby row mod-compatibility icon. */
+    public static String modCompatibilityTooltip(ModMatchState state) {
+        if (state == ModMatchState.MISMATCH) return TOOLTIP_MOD_MISMATCH;
+        if (state == ModMatchState.MATCH) return TOOLTIP_MOD_MATCH;
+        return TOOLTIP_MOD_UNKNOWN;
+    }
+
+    /** Convenience check for the current local client against a lobby. */
+    public static ModMatchState modMatchState(MultiplayerHelperClient.Lobby lobby) {
+        return modMatchState(lobby, MultiplayerHelperClient.localModListHash(), localEnabledModIds());
+    }
+
     /**
-     * Compares local enabled mods against a lobby's advertised mod list.
-     * Returns true when they match (or when the lobby did not advertise a mod list yet).
+     * Compares local enabled mods against a lobby's advertised mod hash or mod list.
+     * Returns true when they match (or when the lobby did not advertise mod info yet).
      */
     static boolean modListMatchesHost(MultiplayerHelperClient.Lobby lobby) {
-        if (lobby == null || lobby.enabledMods == null || lobby.enabledMods.isEmpty()) return true;
-        List<String> local = localEnabledModIds();
-        if (local.isEmpty()) return true;
-        Set<String> a = new HashSet<String>();
-        for (String s : local) a.add(s.toLowerCase(Locale.ROOT));
-        Set<String> b = new HashSet<String>();
-        for (String s : lobby.enabledMods) b.add(s.toLowerCase(Locale.ROOT));
-        return a.equals(b);
+        return modMatchState(lobby) != ModMatchState.MISMATCH;
+    }
+
+    /** Renders a vanilla icon with a hover tooltip inside a parent panel. */
+    static void addIconPanelWithTooltip(CustomPanelAPI parent, String spritePath, float x, float y, float size, String tooltip) {
+        addIconPanel(parent, spritePath, x, y, size);
+        if (tooltip != null && !tooltip.isEmpty()) {
+            TooltipMakerAPI tz = parent.createUIElement(size + 4f, size + 4f, false);
+            addHover(tz, tz, tooltip);
+            parent.addUIElement(tz).inTL(Math.max(0f, x - 2f), Math.max(0f, y - 2f));
+        }
     }
 
     /** Builds plain-English mod diff rows (Mod, Yours, Host) for Compare Mods view. */

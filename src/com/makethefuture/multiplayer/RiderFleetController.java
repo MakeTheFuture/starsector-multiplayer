@@ -1973,7 +1973,7 @@ public final class RiderFleetController {
             SectorAPI sec = null;
             try { sec = Global.getSector(); } catch (RuntimeException ignored) {}
             log.info("Multiplayer: rider " + rp.id + " was approved before the save download; in-game approval skipped");
-            approveJoinRequestOnHost(sec, session, hostFleet, rp, pre, new ArrayList<String>(), true);
+            approveJoinRequestOnHost(sec, session, hostFleet, rp, pre, true);
             return;
         }
         synchronized (this) {
@@ -1991,27 +1991,23 @@ public final class RiderFleetController {
             SectorAPI sector = null;
             try { sector = Global.getSector(); } catch (RuntimeException ignored) {}
             log.info("Multiplayer: rider join request from " + rp.id + " auto-approved (no campaign UI)");
-            approveJoinRequestOnHost(sector, session, hostFleet, rp, p, new ArrayList<String>(), true);
+            approveJoinRequestOnHost(sector, session, hostFleet, rp, p, true);
         }
     }
 
     /** Called by the approval dialog. Stored and applied on the next Host campaign tick. */
-    public synchronized void onHostApprovalDecision(String peerId, boolean approved, List<String> shelvePicks) {
-        onHostApprovalDecision(peerId, approved, shelvePicks, "");
+    public synchronized void onHostApprovalDecision(String peerId, boolean approved, String chosenShipId, String approvedShipsPayload) {
+        approvals.recordDecision(peerId, approved, chosenShipId, approvedShipsPayload);
     }
 
-    /** Called by the approval dialog when the Host may also pick a specific ship to assign. */
-    public synchronized void onHostApprovalDecision(String peerId, boolean approved, List<String> shelvePicks, String chosenShipId) {
-        approvals.recordDecision(peerId, approved, shelvePicks, chosenShipId);
+    /** Compatibility overload for existing callers/tests (shelving is retired). */
+    public synchronized void onHostApprovalDecision(String peerId, boolean approved, List<String> ignoredShelvePicks) {
+        onHostApprovalDecision(peerId, approved, "", "");
     }
 
-    private int incomingShipCount(PendingJoinRequest p) {
-        if (RiderProtocol.REJOIN_CHOICE_FRESH.equals(p.request)) return 1;
-        if (RiderProtocol.REJOIN_CHOICE_IMPORT.equals(p.request)) {
-            GuestFleetController.FleetRecord rec = GuestFleetController.parse(p.ships);
-            return rec == null ? 0 : rec.ships.size();
-        }
-        return 0;
+    /** Compatibility overload for existing callers/tests (shelving is retired). */
+    public synchronized void onHostApprovalDecision(String peerId, boolean approved, List<String> ignoredShelvePicks, String chosenShipId) {
+        onHostApprovalDecision(peerId, approved, chosenShipId, "");
     }
 
     /** Host ships that may be shelved: not the flagship, not a fighter wing, not piloted or owned by a connected rider. */
@@ -2037,13 +2033,12 @@ public final class RiderFleetController {
         RiderHostApprovalDialogPlugin.Request v = new RiderHostApprovalDialogPlugin.Request();
         v.peerId = p.peerId;
         v.riderName = p.riderName;
-        v.cap = fleetShipCap();
-        v.fleetShips = countFleetShips(hostFleet);
         String shipName = "";
         String pref = "";
         List<String> imported = new ArrayList<String>();
         MultiplayerSession.RemotePeer rp = findPeer(session, p.peerId);
         if (RiderProtocol.REJOIN_CHOICE_IMPORT.equals(p.request)) {
+            v.incomingShipsPayload = p.ships == null ? "" : p.ships;
             GuestFleetController.FleetRecord rec = GuestFleetController.parse(p.ships);
             if (rec != null) {
                 for (GuestFleetController.ShipRecord sr : rec.ships) {
@@ -2060,30 +2055,24 @@ public final class RiderFleetController {
             pref = rp == null || rp.riderShipId == null ? "" : rp.riderShipId;
             FleetMemberAPI predicted = predictHostAssignedShip(session, hostFleet, rp);
             if (predicted != null) shipName = safeName(predicted);
-            if (RiderProtocol.REJOIN_CHOICE_HOST_ASSIGN.equals(p.request) && hostFleet != null) {
-                v.chooseShip = true;
-                String predId = predicted == null || predicted.getId() == null ? "" : predicted.getId();
-                if (predicted != null && !predId.isEmpty()) {
-                    v.assignCandidates.add(new RiderHostApprovalDialogPlugin.ShelveCandidate(predId, safeName(predicted)));
-                }
-                try {
-                    for (FleetMemberAPI m : hostFleet.getFleetData().getMembersListCopy()) {
-                        if (m == null || m.isFighterWing() || m.isFlagship()) continue;
-                        if (m.getId() == null || m.getId().isEmpty() || m.getId().equals(predId)) continue;
-                        if (isPilotedByOtherRider(session, p.peerId, m.getId())) continue;
-                        v.assignCandidates.add(new RiderHostApprovalDialogPlugin.ShelveCandidate(m.getId(), safeName(m)));
+        }
+        if (hostFleet != null && hostFleet.getFleetData() != null) {
+            Set<String> otherRiderShips = new LinkedHashSet<String>();
+            synchronized (this) {
+                for (Map.Entry<String, String> e : hostRiderShips.entrySet()) {
+                    if (e.getKey() != null && !e.getKey().equals(p.peerId) && e.getValue() != null && !e.getValue().isEmpty()) {
+                        otherRiderShips.add(e.getValue());
                     }
-                } catch (RuntimeException ignored) {}
+                }
+            }
+            List<FleetMemberAPI> eligible = RiderHostApprovalDialogPlugin.filterEligibleAssignMembers(
+                    hostFleet.getFleetData().getMembersListCopy(), otherRiderShips);
+            for (FleetMemberAPI m : eligible) {
+                v.assignMembers.add(m);
+                v.assignCandidates.add(new RiderHostApprovalDialogPlugin.ShipCandidate(m.getId(), safeName(m)));
             }
         }
         v.requestedShip = RiderProtocol.describeRequestedShip(p.request, shipName, imported, pref);
-        int incoming = incomingShipCount(p);
-        v.shelveNeeded = RiderProtocol.shipsToShelve(v.fleetShips, incoming, v.cap);
-        if (v.shelveNeeded > 0) {
-            for (FleetMemberAPI m : shelvableHostShips(session, hostFleet)) {
-                v.shelveCandidates.add(new RiderHostApprovalDialogPlugin.ShelveCandidate(m.getId(), safeName(m)));
-            }
-        }
         return v;
     }
 
@@ -2133,7 +2122,7 @@ public final class RiderFleetController {
         RiderApprovalQueue.Decision decision = approvals.takeDecision();
         String dPeer = decision.peerId;
         boolean dApproved = decision.approved;
-        List<String> dShelve = decision.shelve;
+        String dApprovedShips = decision.approvedShips;
         String dChosenShip = decision.chosenShip;
         if (dPeer != null && !dPeer.isEmpty()) {
             PendingJoinRequest p;
@@ -2145,7 +2134,8 @@ public final class RiderFleetController {
             MultiplayerSession.RemotePeer rp = findPeer(session, dPeer);
             if (p != null && rp != null) {
                 if (dApproved) {
-                    approveJoinRequestOnHost(sector, session, hostFleet, rp, p, dShelve);
+                    if (dApprovedShips != null && !dApprovedShips.isEmpty()) p.ships = dApprovedShips;
+                    approveJoinRequestOnHost(sector, session, hostFleet, rp, p, false);
                 } else {
                     declineJoinRequestOnHost(sector, session, rp, p);
                 }
@@ -2199,56 +2189,14 @@ public final class RiderFleetController {
             waiting.status = RiderProtocol.JOIN_STATUS_WAITING;
             session.send(waiting.toMessage());
             log.info("Multiplayer: rider join approval dialog shown for " + next + " request=" + p.request
-                    + " ship='" + d.getRequest().requestedShip + "' shelveNeeded=" + d.getRequest().shelveNeeded);
+                    + " ship='" + d.getRequest().requestedShip + "'");
         } else {
             approvals.requeueFirst(next);
         }
     }
 
     private void approveJoinRequestOnHost(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI hostFleet,
-                                          MultiplayerSession.RemotePeer rp, PendingJoinRequest p, List<String> shelvePicks) {
-        approveJoinRequestOnHost(sector, session, hostFleet, rp, p, shelvePicks, false);
-    }
-
-    private void approveJoinRequestOnHost(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI hostFleet,
-                                          MultiplayerSession.RemotePeer rp, PendingJoinRequest p, List<String> shelvePicks,
-                                          boolean autoApproved) {
-        int incoming = incomingShipCount(p);
-        int need = RiderProtocol.shipsToShelve(countFleetShips(hostFleet), incoming, fleetShipCap());
-        List<String> shelved = new ArrayList<String>();
-        if (need > 0) {
-            List<FleetMemberAPI> eligible = shelvableHostShips(session, hostFleet);
-            List<FleetMemberAPI> chosen = new ArrayList<FleetMemberAPI>();
-            if (shelvePicks != null) {
-                for (String id : shelvePicks) {
-                    for (FleetMemberAPI m : eligible) {
-                        if (m.getId() != null && m.getId().equals(id) && !chosen.contains(m)) chosen.add(m);
-                    }
-                }
-            }
-            for (FleetMemberAPI m : eligible) {
-                if (chosen.size() >= need) break;
-                if (!chosen.contains(m)) chosen.add(m);
-            }
-            if (chosen.size() < need) {
-                log.info("Multiplayer: rider join approval for " + rp.id + " cannot make room: need to shelve " + need
-                        + " ship(s) but only " + chosen.size() + " can be shelved; declining");
-                if (!autoApproved) {
-                    declineJoinRequestOnHost(sector, session, rp, p);
-                    return;
-                }
-                // Headless auto-approval keeps the earlier behavior: add what fits, fall back to Host assignment.
-                need = 0;
-            }
-            for (int i = 0; i < need; i++) {
-                if (shelveHostShip(hostFleet, chosen.get(i), rp.id)) shelved.add(safeName(chosen.get(i)));
-            }
-            if (shelved.size() < need && !autoApproved) {
-                log.info("Multiplayer: rider join approval for " + rp.id + " shelving failed; declining");
-                declineJoinRequestOnHost(sector, session, rp, p);
-                return;
-            }
-        }
+                                          MultiplayerSession.RemotePeer rp, PendingJoinRequest p, boolean autoApproved) {
         if (p.rejoinPath) {
             RiderProtocol.RiderRejoinChoice c = new RiderProtocol.RiderRejoinChoice();
             c.riderPeerId = rp.id;
@@ -2269,19 +2217,7 @@ public final class RiderFleetController {
         session.send(dec.toMessage());
         log.info("Multiplayer: rider join request from " + rp.id + " approved by Host request=" + p.request
                 + " assigned=" + (assigned == null ? "" : assigned)
-                + (shelved.isEmpty() ? "" : " shelved=" + shelved)
                 + " (fleet " + countFleetShips(hostFleet) + "/" + fleetShipCap() + ")");
-        if (!shelved.isEmpty()) {
-            CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
-            StringBuilder sb = new StringBuilder("Shelved ");
-            for (int i = 0; i < shelved.size(); i++) {
-                if (i > 0) sb.append(", ");
-                sb.append(shelved.get(i));
-            }
-            sb.append(" to make room. Shelved ships come back when a slot opens or the rider leaves.");
-            MultiplayerChatUI.recordSystemNotice(sb.toString());
-            if (ui != null) ui.addMessage("Multiplayer: " + sb, Misc.getHighlightColor());
-        }
     }
 
     private void declineJoinRequestOnHost(SectorAPI sector, MultiplayerSession session, MultiplayerSession.RemotePeer rp,
@@ -2469,40 +2405,53 @@ public final class RiderFleetController {
         }
     }
 
-    /** Host side: bring shelved ships back while the fleet has room under the cap. */
+    /** Pure: plain-English notice shown when legacy shelved ships from an older save are restored. */
+    public static String formatLegacyShelvedRestoreNotice(List<String> restoredNames) {
+        if (restoredNames == null || restoredNames.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        sb.append("Restored ").append(restoredNames.size())
+          .append(restoredNames.size() == 1 ? " legacy shelved ship to your fleet: " : " legacy shelved ships to your fleet: ");
+        for (int i = 0; i < restoredNames.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(restoredNames.get(i));
+        }
+        sb.append(".");
+        return sb.toString();
+    }
+
+    /**
+     * One-time legacy restore: if an older save still carries MEM_SHELVED_SHIPS, move all of those
+     * ships back into the Host's fleet immediately, clear MEM_SHELVED_SHIPS, and post a clear notice.
+     * Custom ship shelving is retired and no new ships are ever shelved.
+     */
     private void restoreShelvedShipsOnHost(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI hostFleet) {
         List<String> ids = readShelvedIds(hostFleet);
         if (ids.isEmpty()) return;
         CargoAPI cargo = hostFleet.getCargo();
         com.fs.starfarer.api.campaign.FleetDataAPI store = cargo == null ? null : cargo.getMothballedShips();
-        int cap = fleetShipCap();
-        boolean changed = false;
+        List<String> restoredNames = new ArrayList<String>();
         for (String id : new ArrayList<String>(ids)) {
-            if (countFleetShips(hostFleet) >= cap) break;
             FleetMemberAPI found = null;
             if (store != null) {
                 for (FleetMemberAPI m : store.getMembersListCopy()) {
                     if (m != null && id.equals(m.getId())) { found = m; break; }
                 }
             }
-            ids.remove(id);
-            changed = true;
-            if (found == null) {
-                // Already moved back by the Host from storage: nothing to restore.
-                if (findRiderMember(hostFleet, id, "") != null) continue;
-                log.info("Multiplayer: shelved Host ship " + id + " is no longer in storage, dropping its shelved record");
-                continue;
+            if (found != null) {
+                String name = safeName(found);
+                store.removeFleetMember(found);
+                hostFleet.getFleetData().addFleetMember(found);
+                restoredNames.add(name);
+                log.info("Multiplayer: restored legacy shelved Host ship " + id + " '" + name + "'");
             }
-            String name = safeName(found);
-            store.removeFleetMember(found);
-            hostFleet.getFleetData().addFleetMember(found);
-            log.info("Multiplayer: restored shelved Host ship " + id + " '" + name + "' (fleet "
-                    + countFleetShips(hostFleet) + "/" + cap + ")");
-            CampaignUIAPI ui = sector.getCampaignUI();
-            MultiplayerChatUI.recordSystemNotice(name + " returned from shelved storage.");
-            if (ui != null) ui.addMessage("Multiplayer: " + name + " returned from shelved storage.", Misc.getPositiveHighlightColor());
         }
-        if (changed) writeShelvedIds(hostFleet, ids);
+        writeShelvedIds(hostFleet, new ArrayList<String>());
+        if (!restoredNames.isEmpty()) {
+            String notice = formatLegacyShelvedRestoreNotice(restoredNames);
+            MultiplayerChatUI.recordSystemNotice(notice);
+            CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
+            if (ui != null) ui.addMessage(notice, Misc.getPositiveHighlightColor());
+        }
     }
 
     /** Guest side: handle the Host's approval decision. */

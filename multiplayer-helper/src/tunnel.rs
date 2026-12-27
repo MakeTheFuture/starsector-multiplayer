@@ -517,7 +517,7 @@ impl HostStats {
                 best = Some(q);
             }
         }
-        best.unwrap_or_else(|| LinkQuality { kind: "none".into(), ping_ms: None })
+        best.unwrap_or_else(LinkQuality::none)
     }
 }
 
@@ -985,12 +985,73 @@ pub async fn open_game_tunnel(conn: &Connection, tcp: TcpStream) -> Result<()> {
     }
 }
 
+/// Computes QUIC packet-loss percentage in [0.0, 100.0] from sent and lost packet counters.
+pub fn compute_packet_loss_pct(sent_packets: u64, lost_packets: u64) -> f32 {
+    if sent_packets == 0 {
+        return 0.0;
+    }
+    let pct = (lost_packets as f64 / sent_packets as f64) * 100.0;
+    pct.clamp(0.0, 100.0) as f32
+}
+
+/// Rolling QUIC packet-loss % tracker using counter deltas between samples.
+#[derive(Debug, Clone, Default)]
+pub struct PacketLossTracker {
+    prev_sent: u64,
+    prev_lost: u64,
+    last_pct: f32,
+    initialized: bool,
+}
+
+impl PacketLossTracker {
+    pub fn record(&mut self, sent_packets: u64, lost_packets: u64) -> f32 {
+        if !self.initialized || sent_packets < self.prev_sent || lost_packets < self.prev_lost {
+            self.prev_sent = sent_packets;
+            self.prev_lost = lost_packets;
+            self.last_pct = compute_packet_loss_pct(sent_packets, lost_packets);
+            self.initialized = true;
+            return self.last_pct;
+        }
+        let d_sent = sent_packets - self.prev_sent;
+        let d_lost = lost_packets - self.prev_lost;
+        if d_sent > 0 {
+            self.last_pct = compute_packet_loss_pct(d_sent, d_lost);
+            self.prev_sent = sent_packets;
+            self.prev_lost = lost_packets;
+        }
+        self.last_pct
+    }
+}
+
+static LOSS_TRACKERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, PacketLossTracker>>> =
+    std::sync::OnceLock::new();
+
+fn rolling_packet_loss(peer_key: &str, sent_packets: u64, lost_packets: u64) -> f32 {
+    let map = LOSS_TRACKERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(mut g) = map.lock() {
+        if g.len() > 128 && !g.contains_key(peer_key) {
+            g.clear();
+        }
+        g.entry(peer_key.to_string()).or_default().record(sent_packets, lost_packets)
+    } else {
+        compute_packet_loss_pct(sent_packets, lost_packets)
+    }
+}
+
 /// Shared view of the active peer connection path.
 #[derive(Debug, Clone, Default)]
 pub struct LinkQuality {
     /// "direct", "relayed" or "none"
     pub kind: String,
     pub ping_ms: Option<u32>,
+    /// Rolling QUIC packet-loss percentage (0.0..=100.0), or None when disconnected.
+    pub packet_loss_pct: Option<f32>,
+}
+
+impl LinkQuality {
+    pub fn none() -> Self {
+        Self { kind: "none".into(), ping_ms: None, packet_loss_pct: None }
+    }
 }
 
 pub fn link_quality(conn: &Connection) -> LinkQuality {
@@ -1003,11 +1064,17 @@ pub fn link_quality(conn: &Connection) -> LinkQuality {
         }
     }
     match chosen {
-        Some(p) => LinkQuality {
-            kind: if p.is_relay() { "relayed".into() } else { "direct".into() },
-            ping_ms: Some(p.rtt().as_millis().min(u32::MAX as u128) as u32),
-        },
-        None => LinkQuality { kind: "none".into(), ping_ms: None },
+        Some(p) => {
+            let st = p.stats();
+            let peer_key = format!("{}-{}", conn.remote_id(), if p.is_relay() { "r" } else { "d" });
+            let loss = rolling_packet_loss(&peer_key, st.sent_packets, st.lost_packets);
+            LinkQuality {
+                kind: if p.is_relay() { "relayed".into() } else { "direct".into() },
+                ping_ms: Some(p.rtt().as_millis().min(u32::MAX as u128) as u32),
+                packet_loss_pct: Some((loss * 10.0).round() / 10.0),
+            }
+        }
+        None => LinkQuality::none(),
     }
 }
 
@@ -1131,5 +1198,33 @@ mod block_node_tests {
         assert!(stats.is_admitted("peer-2"));
         stats.reset_session_admissions();
         assert!(!stats.is_admitted("peer-2"));
+    }
+}
+
+#[cfg(test)]
+mod packet_loss_tests {
+    use super::*;
+
+    #[test]
+    fn compute_packet_loss_pct_handles_normal_zero_and_overflow() {
+        assert_eq!(compute_packet_loss_pct(0, 0), 0.0);
+        assert_eq!(compute_packet_loss_pct(0, 5), 0.0);
+        assert!((compute_packet_loss_pct(200, 5) - 2.5).abs() < 0.001);
+        assert_eq!(compute_packet_loss_pct(10, 25), 100.0);
+    }
+
+    #[test]
+    fn packet_loss_tracker_uses_rolling_delta_and_resets_cleanly() {
+        let mut tr = PacketLossTracker::default();
+        // Initial sample: 100 sent, 0 lost -> 0%
+        assert_eq!(tr.record(100, 0), 0.0);
+        // Next window: +100 sent, +5 lost -> 5.0% (not diluted 5/200 = 2.5%)
+        assert!((tr.record(200, 5) - 5.0).abs() < 0.001);
+        // Stagnant sample (no new packets sent): retains last computed %
+        assert!((tr.record(200, 5) - 5.0).abs() < 0.001);
+        // Clean window: +100 sent, +0 lost -> 0.0%
+        assert_eq!(tr.record(300, 5), 0.0);
+        // Counter reset (new connection): recomputes fresh
+        assert!((tr.record(50, 2) - 4.0).abs() < 0.001);
     }
 }

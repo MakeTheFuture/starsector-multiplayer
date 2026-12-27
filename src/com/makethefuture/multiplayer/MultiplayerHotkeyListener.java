@@ -15,8 +15,27 @@ import com.fs.starfarer.api.input.InputEventAPI;
  *  Enter          - open the co-op chat bar (only in open campaign flight)
  *  Right-click    - follow a teammate's fleet in open space
  *  Space / Shift  - shared campaign time controls while linked in open flight
+ *  Alt + P        - drop a tactical Ping at your fleet's location
+ *  Alt + B        - send a Distress Beacon at your fleet's location
  */
 public final class MultiplayerHotkeyListener implements CampaignInputListener {
+    public static final String SHORTCUT_PING = "ping";
+    public static final String SHORTCUT_DISTRESS = "distress";
+    public static final int KEY_PING = Keyboard.KEY_P;
+    public static final int KEY_DISTRESS = Keyboard.KEY_B;
+
+    /**
+     * Pure guard for conflict-free Multiplayer campaign shortcuts (Alt+P = Ping Location, Alt+B = Distress Beacon).
+     * Never fires while typing in chat, while disconnected, while any dialog/menu/core tab is open, or with Ctrl/Shift held.
+     */
+    public static String shouldTriggerShortcut(boolean linked, boolean openFlight, boolean chatOpen,
+                                               boolean altDown, boolean ctrlDown, boolean shiftDown, int keyCode) {
+        if (!linked || !openFlight || chatOpen) return "";
+        if (!altDown || ctrlDown || shiftDown) return "";
+        if (keyCode == KEY_PING) return SHORTCUT_PING;
+        if (keyCode == KEY_DISTRESS) return SHORTCUT_DISTRESS;
+        return "";
+    }
     public int getListenerInputPriority() { return 0; }
 
     public void processCampaignInputPreCore(List<InputEventAPI> events) {
@@ -39,6 +58,23 @@ public final class MultiplayerHotkeyListener implements CampaignInputListener {
 
         for (InputEventAPI e : events) {
             if (e.isConsumed() || !e.isKeyboardEvent()) continue;
+
+            // 1.1.0: Conflict-free Ping Location (Alt+P) and Distress Beacon (Alt+B) shortcuts.
+            if (e.isKeyDownEvent() && !e.isRepeat()) {
+                boolean altDown = e.isAltDown()
+                        || (Keyboard.isCreated() && (Keyboard.isKeyDown(Keyboard.KEY_LMENU) || Keyboard.isKeyDown(Keyboard.KEY_RMENU)));
+                String action = shouldTriggerShortcut(linked, openFlight, MultiplayerChatUI.isOpen(),
+                        altDown, e.isCtrlDown(), e.isShiftDown(), e.getEventValue());
+                if (SHORTCUT_PING.equals(action)) {
+                    MapPingController.get().sendLocalPing(Global.getSector(), MultiplayerSession.get(), false, "");
+                    e.consume();
+                    continue;
+                } else if (SHORTCUT_DISTRESS.equals(action)) {
+                    MapPingController.get().sendLocalPing(Global.getSector(), MultiplayerSession.get(), true, "Need assistance!");
+                    e.consume();
+                    continue;
+                }
+            }
 
             // 0.9.0: Shared Campaign Speed-Up (Shift) & Shared Campaign Pause (Space).
             if (openFlight && MultiplayerConfig.get().isKeepUnpausedWhileLinked() && !e.isCtrlDown() && !e.isAltDown()) {

@@ -395,7 +395,21 @@ pub async fn route(app: &SharedApp, req: &Request) -> (u16, Value) {
                 saves_dir: app.config.saves_dir.clone(),
                 helper_log_dir: crate::diag::default_log_dir(),
             };
-            let summary = summary.to_string();
+            let mut summary = summary.to_string();
+            if !summary.contains("Connection:") {
+                let st = app.status().await;
+                if !summary.is_empty() && !summary.ends_with('\n') {
+                    summary.push('\n');
+                }
+                let path_label = match st.connection_type.as_str() {
+                    "direct" => "Direct",
+                    "relayed" => "Relayed",
+                    _ => "Not connected",
+                };
+                let ping_label = st.ping_ms.map(|p| format!("{p} ms")).unwrap_or_else(|| "--".into());
+                let loss_label = st.packet_loss_pct.map(|l| format!("{l:.1}%")).unwrap_or_else(|| "--".into());
+                summary.push_str(&format!("Connection: {path_label} | Ping: {ping_label} | Packet loss: {loss_label}\n"));
+            }
             match tokio::task::spawn_blocking(move || crate::bundle::create_bundle(&sources, &summary, output_name.as_deref())).await {
                 Ok(Ok(path)) => {
                     tracing::info!("debug bundle saved: {}", path.display());

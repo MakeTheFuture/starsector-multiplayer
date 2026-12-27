@@ -90,6 +90,36 @@ public final class MultiplayerChatUI {
             }
     }
 
+    /** Pure plain-English controls & shortcuts reference shown on the Chat header info icon tooltip. */
+    public static String controlsTooltipText(String chatKeyLabel) {
+        String key = (chatKeyLabel == null || chatKeyLabel.trim().isEmpty()) ? "Enter" : chatKeyLabel.trim();
+        return "Multiplayer Controls & Shortcuts\n"
+                + "  " + key + " — Open chat\n"
+                + "  Right-click teammate fleet — Follow teammate\n"
+                + "  Space / Shift — Shared Pause / 2x Speed\n"
+                + "  Alt + P — Ping your current location\n"
+                + "  Alt + B — Send a Distress Beacon\n"
+                + "  Click teammate in Players panel — Set course (or trade)";
+    }
+
+    private static void addHeaderInfoIcon(CustomPanelAPI panel, String tooltip) {
+        if (panel == null) return;
+        float iconSize = 16f;
+        CustomPanelAPI iconPanel = Global.getSettings().createCustom(iconSize, iconSize, new BaseCustomUIPanelPlugin() {
+            private PositionAPI ipos;
+            @Override public void positionChanged(PositionAPI position) { ipos = position; }
+            @Override public void renderBelow(float alphaMult) {
+                if (ipos == null) return;
+                MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_INFO,
+                        ipos.getCenterX(), ipos.getCenterY(), iconSize, iconSize, alphaMult, HEADER_TITLE_COLOR);
+            }
+        });
+        panel.addComponent(iconPanel).inTR(8f, 5f);
+        TooltipMakerAPI tipZone = panel.createUIElement(iconSize + 6f, iconSize + 6f, false);
+        MpUiPrimitives.addHoverTooltip(tipZone, tipZone, tooltip, 330f);
+        panel.addUIElement(tipZone).inTR(5f, 2f);
+    }
+
     /** Pure: left edge of filter tab i inside the chat bar. */
     public static float tabLeft(int i) {
         float x = TAB_X;
@@ -390,9 +420,12 @@ public final class MultiplayerChatUI {
             LabelAPI hint = header.addPara(hintText, HEADER_HINT_COLOR, 0f);
             if (hint != null) {
                 hint.setAlignment(Alignment.RMID);
-                if (hint.getPosition() != null) hint.getPosition().inTR(4f, 4f);
+                if (hint.getPosition() != null) hint.getPosition().inTR(26f, 4f);
             }
             panel.addUIElement(header).inTL(28f, 4f);
+
+            // 1.1.0: Native vanilla info icon in the Chat header listing all Multiplayer controls & shortcuts.
+            addHeaderInfoIcon(panel, controlsTooltipText(keyLabel));
 
             // Milestone H: compact filter tabs
             addFilterTabs(panel);

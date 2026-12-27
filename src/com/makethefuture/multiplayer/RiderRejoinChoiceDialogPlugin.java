@@ -2,17 +2,20 @@ package com.makethefuture.multiplayer;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.IdentityHashMap;
 import java.util.Map;
 
 import org.apache.log4j.Logger;
 
 import com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus;
+import com.fs.starfarer.api.campaign.FleetMemberPickerListener;
 import com.fs.starfarer.api.campaign.InteractionDialogAPI;
 import com.fs.starfarer.api.campaign.InteractionDialogPlugin;
 import com.fs.starfarer.api.campaign.OptionPanelAPI;
 import com.fs.starfarer.api.campaign.TextPanelAPI;
 import com.fs.starfarer.api.campaign.rules.MemoryAPI;
 import com.fs.starfarer.api.combat.EngagementResultAPI;
+import com.fs.starfarer.api.fleet.FleetMemberAPI;
 
 /**
  * Shown to a returning rider in Ride in Host's Fleet mode once the Host has answered with the
@@ -185,7 +188,7 @@ public final class RiderRejoinChoiceDialogPlugin implements InteractionDialogPlu
         if (saves.isEmpty()) {
             text.addParagraph("No saved games were found on this computer. Start Multiplayer Helper to see your saves.");
         } else {
-            text.addParagraph("Choose the saved game to bring ships from. The Host's fleet can hold up to 30 ships.");
+            text.addParagraph("Pick a save to choose ships from.");
             int pages = (saves.size() + SAVES_PER_PAGE - 1) / SAVES_PER_PAGE;
             if (page >= pages) page = Math.max(0, pages - 1);
             for (int i = page * SAVES_PER_PAGE; i < Math.min(saves.size(), (page + 1) * SAVES_PER_PAGE); i++) {
@@ -277,7 +280,9 @@ public final class RiderRejoinChoiceDialogPlugin implements InteractionDialogPlu
         if (decided || importSaveName.isEmpty() || !importDone) return;
         String fleet = importFleet;
         if (importOk && GuestFleetController.hasShips(fleet)) {
-            decide(CHOICE_IMPORT, fleet);
+            importSaveName = "";
+            importDone = false;
+            openImportShipPicker(fleet);
             return;
         }
         log.info("Multiplayer: rider rejoin import could not read ships from save '" + importSaveName + "'");
@@ -293,4 +298,41 @@ public final class RiderRejoinChoiceDialogPlugin implements InteractionDialogPlu
     }
     @Override public Object getContext() { return null; }
     @Override public Map<String, MemoryAPI> getMemoryMap() { return null; }
+
+    private void openImportShipPicker(final String rawFleet) {
+        final List<Integer> previewIndices = new ArrayList<Integer>();
+        final List<FleetMemberAPI> previews = GuestFleetController.materializePreviewShips(rawFleet, previewIndices);
+        if (dialog == null || previews.isEmpty()) {
+            decide(CHOICE_IMPORT, rawFleet);
+            return;
+        }
+        final Map<FleetMemberAPI, Integer> indexByMember = new IdentityHashMap<FleetMemberAPI, Integer>();
+        for (int i = 0; i < previews.size() && i < previewIndices.size(); i++) {
+            indexByMember.put(previews.get(i), previewIndices.get(i));
+        }
+        dialog.showFleetMemberPickerDialog(
+                "Select the ships to bring into the Host's fleet", "Bring Selected", "Cancel",
+                3, 7, 58f, false, true,
+                previews,
+                new FleetMemberPickerListener() {
+                    @Override public void pickedFleetMembers(List<FleetMemberAPI> members) {
+                        List<Integer> picked = new ArrayList<Integer>();
+                        if (members != null) {
+                            for (FleetMemberAPI m : members) {
+                                Integer idx = indexByMember.get(m);
+                                if (idx != null) picked.add(idx);
+                            }
+                        }
+                        String filtered = GuestFleetController.filterSerializedFleet(rawFleet, picked);
+                        if (filtered.isEmpty()) {
+                            showSaves();
+                            return;
+                        }
+                        decide(CHOICE_IMPORT, filtered);
+                    }
+                    @Override public void cancelledFleetMemberPicking() {
+                        showSaves();
+                    }
+                });
+    }
 }

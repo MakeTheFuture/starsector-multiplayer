@@ -45,7 +45,9 @@ public final class MpUiPrimitives {
     public static final String SCANLINE_BG       = "graphics/fx/scanline11.png";
     public static final String LOADING_WIDGET    = "graphics/ui/loading_widget.png";
     public static final String ICON_MOD_OK       = "graphics/icons/intel/log_checkmark.png";
-    public static final String ICON_MOD_MISMATCH = "graphics/icons/intel/log_x_mark.png";
+    public static final String ICON_MOD_MISMATCH = "graphics/ui/icons/codex_close_x.png";
+    public static final String ICON_WARNING      = "graphics/icons/intel/important.png";
+    public static final String ICON_INFO         = "graphics/ui/icons/fleettab/more_info.png";
 
     // Verified vanilla icon sprites.
     public static final String ICON_CLOSE_X    = "graphics/ui/icons/codex_close_x.png";

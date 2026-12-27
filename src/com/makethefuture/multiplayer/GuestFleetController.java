@@ -374,6 +374,75 @@ public final class GuestFleetController {
     }
 
     /** Reads the fleet from one of the Guest's own saves. */
+    /**
+     * Pure: filters a serialized fleet string to keep credits, cargo items, and ONLY the ship lines
+     * at the given 0-based ship indices. Returns "" if no valid ship indices are selected.
+     */
+    public static String filterSerializedFleet(String rawFleet, List<Integer> selectedIndices) {
+        if (rawFleet == null || rawFleet.trim().isEmpty() || selectedIndices == null || selectedIndices.isEmpty()) {
+            return "";
+        }
+        java.util.Set<Integer> keep = new java.util.LinkedHashSet<Integer>(selectedIndices);
+        StringBuilder out = new StringBuilder();
+        int shipIdx = 0;
+        int keptShips = 0;
+        String[] lines = rawFleet.split("\r?\n");
+        for (String raw : lines) {
+            if (raw == null) continue;
+            String line = raw.trim();
+            if (line.isEmpty()) continue;
+            if (line.startsWith("ship|")) {
+                if (keep.contains(Integer.valueOf(shipIdx))) {
+                    out.append(line).append('\n');
+                    keptShips++;
+                }
+                shipIdx++;
+            } else {
+                out.append(line).append('\n');
+            }
+        }
+        return keptShips > 0 ? out.toString() : "";
+    }
+
+    /**
+     * Materializes temporary preview FleetMemberAPI cards from a serialized save fleet so Starsector's
+     * native showFleetMemberPickerDialog can display them visually. Records each preview's 0-based
+     * ship index into outIndices (parallel to the returned list).
+     */
+    public static List<FleetMemberAPI> materializePreviewShips(String rawFleet, List<Integer> outIndices) {
+        List<FleetMemberAPI> previews = new ArrayList<FleetMemberAPI>();
+        if (outIndices != null) outIndices.clear();
+        if (rawFleet == null || rawFleet.trim().isEmpty()) return previews;
+        FleetRecord r = parse(rawFleet);
+        for (int i = 0; i < r.ships.size(); i++) {
+            ShipRecord s = r.ships.get(i);
+            if (s == null) continue;
+            boolean stock = s.stock || (s.slots.isEmpty() && s.hullmods.isEmpty() && s.wings.isEmpty() && s.vents <= 0 && s.caps <= 0);
+            try {
+                FleetMemberAPI m = PlayerGoods.createShipWithDesign(
+                        s.hull, s.variant, stock, s.name, s.slots, s.hullmods, s.wings, s.vents, s.caps);
+                if (m != null) {
+                    previews.add(m);
+                    if (outIndices != null) outIndices.add(Integer.valueOf(i));
+                }
+            } catch (RuntimeException ignored) {}
+        }
+        return previews;
+    }
+
+    /** Applies an already-read and visually filtered fleet payload from a local save. */
+    public synchronized void chooseImportFiltered(String filteredFleet) {
+        if (stage != Stage.CHOOSING) return;
+        if (filteredFleet != null && hasShips(filteredFleet) && apply(filteredFleet)) {
+            notes.add("Your selected ships were brought into this game.");
+            finishSetup();
+        } else {
+            notes.add("Could not bring the selected ships into this game. Please choose again.");
+            stage = Stage.CHOOSING;
+            setupDialogWanted = true;
+        }
+    }
+
     public synchronized void chooseImport(String saveName) {
         if (stage != Stage.CHOOSING || saveName == null || saveName.isEmpty()) return;
         stage = Stage.IMPORTING;

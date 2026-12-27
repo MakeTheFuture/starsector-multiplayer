@@ -47,10 +47,10 @@ public final class MultiplayerHudPanel {
     public static final float TOP_PAD = 10f;
     public static final float HEADER_HEIGHT = 26f;
     public static final float COL_HEADER_HEIGHT = 24f;
-    public static final float ROW_HEIGHT = 36f;
-    public static final float ROW_HEIGHT_COMPACT = 36f;
-    public static final float PORTRAIT_SIZE = 28f;
-    public static final float PORTRAIT_SLOT = 34f;
+    public static final float ROW_HEIGHT = 24f;
+    public static final float ROW_HEIGHT_COMPACT = 24f;
+    public static final long STALL_HEARTBEAT_MS = 2000L;
+    public static final float PACKET_LOSS_WARN_PCT = 2.5f;
     public static final float SUMMARY_HEIGHT = 0f;
     public static final float PAD_TOP_BOTTOM = 20f;
     /** 1.1.0: duplicate time-control footer removed; bottom-center banner + per-player icons carry time state. */
@@ -451,7 +451,7 @@ public final class MultiplayerHudPanel {
                     continue;
                 }
                 if ("_waiting".equals(r.peerId)) continue;
-                player = Math.max(player, nameIndent(r) + (rowPortrait(r).isEmpty() ? 0f : PORTRAIT_SLOT) + measure(tw, rowNameText(r)));
+                player = Math.max(player, nameIndent(r) + measure(tw, rowNameText(r)));
                 status = Math.max(status, measure(tw, clip(displayStatusText(r), 12)));
                 loc = Math.max(loc, measure(tw, clip(splitLocation(r.locationLine), 12)));
                 dist = Math.max(dist, measure(tw, clip(r.distanceText, 8)));
@@ -534,11 +534,6 @@ public final class MultiplayerHudPanel {
 
     private UIPanelAPI attachedTo;
     private CustomPanelAPI panel;
-    /** 0.9.0: Host-only kick confirmation overlay. */
-    private CustomPanelAPI kickPromptPanel;
-    private String pendingKickPeerId = null;
-    private String pendingKickName = null;
-    private boolean pendingKickBlockRejoin = false;
     private String lastSignature = "";
     private PartnerFleetRegistry activeRegistry = null;
     private boolean failed = false;
@@ -825,24 +820,32 @@ public final class MultiplayerHudPanel {
         return "";
     }
 
-    /** Pure: should this Player List row show the Host-only red × kick button? */
-    public static boolean shouldShowKickButton(PlayerRow row, boolean localIsHost) {
-        return localIsHost && row != null && !row.isLocal
-                && row.peerId != null && !row.peerId.isEmpty()
-                && !"_waiting".equals(row.peerId)
-                && !MultiplayerSession.HOST_PEER_ID.equals(row.peerId);
+    /** Pure: returns true when a connection warning icon should appear in the Ping cell. */
+    public static boolean isConnectionUnhealthy(boolean stalled, float packetLossPct, boolean reconnecting) {
+        return stalled || reconnecting || packetLossPct > PACKET_LOSS_WARN_PCT;
     }
 
-    /** Pure: returns the guest row index if the pointer is over that row's Host-only × kick button, or -1. */
-    public static int hitTestKickButtonRow(float localX, float localTopY, ColumnLayout lay,
-                                           List<PlayerRow> rows, boolean localIsHost) {
-        if (!localIsHost || lay == null || rows == null || rows.isEmpty()) return -1;
-        if (localX < lay.minBtnX - 2f || localX > lay.minBtnX + lay.minBtnW + 4f) return -1;
-        float rowsTop = rowsTopOffset();
-        if (localTopY < rowsTop) return -1;
-        int idx = (int) ((localTopY - rowsTop) / ROW_HEIGHT);
-        if (idx < 0 || idx >= rows.size()) return -1;
-        return shouldShowKickButton(rows.get(idx), true) ? idx : -1;
+    /** Pure: plain-English hover tooltip for the Ping cell (ping, Direct/Relayed path, packet loss %). */
+    public static String formatPingTooltip(int pingMs, float packetLossPct, String connectionType,
+                                           boolean stalled, boolean reconnecting) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Ping: ").append(pingMs >= 0 ? (pingMs + " ms") : "--");
+        if (connectionType != null && !connectionType.trim().isEmpty() && !"none".equalsIgnoreCase(connectionType.trim())) {
+            String path = "relayed".equalsIgnoreCase(connectionType.trim()) ? "Relayed"
+                    : ("direct".equalsIgnoreCase(connectionType.trim()) ? "Direct" : connectionType.trim());
+            sb.append(" | ").append(path);
+        }
+        if (packetLossPct >= 0f) {
+            sb.append(" | Packet loss: ").append(String.format(java.util.Locale.ROOT, "%.1f%%", packetLossPct));
+        }
+        if (reconnecting) {
+            sb.append("\nReconnecting to host...");
+        } else if (stalled) {
+            sb.append("\nConnection stalled (no heartbeat for over 2s).");
+        } else if (packetLossPct > PACKET_LOSS_WARN_PCT) {
+            sb.append("\nElevated packet loss detected.");
+        }
+        return sb.toString();
     }
 
     /** Display text for the Status cell: shows compact warning badges (SOS / FUEL) or subtle activity cues.
@@ -1434,8 +1437,7 @@ public final class MultiplayerHudPanel {
             sb.append('|').append(playerLine(r, showLatency))
               .append('#').append(displayStatusText(r))
               .append('#').append(formatSuppliesCell(r)).append('@').append(supplyLevel(rowSupplyDays(r)))
-              .append('#').append(r.riderOf)
-              .append('#').append(rowPortrait(r));
+              .append('#').append(r.riderOf);
         }
         sb.append('|').append(TimeControlView.capture().signature());
         return sb.toString();
@@ -1519,13 +1521,13 @@ public final class MultiplayerHudPanel {
             TooltipMakerAPI pingWrap = p.createUIElement(pingBtnW + 8f, btnH + 4f, false);
             ButtonAPI pingBtn = MpUiPrimitives.addVanillaButton(pingWrap, "Ping", "hud_ping_location",
                     pingBtnW, btnH, 0f, false);
-            MpUiPrimitives.addHoverTooltip(pingWrap, pingBtn, "Ping your current location for all teammates.", 260f);
+            MpUiPrimitives.addHoverTooltip(pingWrap, pingBtn, "Ping your current location for all teammates (Alt+P).", 270f);
             p.addUIElement(pingWrap).inTL(pingBtnX, btnY);
 
             TooltipMakerAPI distressWrap = p.createUIElement(distressBtnW + 8f, btnH + 4f, false);
             ButtonAPI distressBtn = MpUiPrimitives.addVanillaButton(distressWrap, "Distress", "hud_distress_beacon",
                     distressBtnW, btnH, 0f, false);
-            MpUiPrimitives.addHoverTooltip(distressWrap, distressBtn, "Send a Distress Beacon to all teammates.", 260f);
+            MpUiPrimitives.addHoverTooltip(distressWrap, distressBtn, "Send a Distress Beacon to all teammates (Alt+B).", 270f);
             p.addUIElement(distressWrap).inTL(distressBtnX, btnY);
         }
         TooltipMakerAPI menuBtnWrap = p.createUIElement(menuBtnW + 8f, btnH + 4f, false);
@@ -1557,7 +1559,6 @@ public final class MultiplayerHudPanel {
         }
         y += COL_HEADER_HEIGHT;
 
-        boolean localIsHost = MultiplayerSession.get().isHostSide();
         boolean localRider = RiderFleetController.get().isLocalRider();
         String localRiderOf = localRider ? RiderFleetController.get().getLocalRiderOf() : "";
         for (PlayerRow r : rows) {
@@ -1578,12 +1579,6 @@ public final class MultiplayerHudPanel {
                 continue;
             }
             float nameIndent = nameIndent(r);
-            String portrait = rowPortrait(r);
-            if (!portrait.isEmpty() && lay.wPlayer - nameIndent >= PORTRAIT_SLOT + 24f) {
-                float py = y + Math.round((ROW_HEIGHT - PORTRAIT_SIZE) * 0.5f);
-                PlayerPortraitPicker.addPreview(p, portrait, lay.xPlayer + nameIndent, py, PORTRAIT_SIZE);
-                nameIndent += PORTRAIT_SLOT;
-            }
             float nameW = Math.max(20f, lay.wPlayer - nameIndent);
             String nameTip = playerRowHoverTooltip(r, true, localRider, localRiderOf);
             String rowTip = playerRowHoverTooltip(r, false, localRider, localRiderOf);
@@ -1595,11 +1590,25 @@ public final class MultiplayerHudPanel {
             addCell(p, lay.xSup, y, lay.wSup, ROW_HEIGHT, fitText(clip(formatSuppliesCell(r), 14), lay.wSup - 2f, tw), suppliesColor(r), Fonts.DEFAULT_SMALL);
             addCenteredCell(p, lay.xShip, y, lay.wShip, ROW_HEIGHT, fitText(clip(shipText, 3), lay.wShip - 2f, tw), SHIPS_COLOR, Fonts.DEFAULT_SMALL);
             if (showLatency) {
-                addCell(p, lay.xPing, y, lay.wPing, ROW_HEIGHT, fitText(clip(pingText, 7), lay.wPing - 2f, tw),
-                        r.isLocal ? new Color(130, 195, 175) : latencyColor(r.level), Fonts.DEFAULT_SMALL);
-            }
-            if (shouldShowKickButton(r, localIsHost)) {
-                addTooltipZone(p, lay.minBtnX, y, lay.minBtnW, ROW_HEIGHT, "Remove " + r.name + " from the game");
+                MultiplayerHelperClient.Status hst = null;
+                try {
+                    MultiplayerHelperClient.Snapshot hsnap = MultiplayerHelperClient.session().snapshot();
+                    if (hsnap != null) hst = hsnap.status;
+                } catch (RuntimeException ignored) {}
+                float lossPct = hst != null ? hst.packetLossPct : -1f;
+                String connType = hst != null ? hst.connectionType : "";
+                boolean reconnecting = RiderHostDisconnectController.get().isInGrace();
+                boolean stalled = isRowStalled(r);
+                int parsedPing = parsePingMs(r.latencyLine);
+                String pingTip = formatPingTooltip(parsedPing, lossPct, connType, stalled, reconnecting);
+                boolean warn = !r.isLocal && isConnectionUnhealthy(stalled, lossPct, reconnecting);
+                float textX = lay.xPing + (warn ? 14f : 0f);
+                float textW = Math.max(20f, lay.wPing - (warn ? 14f : 0f));
+                if (warn) {
+                    MultiplayerMenuShared.addIconPanel(p, MpUiPrimitives.ICON_WARNING, lay.xPing, y + Math.round((ROW_HEIGHT - 13f) * 0.5f), 13f);
+                }
+                addCellWithTooltip(p, textX, y, textW, ROW_HEIGHT, fitText(clip(pingText, 7), textW - 2f, tw),
+                        r.isLocal ? new Color(130, 195, 175) : latencyColor(r.level), Fonts.DEFAULT_SMALL, pingTip);
             }
             y += ROW_HEIGHT;
         }
@@ -1617,14 +1626,24 @@ public final class MultiplayerHudPanel {
         return r != null && ((r.riderOf != null && !r.riderOf.trim().isEmpty()) || r.riderChild);
     }
 
-    private static String rowPortrait(PlayerRow r) {
-        if (r == null || "_waiting".equals(r.peerId) || isHostDisconnectStatusRow(r)) return "";
-        String p = (r.peerId != null && !r.peerId.isEmpty()) ? MultiplayerSession.get().portraitForPeer(r.peerId) : "";
-        if (!PlayerProfileConfig.isAllowedPortrait(p) && r.isLocal) {
-            PlayerProfileConfig.Profile local = PlayerProfileConfig.get();
-            if (local != null) p = local.portraitPath;
-        }
-        return PlayerProfileConfig.isAllowedPortrait(p) ? p : PlayerProfileConfig.DEFAULT_PORTRAIT;
+    private static int parsePingMs(String latencyLine) {
+        if (latencyLine == null) return -1;
+        String s = latencyLine.trim().replace("ms", "").trim();
+        if (s.isEmpty() || "--".equals(s)) return -1;
+        try { return Integer.parseInt(s); } catch (NumberFormatException e) { return -1; }
+    }
+
+    private static boolean isRowStalled(PlayerRow r) {
+        if (r == null || r.isLocal || r.peerId == null || r.peerId.isEmpty() || "_waiting".equals(r.peerId)) return false;
+        try {
+            long now = System.currentTimeMillis();
+            for (MultiplayerSession.RemotePeer rp : MultiplayerSession.get().getRemotePeers()) {
+                if (rp != null && r.peerId.equals(rp.id)) {
+                    return rp.quality != null && (rp.quality.isStalled(now, STALL_HEARTBEAT_MS) || rp.quality.isBacklogSlow());
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        return false;
     }
 
     /** Left offset of the name text: room for the role icon, plus a subtle indent for co-pilots. */
@@ -1760,101 +1779,6 @@ public final class MultiplayerHudPanel {
         return t + "..";
     }
 
-    public void closeKickConfirmPrompt() {
-        try {
-            if (kickPromptPanel != null && attachedTo != null) {
-                attachedTo.removeComponent(kickPromptPanel);
-            }
-        } catch (RuntimeException ignored) {}
-        kickPromptPanel = null;
-        pendingKickPeerId = null;
-        pendingKickName = null;
-        pendingKickBlockRejoin = false;
-    }
-
-    public boolean isKickPromptOpen() {
-        return kickPromptPanel != null;
-    }
-
-    /** 0.9.0: Opens the Host-only "Are you sure you want to kick <Player>?" confirmation prompt. */
-    public void openKickConfirmPrompt(UIPanelAPI screen, String peerId, String playerName) {
-        if (screen == null || peerId == null || peerId.isEmpty() || !MultiplayerSession.get().isHostSide()) return;
-        closeKickConfirmPrompt();
-        pendingKickPeerId = peerId;
-        pendingKickName = (playerName == null || playerName.trim().isEmpty()) ? "this player" : playerName.trim();
-        pendingKickBlockRejoin = false;
-        rebuildKickPrompt(screen);
-    }
-
-    private void rebuildKickPrompt(final UIPanelAPI screen) {
-        if (screen == null || pendingKickPeerId == null) return;
-        try {
-            if (kickPromptPanel != null) screen.removeComponent(kickPromptPanel);
-        } catch (RuntimeException ignored) {}
-        try {
-            float mw = 390f;
-            float mh = 152f;
-            float sw = Global.getSettings().getScreenWidth();
-            float sh = Global.getSettings().getScreenHeight();
-            CustomPanelAPI prompt = Global.getSettings().createCustom(mw, mh, new BaseCustomUIPanelPlugin() {
-                private PositionAPI mpos;
-                @Override public void positionChanged(PositionAPI position) { mpos = position; }
-                @Override public void renderBelow(float alphaMult) {
-                    MultiplayerPanelBackground.draw(mpos != null ? mpos : (kickPromptPanel == null ? null : kickPromptPanel.getPosition()), alphaMult);
-                }
-                @Override public void buttonPressed(Object buttonId) {
-                    if ("toggle_block".equals(buttonId)) {
-                        pendingKickBlockRejoin = !pendingKickBlockRejoin;
-                    } else if ("confirm_kick".equals(buttonId)) {
-                        String pid = pendingKickPeerId;
-                        boolean block = pendingKickBlockRejoin;
-                        closeKickConfirmPrompt();
-                        if (pid != null) MultiplayerSession.get().kickPeer(pid, block);
-                    } else if ("cancel_kick".equals(buttonId)) {
-                        closeKickConfirmPrompt();
-                    }
-                }
-                @Override public void processInput(List<InputEventAPI> events) {
-                    if (events == null) return;
-                    for (InputEventAPI e : events) {
-                        if (e == null || e.isConsumed()) continue;
-                        if (e.isKeyDownEvent() && e.getEventValue() == org.lwjgl.input.Keyboard.KEY_ESCAPE) {
-                            e.consume();
-                            closeKickConfirmPrompt();
-                            return;
-                        }
-                    }
-                }
-                @Override public void advance(float amount) {
-                    if (kickPromptPanel != null) screen.bringComponentToTop(kickPromptPanel);
-                }
-            });
-            TooltipMakerAPI body = prompt.createUIElement(mw - 24f, mh - 16f, false);
-            body.setParaFont(Fonts.ORBITRON_16);
-            body.addPara("Remove Player", new Color(255, 130, 115), 2f);
-            body.setParaFontDefault();
-            body.addPara("Are you sure you want to kick " + pendingKickName + "?", Color.WHITE, 6f);
-            com.fs.starfarer.api.ui.ButtonAPI blockChk = body.addCheckbox(mw - 32f, 24f,
-                    "Block from rejoining this session", "toggle_block",
-                    com.fs.starfarer.api.ui.ButtonAPI.UICheckboxSize.SMALL, 8f);
-            if (blockChk != null) blockChk.setChecked(pendingKickBlockRejoin);
-            com.fs.starfarer.api.ui.ButtonAPI kickBtn = MpUiPrimitives.addDestructiveButton(
-                    body, "Kick Player", "confirm_kick", 140f, 26f, 10f);
-            com.fs.starfarer.api.ui.ButtonAPI cancelBtn = MpUiPrimitives.addVanillaButton(
-                    body, "Cancel", "cancel_kick", 110f, 26f, 0f, false);
-            cancelBtn.getPosition().rightOfMid(kickBtn, 12f);
-            prompt.addUIElement(body).inTL(12f, 8f);
-
-            float mx = Math.max(16f, (sw - mw) * 0.5f);
-            float my = Math.max(16f, (sh - mh) * 0.5f);
-            screen.addComponent(prompt).inBL(mx, my);
-            screen.bringComponentToTop(prompt);
-            kickPromptPanel = prompt;
-        } catch (RuntimeException e) {
-            log.warn("Multiplayer: could not open kick confirmation prompt", e);
-        }
-    }
-
     private void removePanel() {
         if (panel != null && attachedTo != null) {
             try { attachedTo.removeComponent(panel); } catch (RuntimeException ignored) {}
@@ -1912,15 +1836,6 @@ public final class MultiplayerHudPanel {
                         return;
                     }
 
-                    boolean localIsHost = MultiplayerSession.get().isHostSide();
-                    int kickIdx = hitTestKickButtonRow(localX, localTopY, lay, rows, localIsHost);
-                    if (kickIdx >= 0) {
-                        PlayerRow targetRow = rows.get(kickIdx);
-                        e.consume();
-                        openKickConfirmPrompt(attachedTo, targetRow.peerId, targetRow.name);
-                        return;
-                    }
-
                     int rowIdx = hitTestPlayerRowIndex(localX, localTopY, lay, rows.size());
                     if (rowIdx >= 0 && rowIdx < rows.size()) {
                         PlayerRow clicked = rows.get(rowIdx);
@@ -1952,19 +1867,6 @@ public final class MultiplayerHudPanel {
             // Column header vanilla sprites: Distance, Ship count, Pause, Speed-Up
             MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_DISTANCE, x + lay.xDist + 14f, cy, 14f, a);
             MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_SHIP, x + lay.xShip + lay.wShip * 0.5f, cy, 13f, a);
-
-            // Host-only red close icon on each guest row
-            boolean localIsHost = MultiplayerSession.get().isHostSide();
-            if (localIsHost && rows != null) {
-                Color kickTint = new Color(242, 76, 71);
-                for (int ri = 0; ri < rows.size(); ri++) {
-                    PlayerRow kr = rows.get(ri);
-                    if (!shouldShowKickButton(kr, true)) continue;
-                    float rCenterY = (y + h) - (rowsTopOffset() + ri * ROW_HEIGHT + ROW_HEIGHT * 0.5f);
-                    float kx = x + lay.minBtnX + lay.minBtnW * 0.5f;
-                    MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_CLOSE_X, kx, rCenterY, 12f, 12f, a, kickTint);
-                }
-            }
 
             // Role icons + Pause/Play and Speed-Up vanilla sprites
             if (rows != null) {

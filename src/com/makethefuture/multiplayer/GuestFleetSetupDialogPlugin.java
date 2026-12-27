@@ -1,29 +1,25 @@
 package com.makethefuture.multiplayer;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.fs.starfarer.api.campaign.FleetMemberPickerListener;
 import com.fs.starfarer.api.campaign.InteractionDialogAPI;
 import com.fs.starfarer.api.campaign.InteractionDialogPlugin;
 import com.fs.starfarer.api.campaign.OptionPanelAPI;
 import com.fs.starfarer.api.campaign.TextPanelAPI;
 import com.fs.starfarer.api.campaign.rules.MemoryAPI;
 import com.fs.starfarer.api.combat.EngagementResultAPI;
+import com.fs.starfarer.api.fleet.FleetMemberAPI;
 import com.fs.starfarer.api.util.Misc;
 
 /**
- * Shown to the Guest the first time they join a friend's game, as a two-step choice.
- *   Step 1, Join Mode:
- *     Own Fleet              - command your own fleet alongside the Host
- *     Ride in Host's Fleet   - pilot a ship inside the Host's fleet
- *   Step 2, under Own Fleet:
- *     Start fresh              - a small new fleet
- *     Import from a local save - the fleet from one of your own saves
- *     Clone Host's fleet       - keep the Host's fleet
- *   Step 2, under Ride in Host's Fleet:
- *     Rider Ship               - preferred ship class to pilot
- *     Join the Host's fleet    - confirm riding in the Host's fleet
+ * Lean first-join setup dialog for a Guest:
+ *   Step 1: Own Fleet vs Ride in Host's Fleet (1-2 crisp lines + clean buttons)
+ *   Step 2 (Own Fleet): Start fresh, Import from a local save (with native visual ship picker), or Clone Host's fleet.
+ *   Step 2 (Ride in Host's Fleet): Confirm joining (always defaults ship assignment to "auto" — no preferred-class clutter).
  */
 public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugin {
     public static final String START_FRESH = "Start fresh";
@@ -42,7 +38,6 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
     static final String OPT_RIDE = "mp_guest_ride";
     static final String OPT_OWN_MODE = "mp_guest_mode_own";
     static final String OPT_RIDE_MODE = "mp_guest_mode_ride";
-    static final String OPT_RIDER_SHIP = "mp_guest_rider_ship";
     static final String OPT_BACK = "mp_guest_back";
     static final String OPT_BACK_SAVES = "mp_guest_back_saves";
     static final String OPT_PREV = "mp_guest_prev";
@@ -54,9 +49,12 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
     private boolean pickingSave = false;
     private int page = 0;
     private boolean decided = false;
-    /** Preferred rider ship class, kept locally until the rider confirms joining the Host's fleet. */
-    private String riderShipPref = "";
     private final List<MultiplayerHelperClient.Save> saves = new ArrayList<MultiplayerHelperClient.Save>();
+
+    private volatile String importSaveName = "";
+    private volatile boolean importDone = false;
+    private volatile boolean importOk = false;
+    private volatile String importFleet = "";
 
     public void init(InteractionDialogAPI dialog) {
         this.dialog = dialog;
@@ -68,93 +66,71 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
                 }
             }
             MultiplayerHelperClient.session().refresh();
-        } catch (RuntimeException e) {
-            // no saves listed
-        }
-        try {
-            String pref = MultiplayerConfig.get().guestRiderShip;
-            riderShipPref = pref == null ? "" : pref.trim();
-        } catch (RuntimeException e) {
-            riderShipPref = "";
-        }
+        } catch (RuntimeException ignored) {}
         showMain();
     }
 
     private TextPanelAPI text() { return dialog.getTextPanel(); }
     private OptionPanelAPI options() { return dialog.getOptionPanel(); }
 
-    /** Step 1: pick the Join Mode. Sub-options stay hidden until a mode is chosen. */
     private void showMain() {
         pickingSave = false;
         text().clear();
         options().clearOptions();
-        text().addPara(welcomeHeading(MultiplayerSession.get().getLobbyName()));
-        text().addPara("Right now your fleet is the same as the Host's fleet. How would you like to join?");
-        text().addPara(OWN_FLEET + ": " + OWN_FLEET_SUMMARY);
-        text().addPara(RIDE_IN_HOST + ": " + RIDE_FLEET_SUMMARY);
-        options().addOption(OWN_FLEET, OPT_OWN_MODE, OWN_FLEET_SUMMARY + " Start fresh, bring a fleet from one of your saves, or keep a copy of the Host's fleet.");
-        options().addOption(RIDE_IN_HOST, OPT_RIDE_MODE, RIDE_FLEET_SUMMARY + " The Host flies on the campaign map, and you join every battle aboard your ship.");
+        text().addPara(welcomeHeading(MultiplayerSession.get().getLobbyName()), Misc.getHighlightColor());
+        text().addPara("Choose how you want to join this game.");
+        options().addOption(OWN_FLEET, OPT_OWN_MODE, OWN_FLEET_SUMMARY);
+        options().addOption(RIDE_IN_HOST, OPT_RIDE_MODE, RIDE_FLEET_SUMMARY);
     }
 
-    /** Step 2 under Own Fleet: the three existing starting fleet choices. */
     private void showOwnFleet() {
         pickingSave = false;
         text().clear();
         options().clearOptions();
-        text().addPara(OWN_FLEET);
-        text().addPara(OWN_FLEET_SUMMARY + " How would you like to start?");
-        options().addOption(START_FRESH, OPT_FRESH, "Start with a small new fleet: one " + StarterShipCatalog.defaultStarterDisplayName() + ", some supplies, fuel, crew and credits.");
-        options().addOption(IMPORT, OPT_IMPORT, "Use the fleet, cargo and credits from one of your own saved games on this computer.");
-        options().addOption(CLONE, OPT_CLONE, "Keep the Host's fleet as it is.");
-        options().addOption(BACK, OPT_BACK, "Return to the Join Mode choice.");
+        text().addPara(OWN_FLEET, Misc.getHighlightColor());
+        text().addPara(OWN_FLEET_SUMMARY);
+        options().addOption(START_FRESH, OPT_FRESH, "Start with a small new fleet (" + StarterShipCatalog.defaultStarterDisplayName() + ").");
+        options().addOption(IMPORT, OPT_IMPORT, "Pick ships from one of your saved games on this computer.");
+        options().addOption(CLONE, OPT_CLONE, "Keep a copy of the Host's fleet.");
+        options().addOption(BACK, OPT_BACK);
         dialog.setOptionOnEscape(BACK, OPT_BACK);
     }
 
-    /** Step 2 under Ride in Host's Fleet: preferred ship class, then confirm. */
     private void showRide() {
         pickingSave = false;
         text().clear();
         options().clearOptions();
-        text().addPara(RIDE_IN_HOST);
-        text().addPara(RIDE_FLEET_SUMMARY + " You share the Host's fleet and have no separate fleet upkeep.");
-        String label = riderShipLabel(riderShipPref);
-        options().addOption(label, OPT_RIDER_SHIP, "Choose which ship class you prefer to pilot inside the Host's fleet. Auto picks the smallest available ship that is not the Host's flagship.");
-        options().addOption(JOIN_HOST_FLEET, OPT_RIDE, "Join the Host's fleet and pilot your assigned ship.");
-        options().addOption(BACK, OPT_BACK, "Return to the Join Mode choice.");
+        text().addPara(RIDE_IN_HOST, Misc.getHighlightColor());
+        text().addPara(RIDE_FLEET_SUMMARY + " The Host assigns your ship when you join.");
+        options().addOption(JOIN_HOST_FLEET, OPT_RIDE, "Join the Host's fleet as a co-pilot.");
+        options().addOption(BACK, OPT_BACK);
         dialog.setOptionOnEscape(BACK, OPT_BACK);
     }
 
-    /** Label for the rider ship preference option. */
-    public static String riderShipLabel(String pref) {
-        return "Rider Ship: " + com.makethefuture.multiplayer.net.RiderProtocol.shipPreferenceLabel(pref);
+    public static String welcomeHeading(String lobbyName) {
+        if (lobbyName == null || lobbyName.trim().isEmpty() || "Multiplayer Game".equalsIgnoreCase(lobbyName.trim())) {
+            return "Welcome to the game!";
+        }
+        return "Welcome to " + lobbyName.trim() + "!";
     }
+
+    public boolean wasDecided() { return decided; }
 
     private void showSaves() {
         pickingSave = true;
         text().clear();
         options().clearOptions();
+        text().addPara(IMPORT, Misc.getHighlightColor());
         if (saves.isEmpty()) {
-            try {
-                MultiplayerHelperClient.Snapshot snap = MultiplayerHelperClient.session().snapshot();
-                if (snap != null && snap.saves != null) {
-                    for (MultiplayerHelperClient.Save s : snap.saves) {
-                        if (MultiplayerMenuUI.isSelectableSave(s)) saves.add(s);
-                    }
-                }
-            } catch (RuntimeException e) {
-                // none
-            }
-        }
-        if (saves.isEmpty()) {
-            text().addPara("No saved games were found on this computer. Start Multiplayer Helper to see your saves.",
-                    Misc.getNegativeHighlightColor());
+            text().addPara("No saved games were found on this computer.", Misc.getGrayColor());
         } else {
-            text().addPara("Choose the saved game whose fleet you want to use.");
+            text().addPara("Pick a save to choose ships from.");
             int pages = (saves.size() + SAVES_PER_PAGE - 1) / SAVES_PER_PAGE;
-            if (page >= pages) page = pages - 1;
-            if (page < 0) page = 0;
+            if (page >= pages) page = Math.max(0, pages - 1);
             for (int i = page * SAVES_PER_PAGE; i < Math.min(saves.size(), (page + 1) * SAVES_PER_PAGE); i++) {
-                options().addOption(saves.get(i).name, SAVE_PREFIX + i);
+                MultiplayerHelperClient.Save s = saves.get(i);
+                String label = s.name + (s.shipCount > 0 ? " (" + s.shipCount + (s.shipCount == 1 ? " ship)" : " ships)") : "");
+                options().addOption(label, SAVE_PREFIX + i);
             }
             if (pages > 1) {
                 options().addOption("Previous saves", OPT_PREV);
@@ -167,74 +143,120 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
         dialog.setOptionOnEscape(BACK, OPT_BACK_SAVES);
     }
 
+    private void startSaveRead(String saveName) {
+        importSaveName = saveName == null ? "" : saveName.trim();
+        importDone = false;
+        importOk = false;
+        importFleet = "";
+        text().clear();
+        options().clearOptions();
+        text().addPara("Reading ships from " + importSaveName + "...", Misc.getGrayColor());
+        MultiplayerHelperClient.readSaveFleet(importSaveName, new MultiplayerHelperClient.FleetCallback() {
+            @Override public void done(boolean ok, boolean found, String fleet) {
+                importOk = ok && found && fleet != null && !fleet.trim().isEmpty();
+                importFleet = fleet == null ? "" : fleet;
+                importDone = true;
+            }
+        });
+    }
+
+    private void openImportShipPicker(final String rawFleet) {
+        final List<Integer> previewIndices = new ArrayList<Integer>();
+        final List<FleetMemberAPI> previews = GuestFleetController.materializePreviewShips(rawFleet, previewIndices);
+        if (dialog == null || previews.isEmpty()) {
+            decided = true;
+            GuestFleetController.get().chooseImportFiltered(rawFleet);
+            if (dialog != null) dialog.dismiss();
+            return;
+        }
+        final Map<FleetMemberAPI, Integer> indexByMember = new IdentityHashMap<FleetMemberAPI, Integer>();
+        for (int i = 0; i < previews.size() && i < previewIndices.size(); i++) {
+            indexByMember.put(previews.get(i), previewIndices.get(i));
+        }
+        dialog.showFleetMemberPickerDialog(
+                "Select the ships to bring from this save", "Import Selected", "Cancel",
+                3, 7, 58f, false, true,
+                previews,
+                new FleetMemberPickerListener() {
+                    @Override public void pickedFleetMembers(List<FleetMemberAPI> members) {
+                        List<Integer> picked = new ArrayList<Integer>();
+                        if (members != null) {
+                            for (FleetMemberAPI m : members) {
+                                Integer idx = indexByMember.get(m);
+                                if (idx != null) picked.add(idx);
+                            }
+                        }
+                        String filtered = GuestFleetController.filterSerializedFleet(rawFleet, picked);
+                        if (filtered.isEmpty()) {
+                            showSaves();
+                            return;
+                        }
+                        decided = true;
+                        GuestFleetController.get().chooseImportFiltered(filtered);
+                        if (dialog != null) dialog.dismiss();
+                    }
+                    @Override public void cancelledFleetMemberPicking() {
+                        showSaves();
+                    }
+                });
+    }
+
     public void optionSelected(String optionText, Object optionData) {
-        if (dialog == null || optionData == null) return;
+        if (decided || optionData == null) return;
         String id = String.valueOf(optionData);
-        GuestFleetController g = GuestFleetController.get();
         if (OPT_OWN_MODE.equals(id)) {
             showOwnFleet();
         } else if (OPT_RIDE_MODE.equals(id)) {
             showRide();
-        } else if (OPT_RIDER_SHIP.equals(id)) {
-            riderShipPref = com.makethefuture.multiplayer.net.RiderProtocol.nextShipPreference(riderShipPref);
-            showRide();
-        } else if (OPT_FRESH.equals(id)) {
-            decided = true;
-            g.chooseStartFresh();
-            dialog.dismiss();
-        } else if (OPT_CLONE.equals(id)) {
-            decided = true;
-            g.chooseCloneHost();
-            dialog.dismiss();
-        } else if (OPT_RIDE.equals(id)) {
-            decided = true;
-            // Remember the preferred ship class first; choosing to ride keeps any preference already pinned.
-            MultiplayerConfig.pinGuestStartChoice(com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER, "", riderShipPref);
-            g.chooseRideInHostFleet();
-            dialog.dismiss();
-        } else if (OPT_IMPORT.equals(id)) {
-            page = 0;
-            showSaves();
         } else if (OPT_BACK.equals(id)) {
             showMain();
         } else if (OPT_BACK_SAVES.equals(id)) {
             showOwnFleet();
-        } else if (OPT_PREV.equals(id)) {
-            page--;
+        } else if (OPT_FRESH.equals(id)) {
+            decided = true;
+            GuestFleetController.get().chooseStartFresh();
+            dialog.dismiss();
+        } else if (OPT_CLONE.equals(id)) {
+            decided = true;
+            GuestFleetController.get().chooseCloneHost();
+            dialog.dismiss();
+        } else if (OPT_IMPORT.equals(id)) {
+            page = 0;
             showSaves();
-        } else if (OPT_NEXT.equals(id)) {
+        } else if (OPT_RIDE.equals(id)) {
+            decided = true;
+            MultiplayerConfig.pinGuestStartChoice(com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER, "", "auto");
+            GuestFleetController.get().chooseRideInHostFleet();
+            dialog.dismiss();
+        } else if (pickingSave && OPT_PREV.equals(id)) {
+            if (page > 0) page--;
+            showSaves();
+        } else if (pickingSave && OPT_NEXT.equals(id)) {
             page++;
             showSaves();
-        } else if (id.startsWith(SAVE_PREFIX)) {
+        } else if (pickingSave && id.startsWith(SAVE_PREFIX) && importSaveName.isEmpty()) {
             try {
                 int i = Integer.parseInt(id.substring(SAVE_PREFIX.length()));
-                if (i >= 0 && i < saves.size()) {
-                    decided = true;
-                    g.chooseImport(saves.get(i).name);
-                    dialog.dismiss();
-                }
-            } catch (NumberFormatException e) {
-                // ignore
-            }
+                if (i >= 0 && i < saves.size()) startSaveRead(saves.get(i).name);
+            } catch (NumberFormatException ignored) {}
         }
     }
 
     public void optionMousedOver(String optionText, Object optionData) {}
-    public void advance(float amount) {}
-    public void backFromEngagement(EngagementResultAPI battleResult) {
-        if (dialog != null) dialog.dismiss();
+    public void advance(float amount) {
+        if (decided || importSaveName.isEmpty() || !importDone) return;
+        String fleet = importFleet;
+        importSaveName = "";
+        importDone = false;
+        if (importOk && GuestFleetController.hasShips(fleet)) {
+            openImportShipPicker(fleet);
+        } else {
+            text().clear();
+            text().addPara("Could not read the fleet from that save.", Misc.getNegativeHighlightColor());
+            showSaves();
+        }
     }
+    public void backFromEngagement(EngagementResultAPI battleResult) {}
     public Object getContext() { return null; }
     public Map<String, MemoryAPI> getMemoryMap() { return null; }
-
-    /** Player-facing welcome line using the lobby name when known. */
-    public static String welcomeHeading(String lobbyName) {
-        if (lobbyName == null || lobbyName.trim().isEmpty() || "Multiplayer Game".equalsIgnoreCase(lobbyName.trim())) {
-            return "Welcome to the game!";
-        }
-        return "Welcome to " + lobbyName.trim() + "!";
-    }
-
-    /** If the dialog closes without a choice, keep the current fleet. */
-    public boolean wasDecided() { return decided; }
 }

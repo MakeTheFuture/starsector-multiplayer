@@ -123,6 +123,9 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
             }
 
             boolean linked = session.isLinked();
+            if (!wasLinked && linked) {
+                maybePostFirstJoinTip(sector);
+            }
             if (wasLinked && !linked) {
                 partnerRegistry.reset();
                 NativeTradeSession.cleanupAllLeaks(sector);
@@ -528,5 +531,26 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
                 && MultiplayerConfig.shouldKeepUnpaused(true, true, sector.isPaused(), dialog, menu, combat)) {
             sector.setPaused(false);
         }
+    }
+
+    public static final String MEM_FIRST_JOIN_TIP = "$multiplayerFirstJoinTipShown";
+
+    /** Plain-English one-time onboarding tip posted on first campaign join. */
+    public static String firstJoinTipText(String chatKeyLabel) {
+        String key = (chatKeyLabel == null || chatKeyLabel.trim().isEmpty()) ? "Enter" : chatKeyLabel.trim();
+        return "Press " + key + " to chat | Right-click a teammate's fleet to follow";
+    }
+
+    private void maybePostFirstJoinTip(SectorAPI sector) {
+        if (sector == null) return;
+        try {
+            com.fs.starfarer.api.campaign.rules.MemoryAPI mem = sector.getMemoryWithoutUpdate();
+            if (mem != null && mem.getBoolean(MEM_FIRST_JOIN_TIP)) return;
+            if (mem != null) mem.set(MEM_FIRST_JOIN_TIP, true);
+            String tip = firstJoinTipText(MultiplayerConfig.get().chatHotkeyLabel());
+            CampaignUIAPI ui = sector.getCampaignUI();
+            if (ui != null) ui.addMessage(tip, Misc.getHighlightColor());
+            MultiplayerChatUI.recordSystemNotice(tip);
+        } catch (RuntimeException ignored) {}
     }
 }

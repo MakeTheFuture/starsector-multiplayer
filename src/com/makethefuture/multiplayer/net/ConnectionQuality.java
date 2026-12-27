@@ -42,6 +42,7 @@ public final class ConnectionQuality {
     private double downBytesPerSec = 0;
 
     private long backlogSinceMs = -1;
+    private long lastHeartbeatMs = -1;
     private boolean backlogSlow = false;
 
     private String connectionType = CONNECTED;
@@ -55,12 +56,14 @@ public final class ConnectionQuality {
         upBytesPerSec = 0;
         downBytesPerSec = 0;
         backlogSinceMs = -1;
+        lastHeartbeatMs = -1;
         backlogSlow = false;
         connectionType = CONNECTED;
     }
 
     /** Records one measured round trip in milliseconds (negative values are ignored). */
     public void addPingSample(long rttMs) {
+        lastHeartbeatMs = System.currentTimeMillis();
         if (rttMs < 0) return;
         int v = (int) Math.min(rttMs, 60000L);
         pings.addLast(Integer.valueOf(v));
@@ -76,6 +79,12 @@ public final class ConnectionQuality {
     }
 
     public int getPingMs() { return pingMs; }
+    /** Records an explicit heartbeat timestamp (also used by unit tests). */
+    public void noteHeartbeat(long nowMs) { lastHeartbeatMs = nowMs; }
+    /** True when at least one heartbeat was received and none has arrived for more than thresholdMs. */
+    public boolean isStalled(long nowMs, long thresholdMs) {
+        return lastHeartbeatMs > 0L && (nowMs - lastHeartbeatMs) > thresholdMs;
+    }
 
     /**
      * Updates upload/download rates from total byte counters. Call regularly (about once a second).
