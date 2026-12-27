@@ -179,6 +179,12 @@ public final class MultiplayerMenuUI {
 
     // 0.5.0: result of copying the room code (set from the background, shown by the window).
     private volatile int copySerial = 0;
+    /** M4.4: result of the last Save Debug Bundle click, shown next to the button. */
+    private volatile String debugBundleNote = "";
+    private volatile boolean debugBundleNoteError = false;
+    private volatile boolean debugBundleBusy = false;
+    private volatile int debugBundleSerial = 0;
+    private int debugBundleSeen = 0;
     private int copySeen = 0;
     private volatile boolean copyOk = false;
     private String copyNote = "";
@@ -237,6 +243,8 @@ public final class MultiplayerMenuUI {
     private static final Object BTN_ROLE = "role";
     private static final Object BTN_SAVE = "save";
     private static final Object BTN_CANCEL = "cancel";
+    private static final Object BTN_DEBUG_BUNDLE = "debug_bundle";
+    static final float DEBUG_BUNDLE_BUTTON_W = 170f;
     private static final String LOBBY_PREFIX = "lobby:";
     private static final String SAVE_PREFIX = "save:";
 
@@ -706,6 +714,64 @@ public final class MultiplayerMenuUI {
         }
     }
 
+    /** M4.4: short plain summary saved inside the debug bundle. Never includes passwords or keys. */
+    public static String debugBundleSummary() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Multiplayer version: ").append(MultiplayerModPlugin.MOD_VERSION).append('\n');
+        String game = "";
+        try { game = Global.getSettings().getGameVersion(); } catch (RuntimeException e) {
+            org.apache.log4j.Logger.getLogger(MultiplayerMenuUI.class).warn("Multiplayer: could not read the game version for the debug bundle", e);
+        }
+        sb.append("Starsector version: ").append(game == null ? "" : game).append('\n');
+        String os = System.getProperty("os.name", "Unknown") + " " + System.getProperty("os.version", "")
+                + " (" + System.getProperty("os.arch", "") + ")";
+        sb.append("Operating system: ").append(os.trim()).append('\n');
+        float scale = 1f;
+        try { scale = Global.getSettings().getScreenScaleMult(); } catch (RuntimeException e) {
+            org.apache.log4j.Logger.getLogger(MultiplayerMenuUI.class).warn("Multiplayer: could not read the UI scale for the debug bundle", e);
+        }
+        sb.append("UI scale: ").append(Math.round(scale * 100f)).append('%').append('\n');
+        sb.append("Play mode: ").append(debugBundlePlayMode()).append('\n');
+        return sb.toString();
+    }
+
+    static String debugBundlePlayMode() {
+        try {
+            MultiplayerSession session = MultiplayerSession.get();
+            if (session == null || session.getState() == MultiplayerSession.State.OFF) return "Not in a multiplayer game";
+            if (session.isHostSide()) return "Host";
+            if (CampaignSpeedAndPauseController.localIsRider()) return "Guest riding in the Host's fleet";
+            return "Guest with own fleet";
+        } catch (RuntimeException e) {
+            org.apache.log4j.Logger.getLogger(MultiplayerMenuUI.class).warn("Multiplayer: could not read the play mode for the debug bundle", e);
+            return "Unknown";
+        }
+    }
+
+    private void saveDebugBundleFromMenu() {
+        if (debugBundleBusy) return;
+        debugBundleBusy = true;
+        debugBundleNote = "Saving debug bundle...";
+        debugBundleNoteError = false;
+        debugBundleSerial++;
+        final MultiplayerMenuUI self = this;
+        MultiplayerHelperClient.saveDebugBundleAsync(debugBundleSummary(), new MultiplayerHelperClient.DebugBundleCallback() {
+            public void done(boolean ok, String pathOrMessage) {
+                if (ok) {
+                    self.debugBundleNote = "Debug bundle saved to " + pathOrMessage;
+                    self.debugBundleNoteError = false;
+                } else {
+                    self.debugBundleNote = pathOrMessage == null || pathOrMessage.isEmpty()
+                            ? "Could not save the debug bundle. Please try again." : pathOrMessage;
+                    self.debugBundleNoteError = true;
+                }
+                self.debugBundleBusy = false;
+                self.debugBundleSerial++;
+            }
+        });
+        buildOverlayContents();
+    }
+
     private void closeOverlay() {
         if (overlay != null && attachedTo != null) attachedTo.removeComponent(overlay);
         if (backdrop != null && attachedTo != null) attachedTo.removeComponent(backdrop);
@@ -931,6 +997,31 @@ public final class MultiplayerMenuUI {
             primary.getPosition().leftOfMid(closeBtn, 10f);
         }
         panel.addUIElement(foot).inTL(MARGIN + innerW - footBtnW, curH - 38f);
+
+        // M4.4: one-click Save Debug Bundle at the bottom-left, with its saved-path message beside it.
+        TooltipMakerAPI dbg = panel.createUIElement(DEBUG_BUNDLE_BUTTON_W + 10f, 30f, false);
+        dbg.setButtonFontDefault();
+        ButtonAPI dbgBtn = styledButton(dbg, debugBundleBusy ? "Saving..." : "Save Debug Bundle", BTN_DEBUG_BUNDLE,
+                DEBUG_BUNDLE_BUTTON_W, 26f, 0f, false, false);
+        dbgBtn.setEnabled(!debugBundleBusy);
+        addHoverTooltip(dbg, dbgBtn, "Save a zip file with the game and Multiplayer logs for a bug report. "
+                + "Room passwords, private keys and your Starsector serial key are removed automatically.");
+        panel.addUIElement(dbg).inTL(MARGIN, curH - 38f);
+        String dbgNote = debugBundleNote;
+        if (dbgNote != null && !dbgNote.isEmpty()) {
+            float noteX = MARGIN + DEBUG_BUNDLE_BUTTON_W + 10f;
+            float noteRight = MARGIN + innerW - footBtnW - 10f;
+            if (tab == TAB_JOIN) {
+                // Join status text sits at the bottom-left on the Lobbies tab; keep the note clear of it.
+                noteRight = Math.min(noteRight, MARGIN + Math.max(160f, innerW - footBtnW - 10f) + innerW);
+            }
+            float noteW = noteRight - noteX;
+            if (noteW >= 120f) {
+                TooltipMakerAPI note = panel.createUIElement(noteW, 40f, false);
+                note.addPara(dbgNote, debugBundleNoteError ? Misc.getNegativeHighlightColor() : Misc.getPositiveHighlightColor(), 0f);
+                panel.addUIElement(note).inTL(noteX, curH - 40f);
+            }
+        }
 
         if (snap != null) {
             shownVersion = snap.version;
@@ -2013,6 +2104,10 @@ public final class MultiplayerMenuUI {
             buildOverlayContents();
             return;
         }
+        if (BTN_DEBUG_BUNDLE.equals(buttonId)) {
+            saveDebugBundleFromMenu();
+            return;
+        }
         if (BTN_CLOSE.equals(buttonId)) {
             closeOverlay();
         } else if (BTN_REFRESH.equals(buttonId) || BTN_REFRESH_LIST.equals(buttonId)) {
@@ -2419,6 +2514,11 @@ public final class MultiplayerMenuUI {
                     copySeen = cs;
                     copyNote = copyOk ? COPIED : COPY_FAILED;
                     copyNoteError = !copyOk;
+                    rebuild = true;
+                }
+                int ds = debugBundleSerial;
+                if (ds != debugBundleSeen) {
+                    debugBundleSeen = ds;
                     rebuild = true;
                 }
                 if (rebuild) buildOverlayContents();

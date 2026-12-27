@@ -83,6 +83,49 @@ public final class MultiplayerHelperClient {
             }
         });
     }
+    /** M4.4: result of saving a debug bundle. On success pathOrMessage is the saved .zip path. */
+    public interface DebugBundleCallback {
+        void done(boolean ok, String pathOrMessage);
+    }
+
+    /** M4.4: Asks the local Helper to write a sanitized debug bundle and reports the saved path. */
+    public static void saveDebugBundleAsync(final String sessionSummary, final DebugBundleCallback callback) {
+        final String summary = sessionSummary == null ? "" : sessionSummary;
+        extras().submit(new Runnable() {
+            public void run() {
+                boolean ok = false;
+                String result;
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("sessionSummary", summary);
+                    Response r = request(MultiplayerConfig.get().helperPort, "POST", "/debug/bundle", o.toString(), 30 * 1000);
+                    JSONObject body = new JSONObject(r.body == null || r.body.isEmpty() ? "{}" : r.body);
+                    String path = body.optString("path", "");
+                    if (r.code == 200 && body.optBoolean("ok", false) && !path.isEmpty()) {
+                        ok = true;
+                        result = path;
+                    } else {
+                        result = "Could not save the debug bundle. Please try again.";
+                        org.apache.log4j.Logger.getLogger(MultiplayerHelperClient.class).warn(
+                                "Multiplayer: helper did not save the debug bundle (HTTP " + r.code + ")");
+                    }
+                } catch (Exception e) {
+                    result = "Could not save the debug bundle. Make sure Multiplayer Helper is running and try again.";
+                    org.apache.log4j.Logger.getLogger(MultiplayerHelperClient.class).warn(
+                            "Multiplayer: could not reach the helper to save a debug bundle: " + e);
+                }
+                if (callback != null) {
+                    try {
+                        callback.done(ok, result);
+                    } catch (RuntimeException e) {
+                        org.apache.log4j.Logger.getLogger(MultiplayerHelperClient.class).warn(
+                                "Multiplayer: debug bundle result could not be shown: " + e);
+                    }
+                }
+            }
+        });
+    }
+
     public static final int CONNECT_TIMEOUT_MS = 600;
     public static final int READ_TIMEOUT_MS = 1500;
     /** Joining waits for the host's save to be copied, which can take a while on slow connections. */

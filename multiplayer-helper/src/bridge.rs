@@ -360,12 +360,56 @@ pub async fn route(app: &SharedApp, req: &Request) -> (u16, Value) {
                 Err(_) => err(409, "Could not read the fleet from that save"),
             }
         }
+        ("POST", "/debug/bundle") => {
+            let body: serde_json::Value = if req.body.is_empty() {
+                serde_json::Value::Null
+            } else {
+                match serde_json::from_slice(&req.body) {
+                    Ok(b) => b,
+                    Err(_) => return err(400, "The request could not be read"),
+                }
+            };
+            let summary = body.get("sessionSummary").and_then(|t| t.as_str()).unwrap_or("");
+            if summary.len() > 64 * 1024 {
+                return err(400, "The session summary is too large");
+            }
+            let output_name = match body.get("outputName") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(s)) => Some(s.clone()),
+                Some(_) => return err(400, "That file name cannot be used for a debug bundle"),
+            };
+            if let Some(n) = output_name.as_deref()
+                && !crate::bundle::valid_output_name(n)
+            {
+                crate::diag::rejection("debug-bundle-name", "rejected a malformed debug bundle file name");
+                return err(400, "That file name cannot be used for a debug bundle");
+            }
+            let sources = crate::bundle::BundleSources {
+                saves_dir: app.config.saves_dir.clone(),
+                helper_log_dir: crate::diag::default_log_dir(),
+            };
+            let summary = summary.to_string();
+            match tokio::task::spawn_blocking(move || crate::bundle::create_bundle(&sources, &summary, output_name.as_deref())).await {
+                Ok(Ok(path)) => {
+                    tracing::info!("debug bundle saved: {}", path.display());
+                    (200, json!({ "ok": true, "path": path.to_string_lossy() }))
+                }
+                Ok(Err(m)) => {
+                    tracing::warn!("debug bundle not saved: {m}");
+                    err(400, &m)
+                }
+                Err(e) => {
+                    tracing::warn!("debug bundle task failed: {e}");
+                    err(500, "Could not save the debug bundle")
+                }
+            }
+        }
         ("POST", "/leave") => {
             let left = app.leave().await;
             (200, json!({ "ok": true, "left": left }))
         }
         ("GET", _) | ("POST", _) => {
-            let known = ["/", "/health", "/claim", "/saves", "/lobbies", "/status", "/host/start", "/host", "/host/stop", "/host/publish", "/host/refresh-save", "/host/pending-rider-approvals", "/host/rider-approval-decision", "/join", "/leave", "/clipboard", "/guest-fleet/save", "/guest-fleet/load", "/save-fleet"];
+            let known = ["/", "/health", "/claim", "/saves", "/lobbies", "/status", "/host/start", "/host", "/host/stop", "/host/publish", "/host/refresh-save", "/host/pending-rider-approvals", "/host/rider-approval-decision", "/join", "/leave", "/clipboard", "/debug/bundle", "/guest-fleet/save", "/guest-fleet/load", "/save-fleet"];
             if known.contains(&path) {
                 err(405, "That action is not available this way")
             } else {

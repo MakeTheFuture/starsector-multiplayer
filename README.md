@@ -213,6 +213,18 @@ How co-op battles are announced and joined late, and how region authority moves 
 
 </details>
 
+## Troubleshooting
+
+### Saving a Debug Bundle
+
+If something goes wrong while playing Multiplayer, you can save a debug bundle and attach it to your bug report.
+
+- **Where the button is:** open the **Multiplayer** window from the main menu. The **Save Debug Bundle** button is at the bottom-left of the window, on every tab.
+- **When to click it:** right after the problem happens, and **before** you restart Starsector. Starsector clears `starsector.log` each time it starts, so restarting first loses the details of the problem.
+- **What is saved:** one zip file containing a copy of `starsector.log`, the Multiplayer Helper's own logs, your list of enabled mods (`mods/enabled_mods.json`), and a short summary with the Multiplayer and Starsector versions, your operating system, your UI scale, whether you were hosting or joining, and the latest combat and sync events.
+- **Your privacy:** room passwords, private keys, login tokens and your Starsector serial key are removed from the bundle automatically.
+- **Where it is saved:** in a folder called `multiplayer-debug-bundles` inside your Starsector folder. When the bundle is saved, the Multiplayer window shows the full path of the zip file, so you can find it and attach it to your bug report.
+
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md) for the full version history.
