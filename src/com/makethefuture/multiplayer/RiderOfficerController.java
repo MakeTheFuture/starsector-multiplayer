@@ -152,7 +152,7 @@ public final class RiderOfficerController {
             } else {
                 s.displayName = p.getNameString() == null ? "" : p.getNameString();
             }
-            s.portraitId = p.getPortraitSprite() == null ? "" : p.getPortraitSprite();
+            s.portraitId = HumanPortraitBadgeController.originalPath(p) == null ? "" : HumanPortraitBadgeController.originalPath(p);
             try {
                 s.personality = p.getPersonalityAPI() == null || p.getPersonalityAPI().getId() == null
                         ? "" : p.getPersonalityAPI().getId();
@@ -307,6 +307,7 @@ public final class RiderOfficerController {
             }
 
             updateOfficerPerson(officer, sync);
+            HumanPortraitBadgeController.markRider(officer);
             if (member.getCaptain() != officer) member.setCaptain(officer);
             // Never addOfficer: keep the rider captain out of the officer pool.
             removeFromOfficerPool(hostFleet.getFleetData(), officer);
@@ -331,7 +332,7 @@ public final class RiderOfficerController {
             officer.setName(new FullName(first, last, g));
         }
         if (sync.portraitId != null && !sync.portraitId.isEmpty()) {
-            try { officer.setPortraitSprite(sync.portraitId); } catch (RuntimeException ignored) {}
+            try { HumanPortraitBadgeController.setPortrait(officer, sync.portraitId); } catch (RuntimeException ignored) {}
         }
         if (sync.personality != null && !sync.personality.isEmpty()) {
             try { officer.setPersonality(sync.personality); } catch (RuntimeException ignored) {}
@@ -430,6 +431,7 @@ public final class RiderOfficerController {
             officerShip = hostOfficerShipByPeer.remove(peerId);
             hostSyncByPeer.remove(peerId);
         }
+        HumanPortraitBadgeController.releasePerson(officer);
         if (hostFleet == null) return;
         try {
             List<FleetMemberAPI> members = hostFleet.getFleetData().getMembersListCopy();

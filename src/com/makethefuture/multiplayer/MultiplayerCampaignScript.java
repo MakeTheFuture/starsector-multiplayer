@@ -284,6 +284,7 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
             showTradeAndFleetNotes(sector);
             updateQualityLine(sector, session);
             MultiplayerHudPanel.get().tick(sector, session, partnerRegistry);
+            HumanPortraitBadgeController.advance(sector, session, partnerRegistry);
             MultiplayerMenuUI.tickInSession();
             // 0.9.0: Shared Campaign Speed-Up & Shared Campaign Pause
             long tBeforeHudNs = System.nanoTime();

@@ -635,7 +635,7 @@ public final class RiderCombatParity {
                     ? null : com.fs.starfarer.api.Global.getSector().getPlayerPerson();
             if (pp != null) {
                 hName = pp.getNameString() == null ? "" : pp.getNameString();
-                hPortrait = pp.getPortraitSprite() == null ? "" : pp.getPortraitSprite();
+                hPortrait = HumanPortraitBadgeController.originalPath(pp) == null ? "" : HumanPortraitBadgeController.originalPath(pp);
             }
         } catch (RuntimeException ignored) {}
         MultiplayerMessage pm = CombatProtocol.msg(CB_PILOT, c.getBattleId()).put("from", session.getLocalPeerId())

@@ -464,7 +464,7 @@ public final class MirrorShipFactory {
             }
             if (cap != null && !cap.isDefault()) {
                 r.officerName = cap.getNameString() == null ? "" : cap.getNameString();
-                r.officerPortrait = cap.getPortraitSprite() == null ? "" : cap.getPortraitSprite();
+                r.officerPortrait = HumanPortraitBadgeController.originalPath(cap) == null ? "" : HumanPortraitBadgeController.originalPath(cap);
                 r.officerAiCore = cap.getAICoreId() == null ? "" : cap.getAICoreId();
                 if (cap.getPersonalityAPI() != null && cap.getPersonalityAPI().getId() != null) {
                     r.officerPersonality = cap.getPersonalityAPI().getId();
@@ -1099,7 +1099,7 @@ public final class MirrorShipFactory {
             p.setName(new FullName(first, last, FullName.Gender.ANY));
         }
         if (!od.portrait.isEmpty()) {
-            try { p.setPortraitSprite(od.portrait); } catch (RuntimeException ignored) {}
+            try { p.setPortraitSprite(HumanPortraitBadgeController.unwrapOriginalPath(od.portrait)); } catch (RuntimeException e) { Global.getLogger(MirrorShipFactory.class).debug("Multiplayer: could not set mirrored portrait", e); }
         }
         if (!od.personality.isEmpty()) {
             try { p.setPersonality(od.personality); } catch (RuntimeException ignored) {}

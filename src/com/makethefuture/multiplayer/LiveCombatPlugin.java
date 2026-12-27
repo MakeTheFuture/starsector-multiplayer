@@ -368,6 +368,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 cachedHostCommanderKey = key;
             }
         }
+        HumanPortraitBadgeController.markCombatHost(cachedHostCommanderPerson);
         return cachedHostCommanderPerson;
     }
 
@@ -592,6 +593,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         if (!active || engine == null) return;
         LiveCombatController c = LiveCombatController.get();
         MultiplayerSession session = MultiplayerSession.get();
+        HumanPortraitBadgeController.advanceCombat(engine, session);
         try {
             c.markBattleScreenActive();
             LiveCombatGame.ensureCoopBattleAnnouncedInCombat(session, c, engine);

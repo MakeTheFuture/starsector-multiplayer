@@ -805,7 +805,7 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
                     String last = sp > 0 ? gName.substring(sp + 1) : "";
                     gov.setName(new FullName(first, last, FullName.Gender.ANY));
                 }
-                if (!snap.adminPortrait.isEmpty()) gov.setPortraitSprite(snap.adminPortrait);
+                if (!snap.adminPortrait.isEmpty()) gov.setPortraitSprite(HumanPortraitBadgeController.unwrapOriginalPath(snap.adminPortrait));
                 if (!snap.factionId.isEmpty()) gov.setFaction(snap.factionId);
                 if (!sameStandIn) market.setAdmin(gov);
                 return;
@@ -827,7 +827,7 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
                 admin.setName(new FullName(first, last, FullName.Gender.ANY));
             }
             if (!snap.adminRank.isEmpty()) admin.setRankId(snap.adminRank);
-            if (!snap.adminPortrait.isEmpty()) admin.setPortraitSprite(snap.adminPortrait);
+            if (!snap.adminPortrait.isEmpty()) admin.setPortraitSprite(HumanPortraitBadgeController.unwrapOriginalPath(snap.adminPortrait));
             if (!snap.adminAiCoreId.isEmpty()) admin.setAICoreId(snap.adminAiCoreId);
             else if (sameId && admin.getAICoreId() != null) admin.setAICoreId(null);
             if (!snap.factionId.isEmpty()) admin.setFaction(snap.factionId);
@@ -1019,7 +1019,7 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
             }
             c.adminRank = admin.getRankId() == null ? "" : admin.getRankId();
             c.adminAiCoreId = admin.getAICoreId() == null ? "" : admin.getAICoreId();
-            c.adminPortrait = admin.getPortraitSprite() == null ? "" : admin.getPortraitSprite();
+            c.adminPortrait = HumanPortraitBadgeController.originalPath(admin) == null ? "" : HumanPortraitBadgeController.originalPath(admin);
             if (admin.getStats() != null && admin.getStats().getSkillsCopy() != null) {
                 StringBuilder sk = new StringBuilder();
                 for (com.fs.starfarer.api.characters.MutableCharacterStatsAPI.SkillLevelAPI sl : admin.getStats().getSkillsCopy()) {
