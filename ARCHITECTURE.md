@@ -139,7 +139,7 @@ All mod classes live under `com.makethefuture.multiplayer` (protocol classes in 
 
 ## Joining, Parity and Save Transfer
 
-1. The Host starts **Host Game**; the Host's helper publishes the lobby (public) or a 5-character room code (private).
+1. The Host starts **Host Game**; the Host's helper publishes the lobby publicly and creates a 5-character room code. An optional password restricts entry while keeping the lobby listed. The helper retains an internal unlisted-room option for isolated testing; the Host Game screen always publishes publicly.
 2. A Guest joins from the Lobby Browser, with a room code, or by Direct LAN address. Lobbies show a live Ping measured by
    background `iroh` ping probes (up to 4 concurrent, 3.5 s timeout, 30 s cache) that never block listing or game traffic.
 3. The Host's helper zips the Host save and transfers it to the Guest's helper, which places it in `saves/`.

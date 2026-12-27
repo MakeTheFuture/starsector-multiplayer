@@ -19,7 +19,7 @@ No port forwarding. No rented server. No save-file juggling. Start the Multiplay
 
 ## Find a crew
 
-Browse public games, join a private room with a code, or connect directly on your local network. Pick a PvE or PvP lobby, see each lobby's ping before you join, and bring your own fleet from an existing save if you like. Up to 4 players by default, and the Host can raise that up to 8.
+Browse public games, join a friend's game with a room code, or connect directly on your local network. Pick a PvE or PvP lobby, see each lobby's ping before you join, and bring your own fleet from an existing save if you like. Up to 4 players by default, and the Host can raise that up to 8.
 
 ![Hosting a game: pick a save, choose PvE or PvP, set a password if you want one.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/02_host_screen.png)
 *Hosting a game: pick a save, choose PvE or PvP, set a password if you want one.*
@@ -110,6 +110,8 @@ Download `Multiplayer-1.0.0-0.98.5a-RC10.zip` from the [Releases page](https://g
 2. Enable **Multiplayer** in the launcher's Mods tab.
 3. To play online, start the Multiplayer Helper: on Windows run `start-multiplayer-helper.bat` in `mods/Multiplayer/helper/windows`, on Linux run `start-multiplayer-helper.sh` in `mods/Multiplayer/helper/linux`.
 4. Click **Multiplayer** on the main menu to host or join.
+
+Every game you host appears in the public Lobby Browser and also has a room code you can share with friends. To limit who can join, tick **Require a password** on the **Host Game** tab and enter a password. Password-protected games remain listed, and joining players must enter the correct password.
 
 **Requirements:** Starsector 0.98.5a-RC10. No other mods are required. LunaLib is optional and only adds Multiplayer entries to its Mod Settings menu.
 

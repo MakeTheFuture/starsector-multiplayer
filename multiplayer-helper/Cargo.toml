@@ -4,7 +4,7 @@ version = "1.1.0"
 edition = "2024"
 authors = ["MakeTheFuture"]
 license = "MIT"
-description = "Multiplayer Helper for the Multiplayer Starsector mod: public lobbies, private room codes and save sharing over iroh."
+description = "Multiplayer Helper for the Multiplayer Starsector mod: public lobbies, room codes and save sharing over iroh."
 
 [lib]
 name = "multiplayer_helper"

@@ -232,7 +232,6 @@ public final class MultiplayerMenuUI {
     private String roomName = "";
     private String hostPassword = "";
     private boolean hostRequirePassword = false;
-    private boolean hostPublic = true;
     private boolean hostPvp = true;
     private int hostMaxPlayers = 4;
     private boolean showMoreHostSettings = false;
@@ -842,7 +841,7 @@ public final class MultiplayerMenuUI {
                     : (snap != null && snap.status != null ? snap.status.roomCode : "");
             MultiplayerHostView.HostFields hf = MultiplayerHostView.build(
                     body, bodyW, bodyH, on, hostingNow, code, copyNote, copyNoteError,
-                    saves, selectedSave, roomName, hostPublic, hostRequirePassword, hostPassword,
+                    saves, selectedSave, roomName, hostRequirePassword, hostPassword,
                     showMoreHostSettings, hostPvp, hostMaxPlayers, hostNote, hostNoteError);
             roomNameField = hf.roomNameField;
             hostPasswordField = hf.passwordField;
@@ -1211,7 +1210,6 @@ public final class MultiplayerMenuUI {
             buildOverlayContents();
             return;
         }
-        if (MultiplayerHostView.BTN_VISIBILITY.equals(id)) { hostPublic = !hostPublic; buildOverlayContents(); return; }
         if (MultiplayerHostView.BTN_REQUIRE_PW.equals(id)) {
             hostRequirePassword = !hostRequirePassword;
             if (!hostRequirePassword) hostPassword = "";
@@ -1502,7 +1500,7 @@ public final class MultiplayerMenuUI {
             pendingHostNewGame = newGame;
             pendingHostSaveName = newGame ? "" : clean(selectedSave).trim();
             String pw = hostRequirePassword ? clean(hostPassword) : "";
-            helper.hostStart(name, hostName, selectedSave, hostPublic, pw, version, hostPvp, hostMaxPlayers,
+            helper.hostStart(name, hostName, selectedSave, true, pw, version, hostPvp, hostMaxPlayers,
                     hcfg.hostSharedRadar, hcfg.hostSharedSurveys, hcfg.hostLootSplit, newGame);
         }
         buildOverlayContents();

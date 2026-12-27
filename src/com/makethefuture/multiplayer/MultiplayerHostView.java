@@ -12,12 +12,11 @@ import com.fs.starfarer.api.util.Misc;
 
 /**
  * View 3: Host Game — Left save picker (vanilla Load Game style with portraits, cycle,
- * last-saved time + "Start a new campaign"), Right room setup (room name, Public / Code only,
+ * last-saved time + "Start a new campaign"), Right room setup (room name,
  * vanilla-native password checkbox, framed game rules, optional helper notice).
  */
 final class MultiplayerHostView {
     static final String SAVE_PREFIX = "save:";
-    static final String BTN_VISIBILITY = "visibility";
     static final String BTN_REQUIRE_PW = "host_require_pw";
     static final String BTN_MORE_SETTINGS = "host_more_settings";
     static final String BTN_PVP_MODE = "pvp_mode";
@@ -43,7 +42,6 @@ final class MultiplayerHostView {
                             List<MultiplayerHelperClient.Save> saves,
                             String selectedSave,
                             String roomName,
-                            boolean hostPublic,
                             boolean requirePassword,
                             String hostPassword,
                             boolean showMoreSettings,
@@ -143,11 +141,7 @@ final class MultiplayerHostView {
 
         out.roomNameField = MultiplayerMenuShared.addLabeledField(rt, "Room name", roomName, rw - 4f, 10f);
 
-        // Public / Code only
-        MultiplayerMenuShared.vanillaBtn(rt,
-                hostPublic ? "Visibility: Public (listed in Join Game)" : "Visibility: Code only (private)",
-                BTN_VISIBILITY, rw - 4f, 26f, 10f, CutStyle.ALL, false, false);
-
+        // Every hosted game is listed publicly; an optional password restricts entry.
         // Native Starsector password checkbox
         MultiplayerMenuShared.checkboxBtn(rt, "Require a password", BTN_REQUIRE_PW, rw - 4f, 26f, 8f, requirePassword);
         if (requirePassword) {

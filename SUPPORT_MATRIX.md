@@ -10,7 +10,7 @@ This document describes Multiplayer `1.0.0` throughout. The main body is rewritt
 
 ### Networking & sessions
 - **Online play without port forwarding:** the bundled open-source **Multiplayer Helper** (Windows and Linux `x86_64`) connects players directly over encrypted `iroh` connections, using free public relays only when a direct connection cannot be made.
-- **Public lobbies and private rooms:** public lobby browsing over the serverless Mainline DHT, 5-character room codes, optional room passwords, and a live Ping column in the Lobby Browser.
+- **Public lobbies and room codes:** every hosted game is listed in the public lobby browser over the serverless Mainline DHT, with 5-character room codes, optional room passwords, and a live Ping column in the Lobby Browser.
 - **Direct LAN:** play by address on the same PC or local network, which works without the Multiplayer Helper.
 - **Up to 4 players by default (configurable 2 to 8):** every Guest uses the same sync path, relayed through the Host.
 - **Host save transfer:** the Host's save is sent to each joining player, who loads the shared sector straight from the main menu.

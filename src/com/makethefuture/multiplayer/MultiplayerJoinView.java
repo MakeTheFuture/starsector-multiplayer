@@ -189,7 +189,7 @@ final class MultiplayerJoinView {
             et.setParaFont(Fonts.ORBITRON_16);
             et.addPara("No Public Games Open", MultiplayerMenuShared.COL_HEAD_TEXT, 4f);
             et.setParaFont(Fonts.DEFAULT_SMALL);
-            et.addPara("No public games are open right now. Enter a friend's room code above to join a private game, or switch to Host Game to start your own room.",
+            et.addPara("No public games are open right now. Enter a friend's room code above to join their game, or switch to Host Game to start your own room.",
                     MultiplayerMenuShared.SUB_TEXT, 8f);
             emptyBox.addUIElement(et).inTL(14f, 10f);
             listScroll.addCustom(emptyWrap, 4f);
