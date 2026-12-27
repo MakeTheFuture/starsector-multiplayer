@@ -53,6 +53,30 @@ public class MultiplayerModPlugin extends BaseModPlugin {
         NpcBattleController.get().onLoad();
         GuestFleetController.get().onLoad();
         RiderFleetController.get().onLoad();
+        // 1.1.0 lifecycle (HIGH #9): Reset all remaining stateful singleton controllers on game load
+        // so switching saves in the same Starsector process never leaks stale sector/session state.
+        LiveCombatController.get().resetForTests();
+        MultiplayerChatUI.get().reset();
+        MultiplayerToastOverlay.get().clear();
+        SharedFleetMirrorController.get().reset();
+        RiderOfficerController.get().reset();
+        RiderCombatParity.get().reset();
+        MultiplayerHudPanel.get().hide();
+        MultiplayerHudPanel.get().closeKickConfirmPrompt();
+        OrbitAndClockSyncController.get().reset();
+        FleetWarningPopupController.get().reset();
+        CombatPauseController.get().reset();
+        CampaignSpeedAndPauseController.get().reset(sector);
+        ContactsAndWorldManagersController.get().resetAll();
+        FollowLinesRenderer.get().reset();
+        FollowPartnerController.get().reset();
+        PartnerTradeController.get().resetForTests();
+        PlayerFactionSyncController.get().resetAll();
+        RiderHostDisconnectController.get().reset();
+        RiderTradeLockController.get().reset();
+        SharedRadarController.get().reset();
+        SpaceEntitiesSyncController.get().resetAll();
+        WorldDriftChecksumController.get().reset();
         GuestFleetController.applyConfiguredPlayerName(sector);
 
         sector.removeTransientScriptsOfClass(MultiplayerCampaignScript.class);
@@ -68,10 +92,6 @@ public class MultiplayerModPlugin extends BaseModPlugin {
         // Clicks on shown Commander NPC fleets open the normal encounter, unless that fleet is busy.
         MultiplayerCampaignPlugin.register(sector);
 
-        if (sector.getCampaignUI() != null && !MultiplayerSession.get().isLinked()) {
-            sector.getCampaignUI().addMessage(
-                    "Multiplayer: Ctrl+Shift+F9 starts or ends the Multiplayer connection, Ctrl+Shift+F10 switches role.");
-        }
     }
 
     @Override

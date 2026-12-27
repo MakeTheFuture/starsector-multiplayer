@@ -1152,6 +1152,7 @@ public final class NpcMirrorController {
     private void promoteMirrorsForHandoff(SectorAPI sector, String hereId) {
         int promoted = 0;
         int retired = 0;
+        List<Mirror> promotedMirrors = new ArrayList<Mirror>();
         try {
             for (Mirror mi : new ArrayList<Mirror>(mirrors.values())) {
                 if (mi == null || mi.fleet == null) continue;
@@ -1161,6 +1162,7 @@ public final class NpcMirrorController {
                     f.getMemoryWithoutUpdate().unset(MIRROR_FLAG);
                     f.setDoNotAdvanceAI(Boolean.FALSE);
                     f.setNoAutoDespawn(Boolean.FALSE);
+                    promotedMirrors.add(mi);
                     promoted++;
                 } else {
                     removeMirror(mi);
@@ -1198,6 +1200,26 @@ public final class NpcMirrorController {
             }
         } catch (RuntimeException e) {
             log.warn("Multiplayer: mirror promotion error during handoff", e);
+        }
+        // Restore canonical IDs after retiring stale local copies, so dialogue holds and later
+        // snapshots continue to identify the same NPC fleet across repeated handoffs.
+        for (Mirror mi : promotedMirrors) {
+            try {
+                CampaignFleetAPI f = mi.fleet;
+                if (f == null || mi.id == null || mi.id.isEmpty()) continue;
+                String previousId = f.getId();
+                if (!mi.id.equals(previousId)) {
+                    f.setId(mi.id);
+                    if (previousId != null && pinnedNowIds.remove(previousId)) {
+                        pinnedNowIds.add(mi.id);
+                    }
+                    if (previousId != null && heldNpcWasBusy.remove(previousId)) {
+                        heldNpcWasBusy.add(mi.id);
+                    }
+                }
+            } catch (RuntimeException e) {
+                log.warn("Multiplayer: could not preserve NPC fleet ID during handoff", e);
+            }
         }
         mirrors.clear();
         received.clear();

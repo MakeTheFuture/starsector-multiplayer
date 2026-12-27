@@ -171,6 +171,7 @@ hyperspace bubble/chunk (split dynamically by visual/sensor range `R` with hyste
 - **Handoff:** on leave, blocking or disconnect, the incumbent emits a final epoch-stamped `REGION_HANDOFF` snapshot
   (`(regionId, regionEpoch, seq)`) to the next unblocked peer in that region (deterministic tie-break: longest tenure,
   Host, lowest peer ID). Clients ignore stale epochs or foreign regions.
+- **Ride-Along riders:** riders remain members of the shared fleet's region but never become region authority. If the Host is blocked and no independent Own-Fleet player can take over, the Host keeps authority.
 - **HUD feedback:** every player currently holding authority for their own region renders with a green `Location` in the
   Player List.
 - **Global clock:** the campaign date/time stays globally authoritative (Host, or next unblocked peer if the Host is
@@ -233,8 +234,8 @@ field and the Player List note show who currently holds it.
   strength, nearby contacts and derelict/anomaly discoveries. A contact starts being shared only when a teammate sees it
   better than the local player; once shared it stays shared while any teammate still reports it
   (`shouldKeepShared`), so shared contacts do not flicker off.
-- **Map pings and distress (`MapPingController`, `MapPingIntelPlugin`):** Ctrl+Shift+P places a shared tactical ping and
-  Ctrl+Shift+D a distress beacon; teammates see pulsing markers with **Set Course** and **Dismiss**.
+- **Map pings and distress (`MapPingController`, `MapPingIntelPlugin`):** the Host tab's **Ping Location** button places a shared tactical ping and
+  **Send Distress Ping** sends a distress beacon; teammates see pulsing markers with **Set Course** and **Dismiss**.
 
 ## Shared Campaign Time
 
@@ -341,7 +342,7 @@ combat dialog such as deployment is open) and holds combat speed at 1.0 under th
   (`KIND_PVP_SIM`) snapshots both fleets before the battle and restores ships, hull, crew and CR afterwards. After Real
   PvP, each player's own crew losses are applied with vanilla's crew-loss calculation, while the opponent's copies are
   left unchanged. Concede is
-  available from the on-screen **Concede** button or Ctrl+Shift+X (`CB_CONCEDE`).
+  available from the on-screen **Concede** button (`CB_CONCEDE`).
 - **Campaign view of battles:** while a partner is actually in live combat, `LiveCombatGame` creates Starsector's own
   `BattleAPI` between the partner stand-in (anchored beside the enemy or colony station) and the enemy, showing the
   native crossed-swords icon. `pickBattleAutoresolverPlugin` returns a null autoresolver at `HIGHEST` priority for that
@@ -389,7 +390,7 @@ is asked whether to keep or remove the ship.
   unknown. Days are rounded down so the column never overstates them. This column is the only low-supplies cue.
 - **Player colours (`PlayerColors`):** when `colorCodePlayers` is on (default), each player gets one stable colour from
   a fixed palette, chosen from their peer id (the Host is sky blue), used in the Player List and chat.
-- **Chat (`MultiplayerChatUI`):** Enter (or the rebindable chat key) opens chat in open flight, Ctrl+Shift+M anywhere.
+- **Chat (`MultiplayerChatUI`):** Enter (or the rebindable chat key) opens chat in open flight; the teammate menu's **Hail / Chat** option also opens it.
   A single Enter press sends the message and closes the chat bar (Enter is handled on release because the text field
   consumes the first key-down), Send/Close line up with the input box, and a scrollable history (up to 200 entries)
   keeps multiplayer events (joins, leaves, trades, quests, combat, colony and reputation changes) without duplicates.

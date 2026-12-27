@@ -11,28 +11,17 @@ import com.fs.starfarer.api.campaign.listeners.CampaignInputListener;
 import com.fs.starfarer.api.input.InputEventAPI;
 
 /**
- * Hotkeys on the campaign map:
- *  Ctrl+Shift+F9  - start or end the Multiplayer connection
- *  Ctrl+Shift+F10 - switch role: Automatic -> Commander (Host) -> Officer (Join)
- *  Ctrl+Shift+F11 - turn "campaign keeps running while linked" on or off (on by default)
- *  Ctrl+Shift+F12 - switch partner visibility: always visible on map / normal sensor range
+ * Input on the campaign map:
  *  Enter          - open the co-op chat bar (only in open campaign flight)
- *  Ctrl+Shift+M   - open or close the co-op chat bar (also while a dialog, menu or core tab is open)
- *  Space / Shift  - while linked in open flight, show disabled-in-Multiplayer toasts
+ *  Right-click    - follow a teammate's fleet in open space
+ *  Space / Shift  - shared campaign time controls while linked in open flight
  */
 public final class MultiplayerHotkeyListener implements CampaignInputListener {
-    public static final int KEY_TOGGLE_LINK = Keyboard.KEY_F9;
-    public static final int KEY_SWITCH_ROLE = Keyboard.KEY_F10;
-    public static final int KEY_KEEP_RUNNING = Keyboard.KEY_F11;
-    public static final int KEY_PARTNER_VISIBILITY = Keyboard.KEY_F12;
-    public static final int KEY_MAP_PING = Keyboard.KEY_P;
-    public static final int KEY_DISTRESS_PING = Keyboard.KEY_D;
-
     public int getListenerInputPriority() { return 0; }
 
     public void processCampaignInputPreCore(List<InputEventAPI> events) {
         if (events == null) return;
-        // Enter / Ctrl+Shift+M for the chat bar (Enter is only taken in open campaign flight).
+        // Enter for the chat bar (Enter is only taken in open campaign flight).
         MultiplayerChatUI.handleHotkey(events);
 
         boolean linked = MultiplayerSession.get().isLinked();
@@ -72,27 +61,6 @@ public final class MultiplayerHotkeyListener implements CampaignInputListener {
                 }
             }
 
-            if (!e.isKeyDownEvent() || e.isRepeat()) continue;
-            if (!(e.isCtrlDown() && e.isShiftDown())) continue;
-            if (e.getEventValue() == KEY_TOGGLE_LINK) {
-                MultiplayerSession.get().toggleLink();
-                e.consume();
-            } else if (e.getEventValue() == KEY_SWITCH_ROLE) {
-                MultiplayerSession.get().cycleRole();
-                e.consume();
-            } else if (e.getEventValue() == KEY_KEEP_RUNNING) {
-                MultiplayerSession.get().toggleKeepUnpaused();
-                e.consume();
-            } else if (e.getEventValue() == KEY_PARTNER_VISIBILITY) {
-                MultiplayerSession.get().toggleAlwaysShowPartner();
-                e.consume();
-            } else if (e.getEventValue() == KEY_MAP_PING && linked) {
-                MapPingController.get().sendLocalPing(Global.getSector(), MultiplayerSession.get(), false, "");
-                e.consume();
-            } else if (e.getEventValue() == KEY_DISTRESS_PING && linked) {
-                MapPingController.get().sendLocalPing(Global.getSector(), MultiplayerSession.get(), true, "");
-                e.consume();
-            }
         }
     }
 

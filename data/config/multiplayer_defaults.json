@@ -25,10 +25,8 @@
   "cosmeticMods": [],
   # While linked, campaign time keeps running continuously: pausing (Space) is turned off,
   # except while a dialog or menu is open, so both players share one clock.
-  # Ctrl+Shift+F11 turns this on or off.
   "keepUnpausedWhileLinked": true,
   # Show your partner always (true), or only within normal Starsector sensor range (false).
-  # Ctrl+Shift+F12 turns this on or off while playing.
   "alwaysShowPartner": true,
   # Optional room password. On the Host: only players who enter the same password can join.
   # On the Guest: the password you enter to join. Leave empty for no password.

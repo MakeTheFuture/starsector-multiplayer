@@ -189,8 +189,8 @@ public final class TradeProtocol {
                 if (groups.length() > 0) groups.append(',');
                 groups.append(c);
             }
-            int hullPm = Math.max(10, Math.min(1000, Math.round(hullFraction * 1000f)));
-            int crPm = Math.max(0, Math.min(1000, Math.round(cr * 1000f)));
+            String hullPm = ratio(Math.max(0.01f, Math.min(1.0f, hullFraction)));
+            String crPm = ratio(Math.max(0.0f, Math.min(1.0f, cr)));
             return DESIGN_V2_PREFIX
                     + slots + "/"
                     + mods + "/"
@@ -251,8 +251,8 @@ public final class TradeProtocol {
             if (parts.length > 3) d.fluxVents = parseIntSafe(parts[3], 0);
             if (parts.length > 4) d.fluxCapacitors = parseIntSafe(parts[4], 0);
             if (isV2) {
-                if (parts.length > 5) d.hullFraction = Math.max(0.01f, Math.min(1.0f, parseIntSafe(parts[5], 1000) / 1000f));
-                if (parts.length > 6) d.cr = Math.max(0.0f, Math.min(1.0f, parseIntSafe(parts[6], 700) / 1000f));
+                if (parts.length > 5) d.hullFraction = Math.max(0.01f, Math.min(1.0f, parseRatioOrPermille(parts[5], 1000)));
+                if (parts.length > 6) d.cr = Math.max(0.0f, Math.min(1.0f, parseRatioOrPermille(parts[6], 700)));
                 if (parts.length > 7) d.mothballed = "1".equals(parts[7].trim());
                 if (parts.length > 8) d.shipId = parts[8].trim();
                 if (parts.length > 9 && !parts[9].isEmpty()) {
@@ -280,6 +280,29 @@ public final class TradeProtocol {
         private static String cleanToken(String s) {
             if (s == null) return "";
             return s.replace('|', ' ').replace(';', ' ').replace('/', ' ').replace(',', ' ').replace('~', ' ').trim();
+        }
+
+        /**
+         * 0.0-1.0 ratio at full finite float precision. Float.toString keeps a decimal point on whole
+         * values ("1.0"), so legacy whole-number permille tokens stay distinguishable.
+         */
+        private static String ratio(float f) {
+            if (Float.isNaN(f) || Float.isInfinite(f)) return "0";
+            return Float.toString(f);
+        }
+
+        /** Current designs carry hull/CR as a decimal ratio; designs from earlier builds carried whole permille. */
+        private static float parseRatioOrPermille(String s, int defPermille) {
+            if (s == null || s.trim().isEmpty()) return defPermille / 1000f;
+            String t = s.trim();
+            if (t.indexOf('.') < 0 && t.indexOf('e') < 0 && t.indexOf('E') < 0) {
+                return parseIntSafe(t, defPermille) / 1000f;
+            }
+            try {
+                return com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(t);
+            } catch (NumberFormatException e) {
+                return defPermille / 1000f;
+            }
         }
 
         private static int parseIntSafe(String s, int def) {

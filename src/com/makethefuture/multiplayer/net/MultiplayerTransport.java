@@ -8,6 +8,7 @@ import java.net.SocketException;
 import java.nio.charset.Charset;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -22,8 +23,14 @@ public final class MultiplayerTransport {
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
     private final Socket socket;
+    /** 1.1.0 security (HIGH #7): hard queue caps per peer connection (prevents OOM DoS by malicious host or guest). */
+    public static final int MAX_INBOUND_QUEUE = 4096;
+    public static final int MAX_OUTBOUND_QUEUE = 4096;
+
     private final ConcurrentLinkedQueue<MultiplayerMessage> inbound = new ConcurrentLinkedQueue<MultiplayerMessage>();
     private final ConcurrentLinkedQueue<MultiplayerMessage> outbound = new ConcurrentLinkedQueue<MultiplayerMessage>();
+    private final AtomicInteger inboundCount = new AtomicInteger(0);
+    private final AtomicInteger outboundCount = new AtomicInteger(0);
     private final AtomicBoolean open = new AtomicBoolean(true);
     private final Object writeLock = new Object();
     private volatile String closeReason = null;
@@ -70,10 +77,21 @@ public final class MultiplayerTransport {
     public long getBytesReceived() { return bytesReceived.get(); }
     /** Messages queued for sending that have not been written yet. */
     public long getPendingSendCount() { return Math.max(0L, queuedToSend.get() - flushed.get()); }
+    /** Current inbound queue depth. */
+    public int getInboundQueueSize() { return Math.max(0, inboundCount.get()); }
+    /** Current outbound queue depth. */
+    public int getOutboundQueueSize() { return Math.max(0, outboundCount.get()); }
 
-    /** Queues a message to be sent. Safe from any thread. */
+    /** Queues a message to be sent. Safe from any thread. Closes connection if outbound cap is exceeded. */
     public void send(MultiplayerMessage m) {
         if (m == null || !open.get()) return;
+        if (outboundCount.incrementAndGet() > MAX_OUTBOUND_QUEUE) {
+            outboundCount.decrementAndGet();
+            LOG.warn("Multiplayer: closing connection to " + remoteAddress
+                    + " — outbound queue exceeded cap (" + MAX_OUTBOUND_QUEUE + ")");
+            close("Outbound queue overflow");
+            return;
+        }
         queuedToSend.incrementAndGet();
         outbound.add(m);
         synchronized (writeLock) {
@@ -103,13 +121,28 @@ public final class MultiplayerTransport {
 
     /** Next received message, or null. Call from the game thread only. */
     public MultiplayerMessage poll() {
-        return inbound.poll();
+        MultiplayerMessage m = inbound.poll();
+        if (m != null) inboundCount.decrementAndGet();
+        return m;
+    }
+
+    private boolean enqueueInbound(MultiplayerMessage m) {
+        if (inboundCount.incrementAndGet() > MAX_INBOUND_QUEUE) {
+            inboundCount.decrementAndGet();
+            LOG.warn("Multiplayer: closing connection from " + remoteAddress
+                    + " — inbound queue exceeded cap (" + MAX_INBOUND_QUEUE + ")");
+            close("Inbound queue overflow");
+            return false;
+        }
+        inbound.add(m);
+        return true;
     }
 
     public void close(String reason) {
         if (!open.compareAndSet(true, false)) return;
         closeReason = reason;
         try { socket.close(); } catch (IOException ignored) {}
+        while (outbound.poll() != null) outboundCount.decrementAndGet();
         synchronized (writeLock) {
             writeLock.notifyAll();
         }
@@ -172,9 +205,9 @@ public final class MultiplayerTransport {
                                     lastMeasuredRttMs.set(rtt);
                                     m.put("rtt", rtt);
                                 }
-                                inbound.add(m);
+                                if (!enqueueInbound(m)) return;
                             } else {
-                                inbound.add(m);
+                                if (!enqueueInbound(m)) return;
                             }
                         }
                     } else {
@@ -209,6 +242,7 @@ public final class MultiplayerTransport {
             OutputStream out = socket.getOutputStream();
             while (open.get()) {
                 MultiplayerMessage m = outbound.poll();
+                if (m != null) outboundCount.decrementAndGet();
                 if (m == null) {
                     synchronized (writeLock) {
                         if (open.get() && outbound.isEmpty()) {

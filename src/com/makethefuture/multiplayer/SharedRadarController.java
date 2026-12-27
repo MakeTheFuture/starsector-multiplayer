@@ -67,6 +67,17 @@ public final class SharedRadarController {
     public int getSentCount() { return sentCount; }
     public int getAppliedDiscoveries() { return appliedDiscoveries; }
 
+    /** 1.1.0 lifecycle (HIGH #9): Clears all sector-bound references and counters on game load. */
+    public synchronized void reset() {
+        remotes.clear();
+        forced.clear();
+        lastSentMs = 0L;
+        lastSentPayload = "";
+        wasActive = false;
+        sentCount = 0;
+        appliedDiscoveries = 0;
+    }
+
     /** Canonical id used to match the same fleet/entity across players. */
     public static String canonicalId(SectorEntityToken e) {
         if (e == null) return "";

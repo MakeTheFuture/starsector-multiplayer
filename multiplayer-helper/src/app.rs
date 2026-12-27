@@ -247,6 +247,11 @@ impl App {
             .await
             .map_err(|e| anyhow!("could not start networking: {e}"))?;
 
+        // 1.1.0: sweep any orphaned .coop-incoming-* extraction dirs older than 5 minutes on startup.
+        let swept = saves::sweep_orphaned_incoming_dirs(&config.saves_dir, Duration::from_secs(300));
+        if swept > 0 {
+            tracing::info!("swept {swept} orphaned .coop-incoming-* temporary dir(s) on startup");
+        }
         let gossip = Gossip::builder().spawn(endpoint.clone());
         let host_offer = Arc::new(Mutex::new(None));
         let host_stats = Arc::new(HostStats::default());
@@ -532,40 +537,44 @@ impl App {
     }
 
     pub async fn status(&self) -> StatusView {
-        let s = self.status.lock().await;
-        let session = self.session.lock().await;
-        let (room_code, room_id, is_public, local_port) = if let Some(h) = &session.hosting {
-            (
-                Some(h.room_code.clone()),
-                Some(h.room_id.clone()),
-                Some(h.is_public),
-                Some(self.config.game_port),
-            )
-        } else if let Some(j) = &session.joined {
-            (Some(j.room_code.clone()), None, None, Some(j.local_game_port))
-        } else {
-            (None, None, None, None)
-        };
-        let quality = if let Some(j) = &session.joined {
-            if j.conn.close_reason().is_none() {
-                tunnel::link_quality(&j.conn)
+        // 1.1.0: Never hold session and status locks simultaneously (prevents ABBA deadlock).
+        let (room_code, room_id, is_public, local_port, quality, peer_count) = {
+            let session = self.session.lock().await;
+            let (room_code, room_id, is_public, local_port) = if let Some(h) = &session.hosting {
+                (
+                    Some(h.room_code.clone()),
+                    Some(h.room_id.clone()),
+                    Some(h.is_public),
+                    Some(self.config.game_port),
+                )
+            } else if let Some(j) = &session.joined {
+                (Some(j.room_code.clone()), None, None, Some(j.local_game_port))
+            } else {
+                (None, None, None, None)
+            };
+            let quality = if let Some(j) = &session.joined {
+                if j.conn.close_reason().is_none() {
+                    tunnel::link_quality(&j.conn)
+                } else {
+                    tunnel::LinkQuality { kind: "none".into(), ping_ms: None }
+                }
+            } else if session.hosting.is_some() {
+                self.host_stats.best_link_quality()
             } else {
                 tunnel::LinkQuality { kind: "none".into(), ping_ms: None }
-            }
-        } else if session.hosting.is_some() {
-            self.host_stats.best_link_quality()
-        } else {
-            tunnel::LinkQuality { kind: "none".into(), ping_ms: None }
+            };
+            let peer_count = if session.hosting.is_some() {
+                let tunnels = self.host_stats.active_tunnels.load(Ordering::SeqCst) as u32;
+                let conns = self.host_stats.live_conn_count();
+                tunnels.max(conns)
+            } else if session.joined.is_some() {
+                1
+            } else {
+                0
+            };
+            (room_code, room_id, is_public, local_port, quality, peer_count)
         };
-        let peer_count = if session.hosting.is_some() {
-            let tunnels = self.host_stats.active_tunnels.load(Ordering::SeqCst) as u32;
-            let conns = self.host_stats.live_conn_count();
-            tunnels.max(conns)
-        } else if session.joined.is_some() {
-            1
-        } else {
-            0
-        };
+        let s = self.status.lock().await;
         StatusView {
             state: s.state,
             message: s.message.clone(),
@@ -746,27 +755,32 @@ impl App {
         };
         tasks.extend(publish_tasks);
 
-        let mut session = self.session.lock().await;
-        if session.joined.is_some() {
-            drop(session);
-            let _ = stop_tx.send(true);
-            for t in tasks {
-                t.abort();
+        {
+            let mut session = self.session.lock().await;
+            if session.joined.is_some() {
+                drop(session);
+                let _ = stop_tx.send(true);
+                for t in tasks {
+                    t.abort();
+                }
+                *self.host_offer.lock().await = None;
+                self.host_stats.clear_blocked();
+                self.host_stats.reset_session_admissions();
+                return Err("You are already joining another game".into());
             }
-            *self.host_offer.lock().await = None;
-        self.host_stats.clear_blocked();
-            return Err("You are already joining another game".into());
+            self.host_stats.clear_blocked();
+            self.host_stats.reset_session_admissions();
+            session.hosting = Some(Hosting {
+                room_id: room_id.clone(),
+                room_code: room_code.clone(),
+                is_public,
+                stop: stop_tx,
+                tasks,
+                request: req.clone(),
+                has_password: password_hash.is_some(),
+                held: hold,
+            });
         }
-        session.hosting = Some(Hosting {
-            room_id: room_id.clone(),
-            room_code: room_code.clone(),
-            is_public,
-            stop: stop_tx,
-            tasks,
-            request: req.clone(),
-            has_password: password_hash.is_some(),
-            held: hold,
-        });
         {
             let mut s = self.status.lock().await;
             s.state = State::Hosting;
@@ -930,12 +944,14 @@ impl App {
             let tasks = self
                 .spawn_publish_tasks(&request, &room_code, &room_id, is_public, has_password, &stop_tx)
                 .await;
-            let mut session = self.session.lock().await;
-            if let Some(h) = session.hosting.as_mut()
-                && h.room_code == room_code
             {
-                h.tasks.extend(tasks);
-                h.held = false;
+                let mut session = self.session.lock().await;
+                if let Some(h) = session.hosting.as_mut()
+                    && h.room_code == room_code
+                {
+                    h.tasks.extend(tasks);
+                    h.held = false;
+                }
             }
             self.host_stats.published.store(true, std::sync::atomic::Ordering::SeqCst);
             self.status.lock().await.message = "Waiting for a guest to join".into();
@@ -1095,6 +1111,8 @@ impl App {
         }
         *self.host_offer.lock().await = None;
         self.host_stats.rider_approvals.clear();
+        self.host_stats.clear_blocked();
+        self.host_stats.reset_session_admissions();
         self.host_stats.published.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut s = self.status.lock().await;
         s.state = State::Idle;
@@ -1475,21 +1493,41 @@ impl App {
                 return Err("Join cancelled".into());
             }
             *pj = None;
-            let mut session = self.session.lock().await;
-            let joined_dir = self.config.saves_dir.join(&outcome.folder);
-            let dl_mtime = std::fs::metadata(joined_dir.join("campaign.xml"))
-                .and_then(|m| m.modified())
-                .ok();
-            session.joined = Some(Joined {
-                room_code: room_code.clone(),
-                conn,
-                stop: stop_tx,
-                tasks: vec![proxy, watcher],
-                local_game_port,
-                save_name: Some(outcome.folder.clone()),
-                save_dir: Some(joined_dir),
-                downloaded_mtime: dl_mtime,
-            });
+            drop(pj);
+            {
+                let mut session = self.session.lock().await;
+                let plain_folder = {
+                    let mut components = std::path::Path::new(&outcome.folder).components();
+                    matches!((components.next(), components.next()), (Some(std::path::Component::Normal(_)), None))
+                };
+                let checked_folder = saves::check_save_name(&outcome.folder).and_then(|()| {
+                    if plain_folder { Ok(()) } else { Err(anyhow!("save name is not a plain folder name")) }
+                });
+                if let Err(e) = checked_folder {
+                    drop(session);
+                    self.clear_pending_join(my_gen).await;
+                    let _ = stop_tx.send(true);
+                    proxy.abort();
+                    watcher.abort();
+                    conn.close(0u32.into(), b"cancelled");
+                    self.set_status(State::Error, "Could not copy the host's save").await;
+                    return Err(format!("Could not copy the host's save: {e:#}"));
+                }
+                let joined_dir = self.config.saves_dir.join(&outcome.folder);
+                let dl_mtime = std::fs::metadata(joined_dir.join("campaign.xml"))
+                    .and_then(|m| m.modified())
+                    .ok();
+                session.joined = Some(Joined {
+                    room_code: room_code.clone(),
+                    conn,
+                    stop: stop_tx,
+                    tasks: vec![proxy, watcher],
+                    local_game_port,
+                    save_name: Some(outcome.folder.clone()),
+                    save_dir: Some(joined_dir),
+                    downloaded_mtime: dl_mtime,
+                });
+            }
             let mut s = self.status.lock().await;
             s.state = State::Connected;
             s.message = "Connected to host".into();
@@ -1720,4 +1758,63 @@ async fn wait_cancelled(rx: &mut watch::Receiver<bool>) {
     }
     // Sender dropped without signaling cancellation; do not spuriously cancel.
     std::future::pending::<()>().await;
+}
+
+#[cfg(test)]
+mod lock_order_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn status_and_session_locks_never_deadlock() {
+        let dir = std::env::temp_dir().join(format!("mp_lock_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config {
+            saves_dir: dir.clone(),
+            bridge_port: 0,
+            game_port: 0,
+            local_game_port: 0,
+            display_name: "LockTest".into(),
+            identity_file: Some(dir.join("id.key")),
+            prefs_path: None,
+            update_continue: false,
+            use_dht: false,
+            dht_bootstrap: None,
+            ..Config::default()
+        };
+        let app = App::start(cfg).await.expect("start app");
+        let work = async {
+            let mut handles = Vec::new();
+            for _ in 0..8 {
+                let a = app.clone();
+                handles.push(tokio::spawn(async move {
+                    for _ in 0..100 {
+                        let _ = a.status().await;
+                    }
+                }));
+            }
+            for i in 0..8 {
+                let a = app.clone();
+                handles.push(tokio::spawn(async move {
+                    for j in 0..100 {
+                        {
+                            let _session = a.session.lock().await;
+                        }
+                        {
+                            let mut s = a.status.lock().await;
+                            s.message = format!("iter-{i}-{j}");
+                        }
+                    }
+                }));
+            }
+            for h in handles {
+                h.await.expect("task join");
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), work)
+            .await
+            .expect("concurrent status() + session/status updates must never deadlock");
+        app.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

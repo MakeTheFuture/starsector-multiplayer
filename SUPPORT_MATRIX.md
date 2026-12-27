@@ -41,7 +41,7 @@ This document describes Multiplayer `1.0.0` throughout. The main body is rewritt
 
 ### Live combat
 - **Live co-op battles:** join a teammate's battle as a human ally, including late, or after leaving, by clicking the teammate's fleet, the enemy fleet or the contested colony station.
-- **PvP:** Real PvP battles with permanent results (within 900 units) and Simulated PvP battles that restore everything afterwards; Concede button and hotkey; PvE lobbies block PvP challenges.
+- **PvP:** Real PvP battles with permanent results (within 900 units) and Simulated PvP battles that restore everything afterwards; on-screen Concede button; PvE lobbies block PvP challenges.
 - **Fair deployment:** every player uses Starsector's own deployment picker showing only their own fleet, and mirrored teammate ships cost 0 DP.
 - **Same battlefield:** every participant gets the same map size and Battle Objectives.
 - **Battle sync:** ship position, hull, armor, flux, shields and facing, overloads, venting, ship systems, weapon fire, fighters, missiles and retreats are mirrored, and destroyed, disabled or retreated ships disappear for everyone at the same time.
@@ -194,7 +194,7 @@ How to read the columns:
 | 9 | Mirrored ships: weapon fire, engine flames, venting and destruction explosions | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
 | 10 | 3+ players in the same live battle, shared DP budget and formation lanes | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
 | 11 | Real vs Simulated PvP (Simulated restores everything afterwards) | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
-| 12 | PvP Concede (button and hotkey) | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
+| 12 | PvP Concede (on-screen button) | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
 | 13 | PvP opponent ships mirrored with correct facing; no phantom reserve ships | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
 | 14 | Shield facing, overload, ship systems, weapon-group fire and retreat mirrored | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
 | 15 | Real PvP challenge only within 900 units | No | No | No | No | No | No | No | Yes | Yes | Yes | Yes |

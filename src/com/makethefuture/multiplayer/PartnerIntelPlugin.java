@@ -111,7 +111,6 @@ public final class PartnerIntelPlugin extends BaseIntelPlugin {
         String status = st.get("status", "");
         info.addPara("Status: " + (status.isEmpty() ? "Flying" : status), 3f);
         info.addPara("Location: " + locationName(st.get("loc", "")), 3f);
-        info.addPara("Press Ctrl+Shift+F12 to show your partner only within normal sensor range.", 10f);
     }
 
     @Override

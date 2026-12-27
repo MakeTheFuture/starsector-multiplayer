@@ -83,6 +83,10 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     private boolean concedeEnded = false;
     private boolean pvpOpponentHasDeployed = false;
     private boolean prematureEndGuardActive = false;
+    private final ClaimVictorySync claimVictory = new ClaimVictorySync();
+    private final LiveCombatController.Sender claimSender = new LiveCombatController.Sender() {
+        @Override public void send(MultiplayerMessage m) { MultiplayerSession.get().send(m); }
+    };
     private int nextKey = 0;
     private int lastLoggedRosterSentCount = -1;
     private boolean loggedFirstMirrorSpawn = false;
@@ -572,8 +576,8 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 String battleBanner;
                 if (c.isPvp()) {
                     battleBanner = c.isSimulatedPvp()
-                            ? "Multiplayer: Simulated PvP Battle (ships and CR will be restored afterward). Click Concede or press Ctrl+Shift+X to concede."
-                            : "Multiplayer: Real PvP Battle - fight well! Click Concede or press Ctrl+Shift+X to concede.";
+                            ? "Multiplayer: Simulated PvP Battle (ships and CR will be restored afterward). Click the Concede button to give up."
+                            : "Multiplayer: Real PvP Battle - fight well! Click the Concede button to give up.";
                 } else {
                     String allies = c.alliedParticipantsSummary("your allies");
                     battleBanner = "Multiplayer: Fighting together with " + allies;
@@ -672,11 +676,22 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 reconcilePartnerDpCompensation();
                 updateDpStatusHud(c);
             }
+            if (!c.isPvp() && session.isLinked() && !c.partnerLeft()) {
+                advanceClaimVictory(c, session, now);
+            }
+            if (claimVictory.isAuthorityClaimSent()) sentEnd = true;
             if (engine.isCombatOver() && !sentEnd && c.isAuthority() && session.isLinked()
                     && c.getPhase() == LiveCombatController.Phase.IN_BATTLE) {
                 sentEnd = true;
                 CombatProtocol.Aftermath af = captureAftermath(c);
                 session.send(CombatProtocol.endMessage(c.getBattleId(), af));
+            }
+            if (!c.isAuthority() && !concedeEnded && !c.isPvp()
+                    && ClaimVictorySync.isClaimedEnd(c.getEndMessage())) {
+                concedeEnded = true;
+                claimVictory.restore(engine, true);
+                try { engine.setDoNotEndCombat(false); } catch (RuntimeException ex) { log.warn("Multiplayer: could not release combat-end guard after Claim Victory", ex); }
+                if (!claimVictory.finishClaimed(engine)) engine.endCombat(0f);
             }
             if (!c.isAuthority() && !concedeEnded && !engine.isCombatOver()
                     && (c.getPhase() == LiveCombatController.Phase.ENDED || c.getEndMessage() != null)) {
@@ -690,6 +705,96 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         } catch (RuntimeException e) {
             log.warn("Multiplayer: live battle sync error", e);
         }
+    }
+
+    private void advanceClaimVictory(final LiveCombatController c, MultiplayerSession session, long now) {
+        claimVictory.setAftermathSource(new ClaimVictorySync.AftermathSource() {
+            @Override public CombatProtocol.Aftermath capture() { return captureAftermath(c); }
+        });
+        if (c.isAuthority()) {
+            claimVictory.publish(engine, c, claimSender, now);
+            if (c.hasPendingClaimRequest()) {
+                CombatProtocol.Aftermath af = captureAftermath(c);
+                if (claimVictory.processAuthorityRequest(engine, c, claimSender, af)) {
+                    sentEnd = true;
+                    concedeEnded = true;
+                }
+            }
+        } else {
+            claimVictory.clientTick(c, claimSender, engine);
+            applyCommandState(c);
+        }
+        claimVictory.hookDialogs(engine, c, claimSender);
+    }
+
+    static com.fs.starfarer.api.combat.CombatTaskManagerAPI taskManager(CombatEngineAPI e, int side) {
+        try {
+            if (e == null) return null;
+            CombatFleetManagerAPI fm = e.getFleetManager(side);
+            return fm == null ? null : fm.getTaskManager(false);
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
+    private boolean commandStateWarned = false;
+
+    /** Co-op non-authority clients mirror the authority's player retreat and enemy command points. */
+    private void applyCommandState(LiveCombatController c) {
+        if (engine == null || c == null || c.isPvp() || c.isAuthority() || !c.isInLiveBattle()) return;
+        CombatProtocol.CommandState state = c.getReceivedCommandState();
+        if (state == null) return;
+        try {
+            com.fs.starfarer.api.combat.CombatTaskManagerAPI player = taskManager(engine, 0);
+            if (player != null && state.playerInFullRetreat != null) {
+                boolean retreat = state.playerInFullRetreat.booleanValue();
+                if (retreat && !player.isInFullRetreat() && !player.isPreventFullRetreat()) {
+                    try {
+                        player.orderFullRetreat();
+                    } catch (RuntimeException ex) {
+                        warnCommandState(ex);
+                    }
+                }
+                if (player.isInFullRetreat() != retreat) {
+                    Class<?> cls = Class.forName("com.fs.starfarer.combat.tasks.CombatTaskManager", false,
+                            player.getClass().getClassLoader());
+                    if (cls.isInstance(player)) {
+                        java.lang.invoke.MethodHandle set = java.lang.invoke.MethodHandles
+                                .privateLookupIn(cls, java.lang.invoke.MethodHandles.lookup())
+                                .findSetter(cls, "private", boolean.class);
+                        set.asType(java.lang.invoke.MethodType.methodType(void.class, Object.class, boolean.class))
+                                .invokeExact((Object) player, retreat);
+                    }
+                }
+            }
+            com.fs.starfarer.api.combat.CombatTaskManagerAPI enemy = taskManager(engine, 1);
+            if (enemy != null && state.enemyCommandPoints >= 0) {
+                com.fs.starfarer.api.combat.MutableStat stat = enemy.getCommandPointsStat();
+                if (stat != null && stat.getModifiedValue() != state.enemyCommandPointValue) {
+                    stat.unmodify();
+                    stat.setBaseValue(state.enemyCommandPointValue);
+                }
+            }
+        } catch (Throwable t) {
+            warnCommandState(t);
+        }
+    }
+
+    private void warnCommandState(Throwable t) {
+        if (!commandStateWarned) {
+            commandStateWarned = true;
+            log.warn("Multiplayer: could not synchronize fleet retreat or enemy command points", t);
+        }
+    }
+
+    private void hookClaimVictoryDialogs() {
+        if (!active || engine == null) return;
+        LiveCombatController c = LiveCombatController.get();
+        if (c.isPvp() || !c.isInLiveBattle() || !MultiplayerSession.get().isLinked()) return;
+        claimVictory.setAftermathSource(new ClaimVictorySync.AftermathSource() {
+            @Override public CombatProtocol.Aftermath capture() { return captureAftermath(c); }
+        });
+        claimVictory.hookDialogs(engine, c, claimSender);
     }
 
     private void rememberOwnShips() {
@@ -1416,6 +1521,8 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     private void releaseRemoteShips() {
         if (released) return;
         released = true;
+        claimVictory.restore(engine, false);
+        claimVictory.unhookDialogs();
         for (ShipAPI s : new ArrayList<ShipAPI>(remoteControlled)) {
             try {
                 if (s != null) {
@@ -1532,11 +1639,6 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         return mx >= b[0] && mx <= b[0] + b[2] && my >= b[1] && my <= b[1] + b[3];
     }
 
-    /** Pure hotkey check for Ctrl+Shift+X concede (tested in unit tests). */
-    public static boolean isConcedeHotkey(boolean keyDown, boolean repeat, boolean ctrl, boolean shift, int key) {
-        return keyDown && !repeat && ctrl && shift && key == Keyboard.KEY_X;
-    }
-
     private final class ConcedeButtonPlugin extends BaseCustomUIPanelPlugin {
         private PositionAPI pos;
         @Override public void positionChanged(PositionAPI position) { this.pos = position; }
@@ -1610,6 +1712,8 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
 
     @Override
     public void renderInUICoords(ViewportAPI viewport) {
+        hookClaimVictoryDialogs();
+        if (claimVictory.isAuthorityClaimSent()) sentEnd = true;
         // Concede button is rendered via native CustomPanelAPI (ensureConcedePanel); no custom GL ship icons.
     }
 
@@ -1623,6 +1727,8 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
 
     @Override
     public void processInputPreCoreControls(float amount, List<InputEventAPI> events) {
+        hookClaimVictoryDialogs();
+        if (claimVictory.isAuthorityClaimSent()) sentEnd = true;
         if (!active || engine == null || events == null || concedeEnded || engine.isCombatOver()) return;
         if (MultiplayerChatUI.isOpen()) return;
         LiveCombatController c = LiveCombatController.get();
@@ -1641,15 +1747,6 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 triggerLocalPvpConcede(c);
                 return;
             }
-            if (e.isKeyboardEvent()) {
-                boolean ctrl = e.isCtrlDown() || Keyboard.isKeyDown(Keyboard.KEY_LCONTROL) || Keyboard.isKeyDown(Keyboard.KEY_RCONTROL);
-                boolean shift = e.isShiftDown() || Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT);
-                if (isConcedeHotkey(e.isKeyDownEvent(), e.isRepeat(), ctrl, shift, e.getEventValue())) {
-                    e.consume();
-                    triggerLocalPvpConcede(c);
-                    return;
-                }
-            }
         }
     }
 
@@ -1667,7 +1764,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         engine.endCombat(0f);
     }
 
-    /** Handles remote CB_CONCEDE (local Ctrl+Shift+X and Concede button are caught in processInputPreCoreControls). */
+    /** Handles remote CB_CONCEDE (local Concede button clicks are caught in processInputPreCoreControls). */
     private void handlePvpConcedeInput(List<InputEventAPI> events, LiveCombatController c) {
         if (concedeEnded || engine.isCombatOver()) {
             removeConcedePanel();
@@ -2106,9 +2203,14 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                     c.getEndMessage() != null, c.partnerLeft(), pvpOpponentHasDeployed,
                     hasRemoteControlledOnSide1());
             if (hold) {
-                engine.setCombatNotOverForAtLeast(2f);
-                engine.setDoNotEndCombat(true);
+                if (c.isPvp()) {
+                    engine.setCombatNotOverForAtLeast(2f);
+                    engine.setDoNotEndCombat(true);
+                } else {
+                    claimVictory.applyGuard(engine, c, true);
+                }
             } else {
+                if (!c.isPvp()) claimVictory.applyGuard(engine, c, false);
                 if (prematureEndGuardActive) {
                     engine.setDoNotEndCombat(false);
                     engine.setCombatNotOverFor(0f);

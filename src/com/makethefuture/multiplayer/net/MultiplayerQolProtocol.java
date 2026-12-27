@@ -434,7 +434,7 @@ public final class MultiplayerQolProtocol {
     public static float computeFuelRatio(float fuel, float maxFuel) {
         if (!Float.isFinite(fuel) || !Float.isFinite(maxFuel) || maxFuel <= 0f) return -1f;
         float r = Math.max(0f, Math.min(1f, fuel / maxFuel));
-        return Math.round(r * 100f) / 100f;
+        return r; // full float precision (was rounded to 2 decimals)
     }
 
     /**
@@ -448,11 +448,11 @@ public final class MultiplayerQolProtocol {
         if (Float.isFinite(dailySupplyUse) && dailySupplyUse > 0.001f) {
             float days = s / dailySupplyUse;
             float r = Math.max(0f, Math.min(1f, days / SUPPLY_RESERVE_DAYS));
-            return Math.round(r * 100f) / 100f;
+            return r; // full float precision (was rounded to 2 decimals)
         }
         if (Float.isFinite(maxCargoCapacity) && maxCargoCapacity > 0f) {
             float r = Math.max(0f, Math.min(1f, s / maxCargoCapacity));
-            return Math.round(r * 100f) / 100f;
+            return r; // full float precision (was rounded to 2 decimals)
         }
         return -1f;
     }

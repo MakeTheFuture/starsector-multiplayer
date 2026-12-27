@@ -42,6 +42,12 @@ public final class FollowLinesRenderer implements CampaignUIRenderingListener {
         } catch (RuntimeException ignored) {}
     }
 
+    /** 1.1.0 lifecycle (HIGH #9): Clears sector listener and registry reference on game load. */
+    public void reset() {
+        unregister();
+        this.registry = null;
+    }
+
     public void unregister() {
         try {
             if (Global.getSector() != null && Global.getSector().getListenerManager() != null) {

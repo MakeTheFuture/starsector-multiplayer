@@ -43,6 +43,10 @@ public final class CombatProtocol {
     public static final String CB_DP_BUDGET = "CB_DP_BUDGET";
     /** 0.10.0: authoritative map dimensions & Battle Objectives manifest + owner updates. */
     public static final String CB_MAP = "CB_MAP";
+    /** Co-op only: authority's vanilla full-retreat state, and confirmed Claim Victory requests. */
+    public static final String CB_CLAIM_STATE = "CB_CLAIM_STATE";
+    public static final String CB_CLAIM_REQ = "CB_CLAIM_REQ";
+    public static final String CB_CLAIM_NO = "CB_CLAIM_NO";
 
     public static final String KIND_COOP = "coop";
     public static final String KIND_PVP = "pvp";
@@ -82,6 +86,10 @@ public final class CombatProtocol {
         return type != null && type.startsWith("CB_");
     }
 
+    public static boolean isClaimMessage(String type) {
+        return CB_CLAIM_STATE.equals(type) || CB_CLAIM_REQ.equals(type) || CB_CLAIM_NO.equals(type);
+    }
+
     public static MultiplayerMessage msg(String type, String id) {
         return new MultiplayerMessage(type).put("id", id == null ? "" : id);
     }
@@ -119,8 +127,8 @@ public final class CombatProtocol {
             if (s == null) continue;
             if (sb.length() > 0) sb.append(';');
             sb.append(esc(s.key)).append(',').append(esc(s.hull)).append(',').append(esc(s.variant)).append(',')
-              .append(esc(s.name)).append(',').append(num(s.cr)).append(',').append(s.flagship ? '1' : '0')
-              .append(',').append(num(s.hullFraction))
+              .append(esc(s.name)).append(',').append(ratio(s.cr)).append(',').append(s.flagship ? '1' : '0')
+              .append(',').append(ratio(s.hullFraction))
               .append(',').append(esc(s.officerName))
               .append(',').append(esc(s.officerPortrait))
               .append(',').append(Math.max(0, s.officerLevel))
@@ -227,26 +235,26 @@ public final class CombatProtocol {
 
     private static void appendOneShip(StringBuilder sb, ShipState s) {
         sb.append(esc(s.key)).append(',').append(s.side)
-          .append(',').append(num(s.x)).append(',').append(num(s.y)).append(',').append(num(s.facing))
-          .append(',').append(num(s.vx)).append(',').append(num(s.vy)).append(',').append(num(s.angVel))
-          .append(',').append(num(s.hull)).append(',').append(num(s.armor))
-          .append(',').append(num(s.hardFlux)).append(',').append(num(s.softFlux))
+          .append(',').append(coord(s.x)).append(',').append(coord(s.y)).append(',').append(coord(s.facing))
+          .append(',').append(coord(s.vx)).append(',').append(coord(s.vy)).append(',').append(coord(s.angVel))
+          .append(',').append(ratio(s.hull)).append(',').append(ratio(s.armor))
+          .append(',').append(ratio(s.hardFlux)).append(',').append(ratio(s.softFlux))
           .append(',').append(s.flags).append(',').append(s.firing)
-          .append(',').append(num(s.aimX)).append(',').append(num(s.aimY))
-          .append(',').append(num(s.shieldFacing)).append(',').append(s.firingGroups)
-          .append(',').append(num(s.cr))
+          .append(',').append(coord(s.aimX)).append(',').append(coord(s.aimY))
+          .append(',').append(coord(s.shieldFacing)).append(',').append(s.firingGroups)
+          .append(',').append(ratio(s.cr))
           .append(',').append(esc(s.ammo))
           .append(',').append(esc(s.hullOrWing))
           .append(',').append(esc(s.modules))
-          .append(',').append(num(s.peakTime))
+          .append(',').append(coord(s.peakTime))
           .append(',').append(esc(s.weaponAngles))
           .append(',').append(esc(s.armorGrid))
           .append(',').append(esc(s.firingBits))
           .append(',').append(esc(s.disabledWeapons))
           .append(',').append(esc(s.disabledEngines))
           .append(',').append(s.systemAmmo)
-          .append(',').append(num(s.systemCooldown))
-          .append(',').append(num(s.systemReload))
+          .append(',').append(coord(s.systemCooldown))
+          .append(',').append(ratio(s.systemReload))
           .append(',').append(esc(s.targetKey));
     }
 
@@ -595,7 +603,23 @@ public final class CombatProtocol {
         return remoteTeamSide == myTeamSide ? 0 : 1;
     }
 
-    static String num(float f) {
+    /**
+     * 0.0-1.0 unit ratios (hard/soft flux, hull, armor, CR, roster hull fraction, system reload progress):
+     * full finite float precision with no quantization, because 2-decimal rounding meant 1% steps.
+     * "0" for NaN/Infinite, an integer string for exact integers within 1e9 (so the -1 "unknown"
+     * sentinel is kept), otherwise Float.toString(f), which round-trips to the identical float.
+     */
+    static String ratio(float f) {
+        if (Float.isNaN(f) || Float.isInfinite(f)) return "0";
+        if (f == Math.floor(f) && Math.abs(f) < 1e9f) return Integer.toString((int) f);
+        return Float.toString(f);
+    }
+
+    /**
+     * World coordinates, angles, velocities and second-based timers (peak time, system cooldown):
+     * rounded to 2 decimals, where 0.01 px / degree / second is imperceptible.
+     */
+    static String coord(float f) {
         if (Float.isNaN(f) || Float.isInfinite(f)) return "0";
         float r = Math.round(f * 100f) / 100f;
         if (r == Math.floor(r) && Math.abs(r) < 1e9f) return Integer.toString((int) r);
@@ -684,8 +708,8 @@ public final class CombatProtocol {
         for (ShipOutcome o : list) {
             if (o == null) continue;
             if (sb.length() > 0) sb.append(';');
-            sb.append(esc(o.key)).append(',').append(num(o.hull)).append(',')
-              .append(num(o.cr)).append(',').append(o.lost ? '1' : '0');
+            sb.append(esc(o.key)).append(',').append(ratio(o.hull)).append(',')
+              .append(ratio(o.cr)).append(',').append(o.lost ? '1' : '0');
         }
         return sb.toString();
     }
@@ -728,6 +752,81 @@ public final class CombatProtocol {
         a.enemyDefeated = m.getBool("defeated", false);
         a.ships.addAll(decodeOutcomes(m.get("detail", "")));
         return a;
+    }
+
+    public static MultiplayerMessage claimStateMessage(String id, String from, long epoch, long seq,
+                                                       boolean enemyInFullRetreat, boolean enemyTaskRetreat,
+                                                       boolean enemyReserves) {
+        return msg(CB_CLAIM_STATE, id).put("from", from).put("ep", epoch).put("seq", seq)
+                .put("enemyInFullRetreat", enemyInFullRetreat)
+                .put("enemyTaskRetreat", enemyTaskRetreat)
+                .put("enemyReserves", enemyReserves);
+    }
+
+    /** Optional co-op command state. Missing fields preserve the receiving client's local state. */
+    public static final class CommandState {
+        public final Boolean playerInFullRetreat;
+        public final int enemyCommandPoints;
+        public final float enemyCommandPointValue;
+
+        public CommandState(Boolean playerInFullRetreat, int enemyCommandPoints, float enemyCommandPointValue) {
+            this.playerInFullRetreat = playerInFullRetreat;
+            this.enemyCommandPoints = enemyCommandPoints;
+            this.enemyCommandPointValue = enemyCommandPointValue;
+        }
+    }
+
+    public static MultiplayerMessage addCommandState(MultiplayerMessage m, Boolean playerInFullRetreat,
+                                                     int enemyCommandPoints, float enemyCommandPointValue) {
+        if (playerInFullRetreat != null) m.put("playerInFullRetreat", playerInFullRetreat.booleanValue());
+        if (enemyCommandPoints >= 0 && Float.isFinite(enemyCommandPointValue)) {
+            m.put("enemyCommandPoints", enemyCommandPoints);
+            m.put("enemyCommandPointValue", Float.toString(enemyCommandPointValue));
+        }
+        return m;
+    }
+
+    public static CommandState decodeCommandState(MultiplayerMessage m) {
+        Boolean retreat = null;
+        int points = -1;
+        float value = 0f;
+        if (m == null) return new CommandState(null, -1, 0f);
+        String r = m.get("playerInFullRetreat");
+        if ("1".equals(r)) retreat = Boolean.TRUE;
+        else if ("0".equals(r)) retreat = Boolean.FALSE;
+        String cp = m.get("enemyCommandPoints");
+        if (cp != null) {
+            try {
+                int parsed = Integer.parseInt(cp);
+                if (parsed >= 0) {
+                    String raw = m.get("enemyCommandPointValue");
+                    float v = raw == null ? (float) parsed : MultiplayerMessage.parseFiniteFloat(raw, Float.NaN);
+                    if (Float.isFinite(v)) {
+                        points = parsed;
+                        value = v;
+                    }
+                }
+            } catch (NumberFormatException ex) {
+                org.apache.log4j.Logger.getLogger(CombatProtocol.class).debug("Multiplayer: ignored malformed enemy command points");
+            }
+        }
+        return new CommandState(retreat, points, value);
+    }
+
+    public static CommandState mergeCommandState(CommandState previous, CommandState next) {
+        if (previous == null) return next;
+        Boolean retreat = next.playerInFullRetreat != null ? next.playerInFullRetreat : previous.playerInFullRetreat;
+        if (next.enemyCommandPoints >= 0) {
+            return new CommandState(retreat, next.enemyCommandPoints, next.enemyCommandPointValue);
+        }
+        return new CommandState(retreat, previous.enemyCommandPoints, previous.enemyCommandPointValue);
+    }
+
+    public static MultiplayerMessage claimedEndMessage(String id, String from, long epoch, Aftermath a) {
+        if (a == null) a = new Aftermath();
+        a.winner = "0";
+        a.enemyDefeated = true;
+        return endMessage(id, a).put("from", from).put("ep", epoch).put("claimedVictory", true);
     }
 
     /** 0.7.1: Either player concedes a PvP battle cleanly. */
@@ -878,7 +977,7 @@ public final class CombatProtocol {
             if (o == null || o.type == null || o.type.isEmpty()) continue;
             if (sb.length() > 0) sb.append(';');
             sb.append(esc(o.type)).append(',').append(esc(o.importance))
-              .append(',').append(num(o.x)).append(',').append(num(o.y))
+              .append(',').append(coord(o.x)).append(',').append(coord(o.y))
               .append(',').append(o.owner);
         }
         return sb.toString();

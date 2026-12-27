@@ -15,6 +15,8 @@ use crate::app::{HostStartRequest, JoinRequest, SharedApp};
 use crate::saves;
 
 const MAX_BODY: usize = 1024 * 1024;
+/// 1.1.0: Maximum concurrent loopback HTTP bridge handlers (prevents task-spawn DoS).
+pub const MAX_CONCURRENT_REQUESTS: usize = 32;
 
 #[derive(Debug)]
 pub struct Request {
@@ -54,16 +56,31 @@ pub async fn bind(port: u16) -> std::io::Result<TcpListener> {
 
 /// Serves until `shutdown` changes to true.
 pub async fn serve(listener: TcpListener, app: SharedApp, mut shutdown: watch::Receiver<bool>) {
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_REQUESTS));
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                if let Ok((stream, _)) = accepted {
-                    let app = app.clone();
-                    tokio::spawn(async move {
-                        if let Err(e) = handle(stream, app).await {
-                            tracing::debug!("local request ended: {e:#}");
+                if let Ok((mut stream, _)) = accepted {
+                    match sem.clone().try_acquire_owned() {
+                        Ok(permit) => {
+                            let app = app.clone();
+                            tokio::spawn(async move {
+                                let _permit = permit;
+                                if let Err(e) = handle(stream, app).await {
+                                    tracing::debug!("local request ended: {e:#}");
+                                }
+                            });
                         }
-                    });
+                        Err(_) => {
+                            crate::diag::rejection(
+                                "bridge-concurrency-cap",
+                                &format!("local HTTP bridge at concurrency cap {MAX_CONCURRENT_REQUESTS}"),
+                            );
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                .await;
+                        }
+                    }
                 }
             }
             _ = shutdown.changed() => break,
@@ -346,5 +363,22 @@ pub async fn route(app: &SharedApp, req: &Request) -> (u16, Value) {
             }
         }
         _ => err(405, "That action is not available this way"),
+    }
+}
+
+#[cfg(test)]
+mod concurrency_tests {
+    use super::*;
+
+    #[test]
+    fn bridge_concurrency_cap_enforces_limit() {
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_REQUESTS));
+        let mut permits = Vec::new();
+        for _ in 0..MAX_CONCURRENT_REQUESTS {
+            permits.push(sem.clone().try_acquire_owned().expect("permit within cap"));
+        }
+        assert!(sem.clone().try_acquire_owned().is_err(), "exceeding MAX_CONCURRENT_REQUESTS must fail");
+        drop(permits.pop());
+        assert!(sem.clone().try_acquire_owned().is_ok(), "dropping a permit restores capacity");
     }
 }

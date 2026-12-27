@@ -30,7 +30,7 @@ import com.fs.starfarer.api.util.Misc;
  *  - Scrollable session chat history log (retaining up to 200 player & session entries)
  *  - Visually distinct system/session notifications (joins, leaves, kicks, trades, battles, pauses, loot/surveys)
  *  - Crisp Starsector-style speech-bubble icon in the header bar
- *  - Rebindable in-game chat hotkey (default Enter in open flight + Ctrl+Shift+M always-on fallback)
+ *  - Rebindable in-game chat hotkey (default Enter in open flight)
  *  - Full foreground keyboard authority while open so typed keys never leak to Starsector hotkeys
  */
 public final class MultiplayerChatUI {
@@ -39,7 +39,18 @@ public final class MultiplayerChatUI {
 
     public static MultiplayerChatUI get() { return INSTANCE; }
 
-    public static final int KEY_CHAT = Keyboard.KEY_M;
+    /** 1.1.0 lifecycle (HIGH #9): Detaches transient UI panel references on game load. */
+    public void reset() {
+        attachedTo = null;
+        bar = null;
+        logElement = null;
+        field = null;
+        sendBtn = null;
+        cancelBtn = null;
+        renderedSerial = -1;
+        pendingScrollToBottom = false;
+    }
+
     public static final float BAR_W = 540f;
     public static final float BAR_H = 264f;
     private static final float HEADER_H = 26f;
@@ -279,19 +290,13 @@ public final class MultiplayerChatUI {
                 && (keyCode == Keyboard.KEY_RETURN || keyCode == Keyboard.KEY_NUMPADENTER);
     }
 
-    /** Pure: is this key event the Ctrl+Shift+M chat hotkey? */
-    public static boolean isChatHotkey(boolean keyDown, boolean consumed, boolean ctrl, boolean shift, int keyCode) {
-        return keyDown && !consumed && ctrl && shift && keyCode == Keyboard.KEY_M;
-    }
-
     /**
      * Pure check: should this key press open chat?
-     * Supports the player's configured chat hotkey during open campaign flight, plus Ctrl+Shift+M always.
+     * Supports the player's configured chat hotkey during open campaign flight.
      */
     public static boolean shouldOpenChat(boolean ctrl, boolean shift, int keyCode,
                                          boolean enterToChatEnabled, int configuredKeyCode,
                                          boolean openFlight) {
-        if (ctrl && shift && keyCode == Keyboard.KEY_M) return true;
         if (!enterToChatEnabled || !openFlight || ctrl || shift || configuredKeyCode < 0) return false;
         if (configuredKeyCode == Keyboard.KEY_RETURN) {
             return keyCode == Keyboard.KEY_RETURN || keyCode == Keyboard.KEY_NUMPADENTER;
@@ -300,8 +305,8 @@ public final class MultiplayerChatUI {
     }
 
     /**
-     * Opens the chat box on Ctrl+Shift+M (anytime in campaign) or the configured chat key
-     * (default Enter) during open campaign flight. Returns true if the hotkey was handled.
+     * Opens the chat box on the configured chat key (default Enter) during open campaign flight.
+     * Returns true if the hotkey was handled.
      */
     public static boolean handleHotkey(List<InputEventAPI> events) {
         if (events == null || events.isEmpty()) return false;
@@ -318,14 +323,8 @@ public final class MultiplayerChatUI {
             boolean alt = (kbReady && (Keyboard.isKeyDown(Keyboard.KEY_LMENU) || Keyboard.isKeyDown(Keyboard.KEY_RMENU))) || e.isAltDown();
             if (alt) continue;
             int k = e.getEventValue();
-            boolean combo = ctrl && shift && k == KEY_CHAT;
-            boolean openFlight = !combo && isOpenCampaignFlight();
+            boolean openFlight = isOpenCampaignFlight();
             if (isOpen()) {
-                if (combo) {
-                    e.consume();
-                    close();
-                    return true;
-                }
                 boolean isEnter = k == Keyboard.KEY_RETURN || k == Keyboard.KEY_NUMPADENTER;
                 boolean isEsc = k == Keyboard.KEY_ESCAPE;
                 if (isEsc) {
@@ -345,7 +344,7 @@ public final class MultiplayerChatUI {
             }
             if (shouldOpenChat(ctrl, shift, k, cfg.enterToChat, chatKey, openFlight)) {
                 e.consume();
-                open(Global.getSettings().getScreenPanel(), !combo, k);
+                open(Global.getSettings().getScreenPanel(), true, k);
                 return true;
             }
         }

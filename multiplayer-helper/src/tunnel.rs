@@ -116,6 +116,10 @@ pub struct HostStats {
     pub published: std::sync::atomic::AtomicBool,
     /// 1.1.0: pre-download rider approval state.
     pub rider_approvals: RiderApprovals,
+    /// 1.1.0: monotonic host session epoch to prevent cross-session tunnel admission replay.
+    pub host_epoch: AtomicU64,
+    /// 1.1.0: remote node IDs authenticated via SAVE_SYNC for the current host_epoch.
+    pub admitted_peers: std::sync::Mutex<std::collections::HashMap<String, u64>>,
 }
 
 /// Active tunnel counters.
@@ -348,6 +352,8 @@ impl Default for HostStats {
             active_save_syncs: Default::default(),
             published: std::sync::atomic::AtomicBool::new(true),
             rider_approvals: Default::default(),
+            host_epoch: AtomicU64::new(1),
+            admitted_peers: Default::default(),
         }
     }
 }
@@ -360,6 +366,9 @@ impl HostStats {
         }
         if let Ok(mut set) = self.blocked_nodes.lock() {
             set.insert(id.to_string());
+        }
+        if let Ok(mut map) = self.admitted_peers.lock() {
+            map.remove(id);
         }
         if let Ok(mut list) = self.active_conns.lock() {
             for c in list.iter() {
@@ -383,6 +392,41 @@ impl HostStats {
         if let Ok(mut set) = self.blocked_nodes.lock() {
             set.clear();
         }
+    }
+
+    /// 1.1.0: advances the host epoch and clears all peer tunnel admissions so tokens/admissions
+    /// from an earlier hosted session can never be replayed in a new session.
+    pub fn reset_session_admissions(&self) {
+        self.host_epoch.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut map) = self.admitted_peers.lock() {
+            map.clear();
+        }
+    }
+
+    /// 1.1.0: marks a remote iroh node ID as authenticated for STREAM_GAME_TUNNEL in this host epoch.
+    pub fn admit_peer(&self, node_id: &str) {
+        let id = node_id.trim();
+        if id.is_empty() || self.is_blocked(id) {
+            return;
+        }
+        let epoch = self.host_epoch.load(Ordering::SeqCst);
+        if let Ok(mut map) = self.admitted_peers.lock() {
+            map.insert(id.to_string(), epoch);
+        }
+    }
+
+    /// 1.1.0: true only when node_id passed SAVE_SYNC authentication in the current host epoch
+    /// and is not session-blocked.
+    pub fn is_admitted(&self, node_id: &str) -> bool {
+        let id = node_id.trim();
+        if id.is_empty() || self.is_blocked(id) {
+            return false;
+        }
+        let epoch = self.host_epoch.load(Ordering::SeqCst);
+        self.admitted_peers
+            .lock()
+            .map(|m| m.get(id).copied() == Some(epoch))
+            .unwrap_or(false)
     }
 
     pub fn record_conn(&self, conn: Connection) {
@@ -512,6 +556,14 @@ impl HostProtocol {
                 if self.stats.is_blocked(remote_id) {
                     tracing::info!("rejected game tunnel from session-blocked node");
                     let _ = send.finish();
+                    return Ok(());
+                }
+                if !self.stats.is_admitted(remote_id) {
+                    crate::diag::rejection(
+                        "tunnel-unauthenticated",
+                        "rejected game tunnel from peer without valid save-sync admission for current host session",
+                    );
+                    let _ = send.reset(2u32.into());
                     return Ok(());
                 }
                 let acquired = {
@@ -678,6 +730,8 @@ impl HostProtocol {
             let _ = send.finish();
             return Ok(());
         }
+        // 1.1.0: peer passed password, mod-parity, blocklist, and rider-approval checks for this epoch.
+        self.stats.admit_peer(remote_id);
         let reply = HostReply {
             ok: true,
             reason: None,
@@ -988,5 +1042,26 @@ mod block_node_tests {
         stats.clear_blocked();
         assert!(!stats.is_blocked("node-a"));
         assert!(!stats.is_blocked("node-b"));
+    }
+
+    #[test]
+    fn tunnel_admission_requires_auth_revokes_on_block_and_prevents_epoch_replay() {
+        let stats = HostStats::default();
+        // Negative: unauthenticated peer cannot open game tunnel.
+        assert!(!stats.is_admitted("peer-1"));
+        // Positive: after save-sync admission, peer is admitted.
+        stats.admit_peer("peer-1");
+        assert!(stats.is_admitted("peer-1"));
+        assert!(!stats.is_admitted("peer-2"));
+        // Negative: blocking immediately revokes admission and prevents re-admission while blocked.
+        assert!(stats.block_node("peer-1"));
+        assert!(!stats.is_admitted("peer-1"));
+        stats.admit_peer("peer-1");
+        assert!(!stats.is_admitted("peer-1"));
+        // Negative: resetting host session epoch invalidates prior-session admissions (replay defense).
+        stats.admit_peer("peer-2");
+        assert!(stats.is_admitted("peer-2"));
+        stats.reset_session_admissions();
+        assert!(!stats.is_admitted("peer-2"));
     }
 }

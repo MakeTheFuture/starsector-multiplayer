@@ -47,7 +47,7 @@ public final class MultiplayerConfig {
     /**
      * While linked, keep campaign time running continuously (no pausing with Space, and no
      * automatic pause when you click into the other game's window), except while a dialog or
-     * menu is open. On by default since 0.1.5. Ctrl+Shift+F11 turns it off or on while playing.
+     * menu is open. On by default since 0.1.5.
      */
     public boolean keepUnpausedWhileLinked = true;
     /**
@@ -59,7 +59,7 @@ public final class MultiplayerConfig {
     /** 0.7.2: whether the Player List HUD is minimized to a compact square. */
     public boolean hudMinimized = false;
     public boolean enterToChat = true;
-    /** 0.9.0: Rebindable in-game chat hotkey ("ENTER", "T", "Y", "C", "SLASH", "OFF"). Ctrl+Shift+M always works. */
+    /** 0.9.0: Rebindable in-game chat hotkey ("ENTER", "T", "Y", "C", "SLASH", "OFF"). */
     public String chatHotkey = "ENTER";
     public boolean showConnectionQuality = true;
     /** Milestone H: give each player their own colour in the Players panel and chat (default on). */
@@ -98,13 +98,13 @@ public final class MultiplayerConfig {
     /** Host setting: whether co-op battle bounties and salvage are split among teammates (Shared by default). */
     public boolean hostLootSplit = true;
 
-    /** Live choice made with Ctrl+Shift+F11; survives settings reloads. Null = use the settings file. */
+    /** Runtime override for keeping the campaign running; survives settings reloads. Null = use the settings file. */
     private static Boolean keepUnpausedOverride = null;
 
-    /** Live choice made with Ctrl+Shift+F12; survives settings reloads. Null = use the settings file. */
+    /** Runtime override for partner visibility; survives settings reloads. Null = use the settings file. */
     private static Boolean alwaysShowPartnerOverride = null;
 
-    /** Runtime-only role chosen with the hotkey; null means use {@link #role}. */
+    /** Runtime-only role override; null means use {@link #role}. */
     private String roleOverride = null;
 
     public static synchronized MultiplayerConfig get() {
@@ -661,7 +661,7 @@ public final class MultiplayerConfig {
 
     public String chatHotkeyLabel() {
         String hk = effectiveChatHotkey();
-        if ("OFF".equals(hk) || !isEnterToChatEnabled()) return "Ctrl+Shift+M";
+        if ("OFF".equals(hk) || !isEnterToChatEnabled()) return "Off";
         if ("ENTER".equals(hk)) return "Enter";
         if ("SLASH".equals(hk)) return "/";
         return hk;

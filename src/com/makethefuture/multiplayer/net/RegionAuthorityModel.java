@@ -46,9 +46,15 @@ public final class RegionAuthorityModel {
         public final float y;
         public final boolean blocked;
         public final long enteredRegionAtMs;
+        public final boolean rider;
 
         public PlayerNode(String peerId, String name, String locationId, float x, float y,
                           boolean blocked, long enteredRegionAtMs) {
+            this(peerId, name, locationId, x, y, blocked, enteredRegionAtMs, false);
+        }
+
+        public PlayerNode(String peerId, String name, String locationId, float x, float y,
+                          boolean blocked, long enteredRegionAtMs, boolean rider) {
             this.peerId = peerId == null ? "" : peerId;
             this.name = (name == null || name.trim().isEmpty()) ? "Player" : name.trim();
             this.locationId = locationId == null ? "" : locationId;
@@ -56,6 +62,7 @@ public final class RegionAuthorityModel {
             this.y = y;
             this.blocked = blocked;
             this.enteredRegionAtMs = enteredRegionAtMs;
+            this.rider = rider && !HOST_PEER_ID.equals(this.peerId);
         }
     }
 
@@ -295,7 +302,7 @@ public final class RegionAuthorityModel {
         for (List<PlayerNode> cluster : clusters) {
             // Find incumbent authority among any previous hyperspace region whose authority is in this cluster
             String incumbent = findBestHyperspaceIncumbent(cluster);
-            String anchor = incumbent != null ? incumbent : pickDeterministicLeader(cluster);
+            String anchor = incumbent != null ? incumbent : pickDeterministicLeader(authorityCandidates(cluster));
             String rid = HYP_PREFIX + anchor;
             // Avoid rare regionId collision if two clusters somehow share an anchor
             while (nextRegions.containsKey(rid)) rid = rid + "_x";
@@ -373,7 +380,7 @@ public final class RegionAuthorityModel {
         // Collect all non-blocked players in this cluster who were authority of a hyperspace cluster last tick
         List<PlayerNode> incumbents = new ArrayList<PlayerNode>();
         for (PlayerNode p : cluster) {
-            if (p.blocked) continue;
+            if (p.blocked || p.rider) continue;
             String prevRid = prevPeerToRegion.get(p.peerId);
             if (prevRid == null || !prevRid.startsWith(HYP_PREFIX)) continue;
             RegionState prev = prevRegions.get(prevRid);
@@ -386,15 +393,25 @@ public final class RegionAuthorityModel {
         return incumbents.get(0).peerId;
     }
 
+    /** Ride-Along riders share the Host's fleet and never simulate a region themselves. */
+    private static List<PlayerNode> authorityCandidates(List<PlayerNode> members) {
+        List<PlayerNode> out = new ArrayList<PlayerNode>(members.size());
+        for (PlayerNode p : members) {
+            if (!p.rider) out.add(p);
+        }
+        return out;
+    }
+
     private RegionState electRegion(String regionId, String locId, List<PlayerNode> members, String incumbentPeerId) {
         // Check if incumbent is still in this region and not blocked -> incumbent KEEPS authority!
         String chosen = null;
         boolean anyUnblocked = false;
-        for (PlayerNode p : members) {
+        List<PlayerNode> candidates = authorityCandidates(members);
+        for (PlayerNode p : candidates) {
             if (!p.blocked) { anyUnblocked = true; break; }
         }
         if (incumbentPeerId != null) {
-            for (PlayerNode p : members) {
+            for (PlayerNode p : candidates) {
                 if (incumbentPeerId.equals(p.peerId) && (!p.blocked || !anyUnblocked)) {
                     chosen = incumbentPeerId;
                     break;
@@ -402,7 +419,8 @@ public final class RegionAuthorityModel {
             }
         }
         if (chosen == null) {
-            chosen = pickDeterministicLeader(members);
+            // A rider reporting a location before the Host catches up still cannot become authority.
+            chosen = candidates.isEmpty() ? HOST_PEER_ID : pickDeterministicLeader(candidates);
         }
 
         // Increment epoch whenever the authority changes (or on first creation of this region)

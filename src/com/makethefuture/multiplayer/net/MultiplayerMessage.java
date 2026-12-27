@@ -43,6 +43,11 @@ public final class MultiplayerMessage {
         return put(key, value ? "1" : "0");
     }
 
+    public MultiplayerMessage remove(String key) {
+        fields.remove(key);
+        return this;
+    }
+
     public String get(String key) {
         return fields.get(key);
     }

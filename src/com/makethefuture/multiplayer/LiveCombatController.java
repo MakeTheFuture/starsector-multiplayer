@@ -673,6 +673,10 @@ public final class LiveCombatController {
             RiderCombatParity.get().onMessage(m);
             return;
         }
+        if (CombatProtocol.isClaimMessage(type)) {
+            handleClaimMessage(m, out);
+            return;
+        }
         if (CombatProtocol.CB_INVITE.equals(type)) {
             String k = m.get("kind", CombatProtocol.KIND_COOP);
             boolean incomingPvp = CombatProtocol.isPvpKind(k);
@@ -752,6 +756,12 @@ public final class LiveCombatController {
             }
             return;
         }
+        if (CombatProtocol.CB_END.equals(type) && m.getBool("claimedVictory", false)) {
+            String from = m.get("from", "");
+            if (battleId == null || !battleId.equals(id) || isPvp() || !from.equals(claimAuthority())
+                    || m.getLong("ep", -1L) != battleEpoch) return;
+            if (phase == Phase.ENDED && endMessage != null) return;
+        }
         if (!id.isEmpty() && ((CombatProtocol.CB_LEAVE.equals(type) && "over".equals(m.get("why", "")))
                 || CombatProtocol.CB_END.equals(type))) {
             recordFinishedBattle(id);
@@ -796,8 +806,13 @@ public final class LiveCombatController {
         } else if (CombatProtocol.CB_PARTICIPANTS.equals(type)) {
             long ep = m.getLong("ep", 0L);
             if (ep >= battleEpoch) {
+                String previousAuth = battleAuthorityPeerId;
+                long previousEpoch = battleEpoch;
                 battleEpoch = ep;
                 String auth = m.get("auth", "");
+                if (ep > previousEpoch || (!auth.isEmpty() && !previousAuth.isEmpty() && !auth.equals(previousAuth))) {
+                    claimAuthorityChanged();
+                }
                 if (!auth.isEmpty()) {
                     battleAuthorityPeerId = auth;
                     if (!"local".equals(localPeerId)) authority = localPeerId.equals(auth);
@@ -821,6 +836,7 @@ public final class LiveCombatController {
             long ep = m.getLong("ep", 0L);
             if (ep > battleEpoch) {
                 battleEpoch = ep;
+                claimAuthorityChanged();
                 String newAuth = m.get("auth", "");
                 if (!newAuth.isEmpty()) {
                     battleAuthorityPeerId = newAuth;
@@ -930,6 +946,11 @@ public final class LiveCombatController {
                 partnerDeployShips.addAll(CombatProtocol.decodeRoster(raw));
             }
         } else if (CombatProtocol.CB_END.equals(type)) {
+            if (m.getBool("claimedVictory", false)) {
+                String from = m.get("from", "");
+                if (isPvp() || !from.equals(claimAuthority()) || m.getLong("ep", -1L) != battleEpoch) return;
+                if (phase == Phase.ENDED && endMessage != null) return;
+            }
             recordFinishedBattle(id);
             endMessage = m;
             pendingAftermath = CombatProtocol.decodeAftermath(m);
@@ -964,6 +985,169 @@ public final class LiveCombatController {
                     reset("");
                 }
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ shared Claim Victory (co-op)
+
+    private boolean claimAvailable = false;
+    private boolean claimEnemyTaskRetreat = false;
+    private long claimReceivedSeq = -1L;
+    private long claimReceivedEpoch = -1L;
+    private long claimRequestSeq = 0L;
+    private boolean claimPending = false;
+    private String claimAcceptedFrom = null;
+    private boolean claimAccepted = false;
+    private boolean claimRejectedNotice = false;
+
+    private void clearClaimState() {
+        receivedCommandState = null;
+        claimAvailable = false;
+        claimEnemyTaskRetreat = false;
+        claimReceivedSeq = -1L;
+        claimReceivedEpoch = -1L;
+        claimRequestSeq = 0L;
+        claimPending = false;
+        claimAcceptedFrom = null;
+        claimAccepted = false;
+        claimRejectedNotice = false;
+    }
+
+    private String claimAuthority() {
+        return battleAuthorityPeerId != null && !battleAuthorityPeerId.isEmpty()
+                ? battleAuthorityPeerId : (inviterPeerId == null ? "" : inviterPeerId);
+    }
+
+    private static boolean strictBool(String v) { return "0".equals(v) || "1".equals(v); }
+
+    private void handleClaimMessage(MultiplayerMessage m, Sender out) {
+        if (isPvp() || phase != Phase.IN_BATTLE || battleId == null || !battleId.equals(m.get("id", ""))) return;
+        String from = m.get("from", "");
+        long ep = m.getLong("ep", -1L);
+        long seq = m.getLong("seq", -1L);
+        if (from.isEmpty() || from.length() > 128 || ep < 0L || (seq < 0L && !CombatProtocol.CB_CLAIM_NO.equals(m.type))) return;
+
+        if (CombatProtocol.CB_CLAIM_STATE.equals(m.type)) {
+            if (authority || localSide != 0 || !from.equals(claimAuthority())) return;
+            if (battleEpoch == 0L && from.equals(inviterPeerId) && ep > 0L) {
+                battleEpoch = ep;
+                battleAuthorityPeerId = from;
+            }
+            if (ep != battleEpoch) return;
+            if (!strictBool(m.get("enemyInFullRetreat")) || !strictBool(m.get("enemyTaskRetreat"))
+                    || !strictBool(m.get("enemyReserves"))) return;
+            if (claimReceivedEpoch == ep && seq <= claimReceivedSeq) return;
+            claimReceivedEpoch = ep;
+            claimReceivedSeq = seq;
+            claimAvailable = "1".equals(m.get("enemyInFullRetreat"));
+            claimEnemyTaskRetreat = "1".equals(m.get("enemyTaskRetreat"));
+            receivedCommandState = CombatProtocol.mergeCommandState(receivedCommandState,
+                    CombatProtocol.decodeCommandState(m));
+        } else if (CombatProtocol.CB_CLAIM_REQ.equals(m.type)) {
+            if (!authority || ep != battleEpoch) return;
+            Participant p = participants.get(from);
+            if (p == null || p.side != 0 || !p.isFighting() || disconnectedPeers.contains(from)) return;
+            if (claimAccepted) return;
+            if (!claimAvailable) {
+                if (out != null) out.send(CombatProtocol.msg(CombatProtocol.CB_CLAIM_NO, battleId)
+                        .put("from", myPeerIdResolved()).put("ep", battleEpoch).put("seq", seq).put("to", from));
+                return;
+            }
+            claimAccepted = true;
+            claimAcceptedFrom = from;
+        } else if (CombatProtocol.CB_CLAIM_NO.equals(m.type)) {
+            if (authority || ep != battleEpoch || !from.equals(claimAuthority())) return;
+            if (!myPeerIdResolved().equals(m.get("to", ""))) return;
+            if (claimPending) {
+                claimPending = false;
+                claimRejectedNotice = true;
+            }
+        }
+    }
+
+    synchronized void setAuthorityClaimState(boolean available, boolean enemyTaskRetreat) {
+        if (!authority || isPvp()) return;
+        claimAvailable = available;
+        claimEnemyTaskRetreat = enemyTaskRetreat;
+    }
+
+    public synchronized boolean isClaimVictoryAvailable() {
+        return !isPvp() && phase == Phase.IN_BATTLE && claimAvailable;
+    }
+
+    synchronized boolean isClaimEnemyTaskRetreat() { return claimEnemyTaskRetreat; }
+
+    public synchronized boolean requestClaimVictory(Sender out) {
+        if (authority || isPvp() || localSide != 0 || phase != Phase.IN_BATTLE || battleId == null || out == null) return false;
+        if (claimPending) return false;
+        claimPending = true;
+        claimRequestSeq++;
+        sendClaimRequest(out);
+        return true;
+    }
+
+    private void sendClaimRequest(Sender out) {
+        MultiplayerMessage m = CombatProtocol.msg(CombatProtocol.CB_CLAIM_REQ, battleId)
+                .put("from", myPeerIdResolved()).put("ep", battleEpoch).put("seq", claimRequestSeq);
+        out.send(addressTo(m, claimAuthority()));
+    }
+
+    synchronized void resendPendingClaim(Sender out) {
+        if (claimPending && !authority && !isPvp() && phase == Phase.IN_BATTLE && out != null) sendClaimRequest(out);
+    }
+
+    public synchronized boolean isClaimPending() { return claimPending; }
+
+    synchronized boolean consumeClaimRejected() {
+        boolean r = claimRejectedNotice;
+        claimRejectedNotice = false;
+        return r;
+    }
+
+    synchronized boolean hasPendingClaimRequest() { return claimAcceptedFrom != null; }
+
+    public synchronized String takeClaimRequest() {
+        String r = claimAcceptedFrom;
+        claimAcceptedFrom = null;
+        return r;
+    }
+
+    synchronized void rejectAcceptedClaim(String from, Sender out) {
+        claimAccepted = false;
+        claimAcceptedFrom = null;
+        if (out != null && from != null) {
+            out.send(CombatProtocol.msg(CombatProtocol.CB_CLAIM_NO, battleId)
+                    .put("from", myPeerIdResolved()).put("ep", battleEpoch).put("seq", 0L).put("to", from));
+        }
+    }
+
+    /** Marks the authority's single claimed-victory ending. Returns false if this battle already sent its end. */
+    synchronized boolean markAuthorityClaimEnded() {
+        if (!authority || isPvp() || claimEndSent) return false;
+        claimAccepted = true;
+        claimEndSent = true;
+        claimAvailable = false;
+        return true;
+    }
+    private boolean claimEndSent = false;
+    private CombatProtocol.CommandState receivedCommandState = null;
+
+    synchronized CombatProtocol.CommandState getReceivedCommandState() {
+        if (authority || isPvp() || localSide != 0 || phase != Phase.IN_BATTLE) return null;
+        return receivedCommandState;
+    }
+
+    synchronized String claimLocalPeer() { return myPeerIdResolved(); }
+
+    private void claimAuthorityChanged() {
+        receivedCommandState = null;
+        claimAvailable = false;
+        claimEnemyTaskRetreat = false;
+        claimReceivedSeq = -1L;
+        claimReceivedEpoch = -1L;
+        if (!claimEndSent) {
+            claimAccepted = false;
+            claimAcceptedFrom = null;
         }
     }
 
@@ -1095,6 +1279,8 @@ public final class LiveCombatController {
 
     private void reset(String why) {
         note(why);
+        clearClaimState();
+        claimEndSent = false;
         phase = Phase.IDLE;
         battleId = null;
         kind = CombatProtocol.KIND_COOP;
@@ -1261,6 +1447,7 @@ public final class LiveCombatController {
             if (next != null) {
                 battleAuthorityPeerId = next.peerId;
                 battleEpoch++;
+                claimAuthorityChanged();
                 authority = localPeerId.equals(battleAuthorityPeerId);
                 if (authority && out != null) {
                     out.send(CombatProtocol.authHandoffMessage(battleId, battleAuthorityPeerId, battleEpoch,

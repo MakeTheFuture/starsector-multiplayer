@@ -49,6 +49,8 @@ Hail a nearby teammate and open Starsector's own trade screen. Swap credits, fue
 ## Fight together. Or don't.
 
 - **Co-op battles:** jump into a teammate's fight as a human ally and take on pirates, fleets and stations together.
+- **Shared Claim Victory:** when the enemy is in full retreat in a co-op battle, every player, including those riding in another player's fleet, sees **Claim Victory** in the Escape menu. Confirming it ends the battle in victory for everyone. PvP battles still use **Concede**.
+- **Shared fleet retreat:** when your side orders a full retreat in a co-op battle, every player in the battle sees your fleet retreat.
 - **Real PvP:** challenge a nearby player to a battle with permanent results. Ships you lose stay lost, and lost crew is counted just like in a normal battle.
 - **Simulated PvP:** fight it out live, then get every ship, crew member and readiness point back afterwards. Bragging rights only.
 - **Several players** can fight in the same battle.
@@ -118,14 +120,7 @@ Download `Multiplayer-1.0.0-0.98.5a-RC10.zip` from the [Releases page](https://g
 | Keys | What it does |
 |---|---|
 | **Enter** | Open chat while flying on the campaign map. Press Enter again to send and close, or Escape to close without sending. |
-| **Ctrl+Shift+M** | Open or close chat, including while a dialog, menu or screen is open or during a battle. |
-| **Ctrl+Shift+P** | Place a shared tactical map ping at your location. |
-| **Ctrl+Shift+D** | Send a shared distress beacon. |
-| **Ctrl+Shift+X** | Concede a PvP battle. |
 | **Right-click a teammate's fleet** | Follow them in open space. Right-clicking anywhere else still moves the camera as usual. |
-| **Ctrl+Shift+F9** | Start or end the Multiplayer connection. |
-| **Ctrl+Shift+F10** | Switch your role: Automatic, Host, then Guest. |
-| **Ctrl+Shift+F12** | Switch between always seeing teammates and normal sensor range. |
 
 Clicking a teammate's fleet on the campaign map opens their menu: **Hail / Chat**, **Follow Partner**, **Trade**, and battle options.
 

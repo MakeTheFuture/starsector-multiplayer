@@ -79,6 +79,14 @@ public final class RiderCombatParity {
 
     private RiderCombatParity() {}
 
+    /** 1.1.0 lifecycle (HIGH #9): Unconditionally clears all battle state on game load. */
+    public synchronized void reset() {
+        battleId = "__force_reset__";
+        resetForBattle("");
+        hostCommanderName = "";
+        hostCommanderPortrait = "";
+    }
+
     public synchronized void resetForBattle(String id) {
         String b = id == null ? "" : id;
         if (b.equals(battleId)) return;

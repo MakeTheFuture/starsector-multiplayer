@@ -708,7 +708,7 @@ public final class MirrorShipFactory {
                 if (!m.isAlive() && !m.isHulk()) mf |= CombatProtocol.F_DESTROYED;
                 if (m.getShield() != null && m.getShield().isOn()) mf |= CombatProtocol.F_SHIELD;
                 if (sb.length() > 0) sb.append('~');
-                sb.append(id).append(':').append(round2(mh)).append(':').append(round2(ma)).append(':').append(mf);
+                sb.append(id).append(':').append(fullRatio(mh)).append(':').append(fullRatio(ma)).append(':').append(mf);
                 // 1.1.0: child flux, turret angles, firing, EMP-disabled weapons/engines, directional armor grid.
                 float hard = -1f, soft = -1f;
                 try {
@@ -721,7 +721,7 @@ public final class MirrorShipFactory {
                     }
                 } catch (RuntimeException ignored) {}
                 String angles = captureWeaponAngles(m).replace('~', '/').replace(':', '@');
-                sb.append(':').append(hard < 0f ? "-1" : round2(hard)).append(':').append(soft < 0f ? "-1" : round2(soft))
+                sb.append(':').append(hard < 0f ? "-1" : fullRatio(hard)).append(':').append(soft < 0f ? "-1" : fullRatio(soft))
                   .append(':').append(angles)
                   .append(':').append(captureFiringBits(m))
                   .append(':').append(captureDisabledWeaponBits(m))
@@ -2002,8 +2002,11 @@ public final class MirrorShipFactory {
                 .replace(',', '_').replace(';', '_').replace('|', '_').trim();
     }
 
-    private static String round2(float v) {
-        float r = Math.round(clamp01(v) * 100f) / 100f;
-        return Float.toString(r);
+    /** Full finite float precision for child-module 0..1 ratios (hull, armor, hard/soft flux; already clamped), matching parent-ship ratios. */
+    private static String fullRatio(float v) {
+        if (Float.isNaN(v) || Float.isInfinite(v)) return "0";
+        float c = clamp01(v);
+        if (c == Math.floor(c)) return Integer.toString((int) c);
+        return Float.toString(c);
     }
 }

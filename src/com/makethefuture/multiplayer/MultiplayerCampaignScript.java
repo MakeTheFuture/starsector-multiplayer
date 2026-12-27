@@ -515,7 +515,7 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
      * While linked, campaign time keeps running: a pause (Space, or the automatic pause when this
      * window loses focus) is lifted straight away, so both players share one continuous real-time clock.
      * Never while a dialog, menu or battle is open, so menus and dialogs still work normally.
-     * Ctrl+Shift+F11 can turn this off for testing.
+     * The keepUnpausedWhileLinked setting can turn this off.
      */
     private void keepRunningIfWanted(SectorAPI sector, boolean linked) {
         if (!linked) return;

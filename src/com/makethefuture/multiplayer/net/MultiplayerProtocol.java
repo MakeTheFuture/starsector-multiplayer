@@ -495,8 +495,8 @@ public final class MultiplayerProtocol {
               .append(escRoster(p.loc)).append(',')
               .append(Math.round(p.x)).append(',')
               .append(Math.round(p.y)).append(',')
-              .append(p.fuelRatio < 0f ? -1 : Math.round(p.fuelRatio * 100f)).append(',')
-              .append(p.supplyRatio < 0f ? -1 : Math.round(p.supplyRatio * 100f)).append(',')
+              .append(p.fuelRatio < 0f || !Float.isFinite(p.fuelRatio) ? "-1" : ratio(p.fuelRatio)).append(',')
+              .append(p.supplyRatio < 0f || !Float.isFinite(p.supplyRatio) ? "-1" : ratio(p.supplyRatio)).append(',')
               .append(p.distress ? 1 : 0).append(',')
               .append(escRoster(p.riderOf)).append(',')
               .append(escRoster(p.riderShipId)).append(',')
@@ -504,6 +504,34 @@ public final class MultiplayerProtocol {
               .append(p.supplyDays < 0f || !Float.isFinite(p.supplyDays) ? -1 : Math.round(p.supplyDays * 10f));
         }
         return sb.toString();
+    }
+
+    /**
+     * 0.0-1.0 unit ratio at full finite float precision ("0" for NaN/Infinity, otherwise Float.toString,
+     * which always carries a decimal point for whole values such as "1.0"). Used for roster fuel/supply ratios.
+     */
+    static String ratio(float f) {
+        if (Float.isNaN(f) || Float.isInfinite(f)) return "0";
+        return Float.toString(f);
+    }
+
+    /**
+     * Roster fuel/supply ratio. Current rows carry the 0..1 ratio as a decimal ("0.123456", "1.0");
+     * rows from earlier builds carried whole-number percent ("12"). "-1" (or any negative) = unknown.
+     */
+    static float parseRosterRatio(String raw, float def) {
+        if (raw == null) return def;
+        String t = raw.trim();
+        try {
+            if (t.indexOf('.') < 0 && t.indexOf('e') < 0 && t.indexOf('E') < 0) {
+                int pct = Integer.parseInt(t);
+                return pct < 0 ? -1f : Math.min(1f, pct / 100f);
+            }
+            float v = MultiplayerMessage.parseFiniteFloat(t);
+            return v < 0f ? -1f : Math.min(1f, v);
+        } catch (NumberFormatException e) {
+            return def;
+        }
     }
 
     public static List<PeerSummary> decodePeerRoster(String raw) {
@@ -524,8 +552,8 @@ public final class MultiplayerProtocol {
             if (f.size() > 7) p.loc = f.get(7);
             if (f.size() > 8) try { p.x = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(8)); } catch (NumberFormatException ignored) {}
             if (f.size() > 9) try { p.y = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(9)); } catch (NumberFormatException ignored) {}
-            if (f.size() > 10) try { int fp = Integer.parseInt(f.get(10)); p.fuelRatio = fp < 0 ? -1f : Math.min(1f, fp / 100f); } catch (NumberFormatException ignored) {}
-            if (f.size() > 11) try { int sp = Integer.parseInt(f.get(11)); p.supplyRatio = sp < 0 ? -1f : Math.min(1f, sp / 100f); } catch (NumberFormatException ignored) {}
+            if (f.size() > 10) p.fuelRatio = parseRosterRatio(f.get(10), p.fuelRatio);
+            if (f.size() > 11) p.supplyRatio = parseRosterRatio(f.get(11), p.supplyRatio);
             if (f.size() > 12) p.distress = "1".equals(f.get(12)) || "true".equalsIgnoreCase(f.get(12));
             if (f.size() > 13) p.riderOf = f.get(13);
             if (f.size() > 14) p.riderShipId = f.get(14);

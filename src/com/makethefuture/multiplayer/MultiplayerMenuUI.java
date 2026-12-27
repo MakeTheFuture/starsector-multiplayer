@@ -1902,7 +1902,7 @@ public final class MultiplayerMenuUI {
         helperPortField = addField(t, helperPortText != null ? helperPortText : Integer.toString(MultiplayerHelperClient.configuredPort()), 5, 100f);
         ButtonAPI chatKeyBtn = styledButton(t, "Chat Key: " + cfg.chatHotkeyLabel(), BTN_CHAT_HOTKEY, 170f, 24f, 0f, false, false);
         chatKeyBtn.getPosition().rightOfMid(helperPortField, 14f);
-        addHoverTooltip(t, chatKeyBtn, "Choose which key opens Multiplayer Chat during open flight. Ctrl+Shift+M always works as a backup.");
+        addHoverTooltip(t, chatKeyBtn, "Choose which key opens Multiplayer Chat during open flight.");
         t.addPara("Auto-claims ports 19421-19424 across multiple windows. Active port: " + MultiplayerHelperClient.activePort(), Color.WHITE, 2f);
 
         ButtonAPI saveBtn = t.addButton("Save & Close", BTN_SAVE, 160f, 26f, 3f);

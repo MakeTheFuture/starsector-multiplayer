@@ -891,6 +891,38 @@ fn validate_extracted_save(root: &Path) -> Result<()> {
 /// Unpacked byte count recorded by the most recent successful extraction (diagnostics).
 pub static LAST_UNPACKED_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// 1.1.0: Sweeps orphaned `.coop-incoming-*` temporary extraction directories older than `max_age`.
+/// Skips symlinks and never touches normal save folders. Returns the number of directories removed.
+pub fn sweep_orphaned_incoming_dirs(saves_dir: &Path, max_age: std::time::Duration) -> usize {
+    let Ok(entries) = fs::read_dir(saves_dir) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now();
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else { continue };
+        if !name_str.starts_with(".coop-incoming-") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        let old_enough = meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .map(|age| age >= max_age)
+            .unwrap_or(false);
+        if old_enough && fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// Safely extracts a zipped save into `saves_dir`.
 ///
 /// The archive is unpacked into a hidden temporary folder first and only moved into
@@ -1405,5 +1437,25 @@ mod metadata_tests {
 
         let bad_arr = br#"<CampaignEngine><x class="[Lsun.misc.Unsafe;"/></CampaignEngine>"#;
         assert!(validate_save_xml(bad_arr, "CampaignEngine", "campaign.xml").is_err());
+    }
+
+    #[test]
+    fn sweep_orphaned_incoming_dirs_removes_only_aged_temp_dirs() {
+        let dir = std::env::temp_dir().join(format!("mp_sweep_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let old_tmp = dir.join(".coop-incoming-deadbeef");
+        let normal_save = dir.join("save_real_campaign");
+        fs::create_dir_all(&old_tmp).unwrap();
+        fs::create_dir_all(&normal_save).unwrap();
+        // With max_age = 1 hour, fresh .coop-incoming-* is NOT removed.
+        assert_eq!(sweep_orphaned_incoming_dirs(&dir, std::time::Duration::from_secs(3600)), 0);
+        assert!(old_tmp.exists());
+        assert!(normal_save.exists());
+        // With max_age = 0, .coop-incoming-* IS removed while normal save stays untouched.
+        assert_eq!(sweep_orphaned_incoming_dirs(&dir, std::time::Duration::from_secs(0)), 1);
+        assert!(!old_tmp.exists());
+        assert!(normal_save.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
