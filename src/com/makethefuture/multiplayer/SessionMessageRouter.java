@@ -347,6 +347,8 @@ final class SessionMessageRouter {
             m.put("peer", from.id);
             synchronized (session.sharedScreenQueue) {
                 MultiplayerSession.enqueueBounded(session.sharedScreenQueue, m, 256);
+            }
+            return false;
         } else if (com.makethefuture.multiplayer.net.SharedLootProtocol.isSharedLootMessage(type)) {
             // M5 security: drop Host-only loot packets from guests; stamp authenticated sender on client requests and never relay.
             if (com.makethefuture.multiplayer.net.SharedLootProtocol.isHostOnlyMessage(type)) {
