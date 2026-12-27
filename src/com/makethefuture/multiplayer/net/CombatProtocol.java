@@ -614,9 +614,7 @@ public final class CombatProtocol {
      * sentinel is kept), otherwise Float.toString(f), which round-trips to the identical float.
      */
     static String ratio(float f) {
-        if (Float.isNaN(f) || Float.isInfinite(f)) return "0";
-        if (f == Math.floor(f) && Math.abs(f) < 1e9f) return Integer.toString((int) f);
-        return Float.toString(f);
+        return WireCodec.ratio(f);
     }
 
     /**
@@ -624,10 +622,7 @@ public final class CombatProtocol {
      * rounded to 2 decimals, where 0.01 px / degree / second is imperceptible.
      */
     static String coord(float f) {
-        if (Float.isNaN(f) || Float.isInfinite(f)) return "0";
-        float r = Math.round(f * 100f) / 100f;
-        if (r == Math.floor(r) && Math.abs(r) < 1e9f) return Integer.toString((int) r);
-        return Float.toString(r);
+        return WireCodec.coord(f);
     }
 
     static float flt(String s, float def) {

@@ -609,7 +609,7 @@ public final class RiderFleetController {
                         || findRiderMember(hostFleet, existingId, ownerKeyForPeer(session, rp)) == null) {
                     boolean waiting;
                     synchronized (this) {
-                        waiting = pendingJoinRequests.containsKey(rp.id) || declinedJoinPeers.contains(rp.id);
+                        waiting = approvals.isWaiting(rp.id);
                     }
                     // The rider already chose and the Host is deciding (or declined): do not restart the
                     // rejoin hold, which would otherwise stay behind after the ship is assigned.
@@ -772,7 +772,7 @@ public final class RiderFleetController {
         synchronized (this) {
             assigned = hostRiderShips.get(peerId);
             pendingRejoinChoices.put(peerId, choice);
-            if (declinedJoinPeers.remove(peerId)) {
+            if (approvals.clearDeclined(peerId)) {
                 log.info("Multiplayer: rider " + peerId + " sent a new choice after being declined");
             }
         }
@@ -819,7 +819,7 @@ public final class RiderFleetController {
             return;
         }
         String hostPickedId;
-        synchronized (this) { hostPickedId = hostChosenAssignShipByPeer.remove(rp.id); }
+        synchronized (this) { hostPickedId = approvals.takeChosenShip(rp.id); }
         if (hostPickedId != null && !hostPickedId.isEmpty()) {
             FleetMemberAPI picked = findRiderMember(hostFleet, hostPickedId, "");
             if (picked != null && !picked.isFlagship() && !isPilotedByOtherRider(session, rp.id, picked.getId())) {
@@ -1926,18 +1926,9 @@ public final class RiderFleetController {
         boolean rejoinPath = false;
     }
 
-    private final Map<String, PendingJoinRequest> pendingJoinRequests = new LinkedHashMap<String, PendingJoinRequest>();
-    /** Host side: riders the Host declined, held until they send a new choice. */
-    private final Set<String> declinedJoinPeers = new LinkedHashSet<String>();
-    private final List<String> approvalQueue = new ArrayList<String>();
+    private final RiderApprovalQueue approvals = new RiderApprovalQueue(this);
     private RiderHostApprovalDialogPlugin activeApprovalDialog = null;
     private String activeApprovalPeer = "";
-    /** Host side: decision made in the dialog, applied on the next Host tick. */
-    private String decidedApprovalPeer = "";
-    private boolean decidedApprovalApproved = false;
-    private List<String> decidedApprovalShelve = new ArrayList<String>();
-    private String decidedApprovalShipId = "";
-    private final Map<String, String> hostChosenAssignShipByPeer = new LinkedHashMap<String, String>();
     /** Host side: shelve picks chosen by the Host for the request currently being executed. */
 
     /** Guest side: the Host declined this rider's request; offer the ship options again. */
@@ -1986,16 +1977,7 @@ public final class RiderFleetController {
             return;
         }
         synchronized (this) {
-            if (pendingJoinRequests.containsKey(rp.id)) return;
-            PendingJoinRequest p = new PendingJoinRequest();
-            p.peerId = rp.id;
-            p.riderName = rp.name == null ? "" : rp.name;
-            p.request = request == null || request.isEmpty() ? RiderProtocol.JOIN_REQUEST_FIRST : request;
-            p.ships = ships == null ? "" : ships;
-            p.rejoinPath = rejoinPath;
-            pendingJoinRequests.put(rp.id, p);
-            approvalQueue.add(rp.id);
-            declinedJoinPeers.remove(rp.id);
+            if (!approvals.enqueue(rp.id, rp.name, request, ships, rejoinPath)) return;
         }
         log.info("Multiplayer: rider join request from " + rp.id + " '" + RiderProtocol.riderDisplayName(rp.name)
                 + "' request=" + request + " awaiting Host approval (fleet " + countFleetShips(hostFleet) + "/"
@@ -2003,8 +1985,7 @@ public final class RiderFleetController {
         if (!hostApprovalInteractive()) {
             PendingJoinRequest p;
             synchronized (this) {
-                p = pendingJoinRequests.remove(rp.id);
-                approvalQueue.remove(rp.id);
+                p = approvals.take(rp.id);
             }
             if (p == null) return;
             SectorAPI sector = null;
@@ -2021,10 +2002,7 @@ public final class RiderFleetController {
 
     /** Called by the approval dialog when the Host may also pick a specific ship to assign. */
     public synchronized void onHostApprovalDecision(String peerId, boolean approved, List<String> shelvePicks, String chosenShipId) {
-        decidedApprovalPeer = peerId == null ? "" : peerId;
-        decidedApprovalApproved = approved;
-        decidedApprovalShelve = shelvePicks == null ? new ArrayList<String>() : new ArrayList<String>(shelvePicks);
-        decidedApprovalShipId = chosenShipId == null ? "" : chosenShipId.trim();
+        approvals.recordDecision(peerId, approved, shelvePicks, chosenShipId);
     }
 
     private int incomingShipCount(PendingJoinRequest p) {
@@ -2151,39 +2129,16 @@ public final class RiderFleetController {
         for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
             if (rp != null && RiderProtocol.isRiderPeer(rp.riderOf)) live.add(rp.id);
         }
-        synchronized (this) {
-            for (String gone : new ArrayList<String>(pendingJoinRequests.keySet())) {
-                if (!live.contains(gone)) {
-                    pendingJoinRequests.remove(gone);
-                    approvalQueue.remove(gone);
-                    log.info("Multiplayer: rider join request from " + gone + " dropped (left before the Host decided)");
-                }
-            }
-            declinedJoinPeers.retainAll(live);
-        }
-
-        String dPeer;
-        boolean dApproved;
-        List<String> dShelve;
-        String dChosenShip;
-        synchronized (this) {
-            dPeer = decidedApprovalPeer;
-            dApproved = decidedApprovalApproved;
-            dShelve = decidedApprovalShelve;
-            dChosenShip = decidedApprovalShipId;
-            decidedApprovalPeer = "";
-            decidedApprovalShipId = "";
-        }
+        approvals.dropDeparted(live);
+        RiderApprovalQueue.Decision decision = approvals.takeDecision();
+        String dPeer = decision.peerId;
+        boolean dApproved = decision.approved;
+        List<String> dShelve = decision.shelve;
+        String dChosenShip = decision.chosenShip;
         if (dPeer != null && !dPeer.isEmpty()) {
             PendingJoinRequest p;
             synchronized (this) {
-                p = pendingJoinRequests.remove(dPeer);
-                approvalQueue.remove(dPeer);
-                if (dApproved && dChosenShip != null && !dChosenShip.isEmpty()) {
-                    hostChosenAssignShipByPeer.put(dPeer, dChosenShip);
-                } else {
-                    hostChosenAssignShipByPeer.remove(dPeer);
-                }
+                p = approvals.resolve(dPeer, dApproved, dChosenShip);
             }
             activeApprovalDialog = null;
             activeApprovalPeer = "";
@@ -2212,9 +2167,7 @@ public final class RiderFleetController {
             if (!stillOpen) {
                 if (!activeApprovalDialog.wasDecided()) {
                     synchronized (this) {
-                        if (pendingJoinRequests.containsKey(activeApprovalPeer) && !approvalQueue.contains(activeApprovalPeer)) {
-                            approvalQueue.add(0, activeApprovalPeer);
-                        }
+                        approvals.requeueUndecided(activeApprovalPeer);
                     }
                     log.info("Multiplayer: rider join approval dialog for " + activeApprovalPeer
                             + " closed without a decision, will ask again");
@@ -2225,23 +2178,17 @@ public final class RiderFleetController {
             return;
         }
         if (activeDisconnectDialog != null) return;
-        String next = null;
-        synchronized (this) {
-            while (!approvalQueue.isEmpty() && next == null) {
-                String id = approvalQueue.remove(0);
-                if (pendingJoinRequests.containsKey(id)) next = id;
-            }
-        }
+        String next = approvals.next();
         if (next == null) return;
         CampaignUIAPI ui = sector.getCampaignUI();
         // Vanilla help pop-ups set isShowingDialog() without an interaction dialog; only a real
         // interaction dialog, a menu, or new-game advance holds the approval dialog back.
         if (ui == null || ui.getCurrentInteractionDialog() != null || ui.isShowingMenu() || sector.isInNewGameAdvance()) {
-            synchronized (this) { approvalQueue.add(0, next); }
+            approvals.requeueFirst(next);
             return;
         }
         PendingJoinRequest p;
-        synchronized (this) { p = pendingJoinRequests.get(next); }
+        p = approvals.get(next);
         if (p == null) return;
         RiderHostApprovalDialogPlugin d = new RiderHostApprovalDialogPlugin(buildApprovalView(session, hostFleet, p));
         if (ui.showInteractionDialog(d, hostFleet)) {
@@ -2254,7 +2201,7 @@ public final class RiderFleetController {
             log.info("Multiplayer: rider join approval dialog shown for " + next + " request=" + p.request
                     + " ship='" + d.getRequest().requestedShip + "' shelveNeeded=" + d.getRequest().shelveNeeded);
         } else {
-            synchronized (this) { approvalQueue.add(0, next); }
+            approvals.requeueFirst(next);
         }
     }
 
@@ -2339,7 +2286,7 @@ public final class RiderFleetController {
 
     private void declineJoinRequestOnHost(SectorAPI sector, MultiplayerSession session, MultiplayerSession.RemotePeer rp,
                                           PendingJoinRequest p) {
-        synchronized (this) { declinedJoinPeers.add(rp.id); }
+        approvals.decline(rp.id);
         RiderProtocol.RiderJoinDecision dec = new RiderProtocol.RiderJoinDecision();
         dec.riderPeerId = rp.id;
         dec.status = RiderProtocol.JOIN_STATUS_DECLINED;
@@ -2613,8 +2560,6 @@ public final class RiderFleetController {
 
     /** Host side: nodeIds the Host approved before the save download (skip the in-game approval for them). */
     private final Set<String> preApprovedRiderNodeIds = new LinkedHashSet<String>();
-    private final java.util.ArrayDeque<MultiplayerHelperClient.PendingRiderApproval> preDownloadQueue =
-            new java.util.ArrayDeque<MultiplayerHelperClient.PendingRiderApproval>();
     private volatile List<MultiplayerHelperClient.PendingRiderApproval> preDownloadLatest = null;
     private volatile boolean preDownloadPollInFlight = false;
     private long preDownloadLastPollMs = 0L;
@@ -2652,21 +2597,7 @@ public final class RiderFleetController {
         if (latest != null) {
             preDownloadLatest = null;
             synchronized (this) {
-                Set<String> stillPending = new LinkedHashSet<String>();
-                for (MultiplayerHelperClient.PendingRiderApproval p : latest) stillPending.add(p.nodeId);
-                java.util.Iterator<MultiplayerHelperClient.PendingRiderApproval> it = preDownloadQueue.iterator();
-                while (it.hasNext()) {
-                    if (!stillPending.contains(it.next().nodeId)) it.remove();
-                }
-                for (MultiplayerHelperClient.PendingRiderApproval p : latest) {
-                    boolean queued = false;
-                    for (MultiplayerHelperClient.PendingRiderApproval q : preDownloadQueue) {
-                        if (q.nodeId.equals(p.nodeId)) queued = true;
-                    }
-                    if (!queued && (activePreDownloadRequest == null || !activePreDownloadRequest.nodeId.equals(p.nodeId))) {
-                        preDownloadQueue.add(p);
-                    }
-                }
+                approvals.updatePreDownload(latest, activePreDownloadRequest);
             }
         }
 
@@ -2690,7 +2621,7 @@ public final class RiderFleetController {
             InteractionDialogAPI cur = ui == null ? null : ui.getCurrentInteractionDialog();
             if (cur == null || cur.getPlugin() != activePreDownloadDialog) {
                 if (!activePreDownloadDialog.wasDecided() && activePreDownloadRequest != null) {
-                    synchronized (this) { preDownloadQueue.addFirst(activePreDownloadRequest); }
+                    synchronized (this) { approvals.requeuePreDownload(activePreDownloadRequest); }
                 }
                 activePreDownloadDialog = null;
                 activePreDownloadRequest = null;
@@ -2699,10 +2630,10 @@ public final class RiderFleetController {
         }
         if (activeApprovalDialog != null || activeDisconnectDialog != null) return;
         MultiplayerHelperClient.PendingRiderApproval next;
-        synchronized (this) { next = preDownloadQueue.poll(); }
+        next = approvals.nextPreDownload();
         if (next == null) return;
         if (ui == null || ui.getCurrentInteractionDialog() != null || ui.isShowingMenu() || sector.isInNewGameAdvance()) {
-            synchronized (this) { preDownloadQueue.addFirst(next); }
+            approvals.requeuePreDownload(next);
             return;
         }
         RiderHostApprovalDialogPlugin.Request v = new RiderHostApprovalDialogPlugin.Request();
@@ -2716,7 +2647,7 @@ public final class RiderFleetController {
             log.info("Multiplayer: rider approval dialog shown before save download for '"
                     + RiderProtocol.riderDisplayName(next.playerName) + "'");
         } else {
-            synchronized (this) { preDownloadQueue.addFirst(next); }
+            approvals.requeuePreDownload(next);
         }
     }
 

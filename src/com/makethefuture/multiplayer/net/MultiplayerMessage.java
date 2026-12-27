@@ -58,32 +58,17 @@ public final class MultiplayerMessage {
     }
 
     public int getInt(String key, int def) {
-        try {
-            String v = fields.get(key);
-            return v == null ? def : Integer.parseInt(v.trim());
-        } catch (NumberFormatException e) {
-            return def;
-        }
+        String v = fields.get(key);
+        return v == null ? def : WireCodec.parseInt(v.trim(), def);
     }
 
     public long getLong(String key, long def) {
-        try {
-            String v = fields.get(key);
-            return v == null ? def : Long.parseLong(v.trim());
-        } catch (NumberFormatException e) {
-            return def;
-        }
+        String v = fields.get(key);
+        return v == null ? def : WireCodec.parseLong(v.trim(), def);
     }
 
     public float getFloat(String key, float def) {
-        try {
-            String v = fields.get(key);
-            if (v == null) return def;
-            float f = Float.parseFloat(v.trim());
-            return (Float.isNaN(f) || Float.isInfinite(f)) ? def : f;
-        } catch (NumberFormatException e) {
-            return def;
-        }
+        return WireCodec.parseFloat(fields.get(key), def);
     }
 
     /**
@@ -91,16 +76,12 @@ public final class MultiplayerMessage {
      * NumberFormatException, so callers' existing fallbacks apply.
      */
     public static float parseFiniteFloat(String s) {
-        float f = Float.parseFloat(s == null ? "" : s.trim());
-        if (Float.isNaN(f) || Float.isInfinite(f)) throw new NumberFormatException("non-finite number");
-        return f;
+        return WireCodec.parseFiniteFloat(s);
     }
 
     /** 1.1.0 security: parses a double and rejects NaN / Infinity with NumberFormatException. */
     public static double parseFiniteDouble(String s) {
-        double d = Double.parseDouble(s == null ? "" : s.trim());
-        if (Double.isNaN(d) || Double.isInfinite(d)) throw new NumberFormatException("non-finite number");
-        return d;
+        return WireCodec.parseFiniteDouble(s);
     }
 
     /** 1.1.0 security: finite float, or def when missing, malformed, NaN or infinite. */

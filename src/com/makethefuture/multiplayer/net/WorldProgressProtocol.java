@@ -116,7 +116,7 @@ public final class WorldProgressProtocol {
             String mid = unescape(f.get(0));
             String pid = unescape(f.get(1));
             if (mid.isEmpty() && pid.isEmpty()) continue;
-            out.add(new SurveyProgress(mid, pid, parseInt(f.get(2), 0), "1".equals(f.get(3))));
+            out.add(new SurveyProgress(mid, pid, WireCodec.parseOptionalInt(f.get(2), 0), "1".equals(f.get(3))));
             if (out.size() >= MAX_ENTRIES) break;
         }
         return out;
@@ -360,11 +360,11 @@ public final class WorldProgressProtocol {
             r.customTypeId = unescape(f.get(2));
             r.factionId = unescape(f.get(3));
             r.orbitFocusId = unescape(f.get(4));
-            r.orbitRadius = parseFloat(f.get(5), 0f);
-            r.orbitAngle = parseFloat(f.get(6), 0f);
-            r.orbitDays = parseFloat(f.get(7), 0f);
-            r.x = parseFloat(f.get(8), 0f);
-            r.y = parseFloat(f.get(9), 0f);
+            r.orbitRadius = WireCodec.parseFloat(f.get(5), 0f);
+            r.orbitAngle = WireCodec.parseFloat(f.get(6), 0f);
+            r.orbitDays = WireCodec.parseFloat(f.get(7), 0f);
+            r.x = WireCodec.parseFloat(f.get(8), 0f);
+            r.y = WireCodec.parseFloat(f.get(9), 0f);
             r.makeshift = "1".equals(f.get(10));
             r.hacked = "1".equals(f.get(11));
             r.jammed = "1".equals(f.get(12));
@@ -665,25 +665,7 @@ public final class WorldProgressProtocol {
     private static String fmtFloat(float v) {
         if (Float.isNaN(v) || Float.isInfinite(v)) return "0";
         if (Math.abs(v - Math.round(v)) < 0.01f) return Integer.toString(Math.round(v));
-        return String.format(Locale.ROOT, "%.1f", v);
-    }
-
-    private static float parseFloat(String s, float def) {
-        try {
-            if (s == null || s.isEmpty()) return def;
-            float v = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(s.trim());
-            return (Float.isNaN(v) || Float.isInfinite(v)) ? def : v;
-        } catch (NumberFormatException e) {
-            return def;
-        }
-    }
-
-    private static int parseInt(String s, int def) {
-        try {
-            return (s == null || s.isEmpty()) ? def : Integer.parseInt(s.trim());
-        } catch (NumberFormatException e) {
-            return def;
-        }
+        return WireCodec.fixed(v, 1);
     }
 
     static String escape(String s) {

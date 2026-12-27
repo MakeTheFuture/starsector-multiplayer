@@ -151,15 +151,15 @@ public final class PlayerFactionProtocol {
         if (!doc.isEmpty()) {
             String[] d = doc.split(",");
             if (d.length >= 9) {
-                s.warships = parseInt(d[0], 2);
-                s.carriers = parseInt(d[1], 2);
-                s.phaseShips = parseInt(d[2], 1);
-                s.officerQuality = parseInt(d[3], 2);
-                s.shipQuality = parseInt(d[4], 2);
-                s.numShips = parseInt(d[5], 2);
-                s.shipSize = parseInt(d[6], 2);
-                s.aggression = parseInt(d[7], 2);
-                s.fleets = parseInt(d[8], 2);
+                s.warships = WireCodec.parseInt(d[0].trim(), 2);
+                s.carriers = WireCodec.parseInt(d[1].trim(), 2);
+                s.phaseShips = WireCodec.parseInt(d[2].trim(), 1);
+                s.officerQuality = WireCodec.parseInt(d[3].trim(), 2);
+                s.shipQuality = WireCodec.parseInt(d[4].trim(), 2);
+                s.numShips = WireCodec.parseInt(d[5].trim(), 2);
+                s.shipSize = WireCodec.parseInt(d[6].trim(), 2);
+                s.aggression = WireCodec.parseInt(d[7].trim(), 2);
+                s.fleets = WireCodec.parseInt(d[8].trim(), 2);
             }
         }
         s.gatheringMarketId = m.get("gp", "");
@@ -200,7 +200,7 @@ public final class PlayerFactionProtocol {
             int eq = rec.indexOf('=');
             if (eq <= 0) continue;
             String k = rec.substring(0, eq);
-            int val = parseInt(rec.substring(eq + 1), 0);
+            int val = WireCodec.parseInt(rec.substring(eq + 1).trim(), 0);
             out.put(k, Float.valueOf(val / 1000f));
         }
         return out;
@@ -304,7 +304,7 @@ public final class PlayerFactionProtocol {
         for (String rec : raw.split(";")) {
             String[] p = rec.split(",");
             if (p.length < 3) continue;
-            int q = parseInt(p[2], 0);
+            int q = WireCodec.parseInt(p[2].trim(), 0);
             if (q > 0 && !p[1].isEmpty()) out.add(new ProdItem(p[0], p[1], q));
         }
         return out;
@@ -332,7 +332,4 @@ public final class PlayerFactionProtocol {
         }
     }
 
-    private static int parseInt(String s, int def) {
-        try { return Integer.parseInt(s.trim()); } catch (NumberFormatException e) { return def; }
-    }
 }

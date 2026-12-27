@@ -287,8 +287,7 @@ public final class TradeProtocol {
          * values ("1.0"), so legacy whole-number permille tokens stay distinguishable.
          */
         private static String ratio(float f) {
-            if (Float.isNaN(f) || Float.isInfinite(f)) return "0";
-            return Float.toString(f);
+            return WireCodec.decimalRatio(f);
         }
 
         /** Current designs carry hull/CR as a decimal ratio; designs from earlier builds carried whole permille. */

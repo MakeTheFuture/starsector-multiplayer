@@ -422,12 +422,7 @@ public final class HyperspaceProtocol {
     // ------------------------------------------------------------------ formatting & escaping
 
     static String fmt(float v) {
-        if (Float.isNaN(v) || Float.isInfinite(v)) v = 0f;
-        long t = Math.round(v * 10.0);
-        boolean neg = t < 0;
-        if (neg) t = -t;
-        String s = (t / 10) + "." + (t % 10);
-        return neg && t != 0 ? "-" + s : s;
+        return WireCodec.fixedTenths(v);
     }
 
     static String escape(String s) {

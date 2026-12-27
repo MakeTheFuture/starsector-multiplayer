@@ -213,7 +213,7 @@ public final class MarketEconomyProtocol {
             if (rec.isEmpty()) continue;
             List<String> f = split(rec, ',');
             if (f.size() < 4) continue;
-            float qty = parseFloat(f.get(3), 0f);
+            float qty = WireCodec.parseFloat(f.get(3), 0f);
             if (qty <= 0f) continue;
             out.add(new CargoDelta(unescape(f.get(0)), unescape(f.get(1)), unescape(f.get(2)), qty));
             if (out.size() >= MAX_TX_ITEMS) break;
@@ -407,11 +407,11 @@ public final class MarketEconomyProtocol {
             if (c.marketId.isEmpty()) continue;
             c.planetEntityId = unescape(f.get(1));
             c.factionId = unescape(f.get(2));
-            c.size = parseInt(f.get(3), 0);
+            c.size = WireCodec.parseOptionalInt(f.get(3), 0);
             c.freePort = "1".equals(f.get(4));
             c.playerOwned = "1".equals(f.get(5));
-            c.stability10 = parseInt(f.get(6), 0);
-            c.hazard100 = parseInt(f.get(7), 100);
+            c.stability10 = WireCodec.parseOptionalInt(f.get(6), 0);
+            c.hazard100 = WireCodec.parseOptionalInt(f.get(7), 100);
             c.adminId = unescape(f.get(8));
             c.adminName = unescape(f.get(9));
             c.adminRank = unescape(f.get(10));
@@ -425,8 +425,8 @@ public final class MarketEconomyProtocol {
             if (f.size() > 18) c.adminSkills = unescape(f.get(18));
             if (f.size() > 19) c.governorPeerId = unescape(f.get(19));
             if (f.size() > 20) c.governorPlayerName = unescape(f.get(20));
-            if (f.size() > 21) c.recentUnrestPenalty = parseInt(f.get(21), 0);
-            if (f.size() > 22) c.shippingDisruptionDays10 = parseInt(f.get(22), 0);
+            if (f.size() > 21) c.recentUnrestPenalty = WireCodec.parseOptionalInt(f.get(21), 0);
+            if (f.size() > 22) c.shippingDisruptionDays10 = WireCodec.parseOptionalInt(f.get(22), 0);
             out.add(c);
             if (out.size() >= MAX_COLONY_ENTRIES) break;
         }
@@ -488,7 +488,7 @@ public final class MarketEconomyProtocol {
             ind.building = "1".equals(f.get(1));
             ind.upgrading = "1".equals(f.get(2));
             ind.disrupted = "1".equals(f.get(3));
-            ind.disruptedDays = parseFloat(f.get(4), 0f);
+            ind.disruptedDays = WireCodec.parseFloat(f.get(4), 0f);
             ind.aiCoreId = unescape(f.get(5));
             ind.specialItemId = unescape(f.get(6));
             ind.specialItemData = unescape(f.get(7));
@@ -585,25 +585,7 @@ public final class MarketEconomyProtocol {
     private static String fmtFloat(float v) {
         if (Float.isNaN(v) || Float.isInfinite(v)) return "0";
         if (Math.abs(v - Math.round(v)) < 0.001f) return Integer.toString(Math.round(v));
-        return String.format(Locale.ROOT, "%.2f", v);
-    }
-
-    private static float parseFloat(String s, float def) {
-        try {
-            if (s == null || s.isEmpty()) return def;
-            float v = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(s.trim());
-            return (Float.isNaN(v) || Float.isInfinite(v)) ? def : v;
-        } catch (NumberFormatException e) {
-            return def;
-        }
-    }
-
-    private static int parseInt(String s, int def) {
-        try {
-            return (s == null || s.isEmpty()) ? def : Integer.parseInt(s.trim());
-        } catch (NumberFormatException e) {
-            return def;
-        }
+        return WireCodec.fixed(v, 2);
     }
 
     static String escape(String s) {

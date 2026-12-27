@@ -511,8 +511,7 @@ public final class MultiplayerProtocol {
      * which always carries a decimal point for whole values such as "1.0"). Used for roster fuel/supply ratios.
      */
     static String ratio(float f) {
-        if (Float.isNaN(f) || Float.isInfinite(f)) return "0";
-        return Float.toString(f);
+        return WireCodec.decimalRatio(f);
     }
 
     /**

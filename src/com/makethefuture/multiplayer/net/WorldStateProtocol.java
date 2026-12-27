@@ -135,7 +135,7 @@ public final class WorldStateProtocol {
             if (raw == null || raw.isEmpty()) return NONE;
             List<String> f = split(raw, ':');
             if (f.size() < 6) return NONE;
-            int flags = parseIntSafe(f.get(5), 0);
+            int flags = WireCodec.parseInt(f.get(5), 0);
             return new AdminState(
                     unescape(f.get(0)),
                     unescape(f.get(1)),
@@ -201,10 +201,10 @@ public final class WorldStateProtocol {
             StringBuilder sb = new StringBuilder();
             sb.append(marketId).append('|').append(factionId).append('|')
                     .append(playerOwned ? '1' : '0').append('|').append(size).append('|')
-                    .append(fmt1(stability)).append('|').append(fmt3(tariff)).append('|')
+                    .append(WireCodec.fixed(stability, 1)).append('|').append(WireCodec.fixed(tariff, 3)).append('|')
                     .append(primaryEntityId).append('|').append(colonyName).append('|')
-                    .append(fmt1(populationGrowth)).append('|').append(fmt3(hazard)).append('|')
-                    .append(fmt3(accessibility)).append('|')
+                    .append(WireCodec.fixed(populationGrowth, 1)).append('|').append(WireCodec.fixed(hazard, 3)).append('|')
+                    .append(WireCodec.fixed(accessibility, 3)).append('|')
                     .append(freePort ? '1' : '0').append(immigrationIncentives ? '1' : '0').append('|')
                     .append(Math.round(incentiveCredits)).append('|')
                     .append(admin.signature());
@@ -339,8 +339,8 @@ public final class WorldStateProtocol {
                     .append(escape(ms.factionId)).append(',')
                     .append(ms.playerOwned ? '1' : '0').append(',')
                     .append(ms.size).append(',')
-                    .append(fmt1(ms.stability)).append(',')
-                    .append(fmt3(ms.tariff)).append(',');
+                    .append(WireCodec.fixed(ms.stability, 1)).append(',')
+                    .append(WireCodec.fixed(ms.tariff, 3)).append(',');
             int ic = 0;
             for (IndustryState ind : ms.industries) {
                 if (ind == null || ind.id.isEmpty()) continue;
@@ -358,9 +358,9 @@ public final class WorldStateProtocol {
             int cFlags = (ms.freePort ? 1 : 0) | (ms.immigrationIncentives ? 2 : 0);
             sb.append(',').append(escape(ms.primaryEntityId))
                     .append(',').append(escape(ms.colonyName))
-                    .append(',').append(fmt1(ms.populationGrowth))
-                    .append(',').append(fmt3(ms.hazard))
-                    .append(',').append(fmt3(ms.accessibility))
+                    .append(',').append(WireCodec.fixed(ms.populationGrowth, 1))
+                    .append(',').append(WireCodec.fixed(ms.hazard, 3))
+                    .append(',').append(WireCodec.fixed(ms.accessibility, 3))
                     .append(',').append(cFlags)
                     .append(',').append(Math.round(ms.incentiveCredits))
                     .append(',').append(ms.admin.encode());
@@ -401,8 +401,8 @@ public final class WorldStateProtocol {
                     String aiCore = unescape(inf.get(1));
                     String spId = unescape(inf.get(2));
                     String spData = unescape(inf.get(3));
-                    int flags = parseIntSafe(inf.get(4), 0);
-                    float disrupted = parseFloatSafe(inf.get(5), 0f);
+                    int flags = WireCodec.parseInt(inf.get(4), 0);
+                    float disrupted = WireCodec.parseFloat(inf.get(5), 0f);
                     industries.add(new IndustryState(
                             iid, aiCore, spId, spData,
                             (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0,
@@ -412,11 +412,11 @@ public final class WorldStateProtocol {
             if (f.size() >= 15) {
                 String primaryEntityId = unescape(f.get(7));
                 String colonyName = unescape(f.get(8));
-                float popGrowth = parseFloatSafe(f.get(9), 0f);
-                float hazard = parseFloatSafe(f.get(10), 1f);
-                float accessibility = parseFloatSafe(f.get(11), 0f);
-                int cFlags = parseIntSafe(f.get(12), 0);
-                float incCredits = parseFloatSafe(f.get(13), 0f);
+                float popGrowth = WireCodec.parseFloat(f.get(9), 0f);
+                float hazard = WireCodec.parseFloat(f.get(10), 1f);
+                float accessibility = WireCodec.parseFloat(f.get(11), 0f);
+                int cFlags = WireCodec.parseInt(f.get(12), 0);
+                float incCredits = WireCodec.parseFloat(f.get(13), 0f);
                 AdminState admin = AdminState.decode(f.get(14));
                 out.add(new MarketState(marketId, factionId, playerOwned, size, stability, tariff, industries,
                         primaryEntityId, colonyName, popGrowth, hazard, accessibility,
@@ -492,8 +492,8 @@ public final class WorldStateProtocol {
             if (id.isEmpty()) continue;
             out.add(new CrisisState(
                     id,
-                    parseIntSafe(f.get(1), 0),
-                    parseIntSafe(f.get(2), 100),
+                    WireCodec.parseInt(f.get(1), 0),
+                    WireCodec.parseInt(f.get(2), 100),
                     unescape(f.get(3)),
                     "1".equals(f.get(4)),
                     unescape(f.get(5))));
@@ -1086,22 +1086,6 @@ public final class WorldStateProtocol {
         if (v < min) return min;
         if (v > max) return max;
         return v;
-    }
-
-    private static int parseIntSafe(String s, int def) {
-        try { return Integer.parseInt(s); } catch (NumberFormatException e) { return def; }
-    }
-
-    private static float parseFloatSafe(String s, float def) {
-        try { return com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(s); } catch (NumberFormatException e) { return def; }
-    }
-
-    private static String fmt1(float v) {
-        return String.format(Locale.ROOT, "%.1f", v);
-    }
-
-    private static String fmt3(float v) {
-        return String.format(Locale.ROOT, "%.3f", v);
     }
 
     static String escape(String s) {

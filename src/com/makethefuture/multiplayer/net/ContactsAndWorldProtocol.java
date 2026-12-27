@@ -95,7 +95,7 @@ public final class ContactsAndWorldProtocol {
             p.portrait = unesc(f[6]);
             p.importance = unesc(f[7]);
             p.hidden = "1".equals(f[8]);
-            p.relToPlayer = parseInt(f[9], 0) / 1000f;
+            p.relToPlayer = WireCodec.parseInt(f[9].trim(), 0) / 1000f;
             p.tags = unesc(f[10]);
             p.skills = unesc(f[11]);
             out.add(p);
@@ -236,7 +236,7 @@ public final class ContactsAndWorldProtocol {
             c.factionId = unesc(f[5]);
             c.portrait = unesc(f[6]);
             c.importance = unesc(f[7]);
-            c.relToPlayer = parseInt(f[8], 0) / 1000f;
+            c.relToPlayer = WireCodec.parseInt(f[8].trim(), 0) / 1000f;
             c.tags = unesc(f[9]);
             c.marketId = unesc(f[10]);
             c.state = unesc(f[11]);
@@ -270,7 +270,4 @@ public final class ContactsAndWorldProtocol {
         return s.replace("%7C", "|").replace("%3B", ";").replace("%2C", ",").replace("%25", "%");
     }
 
-    private static int parseInt(String s, int def) {
-        try { return Integer.parseInt(s.trim()); } catch (NumberFormatException e) { return def; }
-    }
 }

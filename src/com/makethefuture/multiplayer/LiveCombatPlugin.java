@@ -1,6 +1,5 @@
 package com.makethefuture.multiplayer;
 
-import java.awt.Color;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -11,7 +10,6 @@ import java.util.Set;
 
 import org.apache.log4j.Logger;
 import org.lwjgl.input.Keyboard;
-import org.lwjgl.opengl.GL11;
 import com.fs.starfarer.api.combat.ViewportAPI;
 import org.lwjgl.util.vector.Vector2f;
 
@@ -29,10 +27,7 @@ import com.fs.starfarer.api.combat.ShipAIConfig;
 import com.fs.starfarer.api.combat.ShipAIPlugin;
 import com.fs.starfarer.api.combat.ShipAPI;
 import com.fs.starfarer.api.combat.ShipwideAIFlags;
-import com.fs.starfarer.api.ui.Alignment;
 import com.fs.starfarer.api.ui.CustomPanelAPI;
-import com.fs.starfarer.api.ui.LabelAPI;
-import com.fs.starfarer.api.ui.PositionAPI;
 import com.fs.starfarer.api.ui.TooltipMakerAPI;
 import com.fs.starfarer.api.ui.UIPanelAPI;
 import com.fs.starfarer.api.characters.PersonAPI;
@@ -1801,45 +1796,17 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         return isPvp && inLiveBattle && !showingDeploymentDialog && !combatOver && !concedeEnded;
     }
 
-    public static boolean isInsideConcedeButton(float mx, float my, float screenW, float screenH) {
-        float[] b = computeConcedeButtonBounds(screenW, screenH);
-        return mx >= b[0] && mx <= b[0] + b[2] && my >= b[1] && my <= b[1] + b[3];
-    }
+    private static final String CONCEDE_BUTTON_ID = "mp_concede";
 
     private final class ConcedeButtonPlugin extends BaseCustomUIPanelPlugin {
-        private PositionAPI pos;
-        @Override public void positionChanged(PositionAPI position) { this.pos = position; }
-        @Override public void renderBelow(float alphaMult) {
-            if (pos == null) return;
-            float x = pos.getX(), y = pos.getY(), w = pos.getWidth(), h = pos.getHeight();
-            GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
-            GL11.glDisable(GL11.GL_TEXTURE_2D);
-            GL11.glEnable(GL11.GL_BLEND);
-            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-            GL11.glColor4f(0.48f, 0.11f, 0.11f, 0.94f * alphaMult);
-            GL11.glBegin(GL11.GL_QUADS);
-            GL11.glVertex2f(x, y); GL11.glVertex2f(x + w, y);
-            GL11.glVertex2f(x + w, y + h); GL11.glVertex2f(x, y + h);
-            GL11.glEnd();
-            GL11.glLineWidth(1.5f);
-            GL11.glColor4f(0.96f, 0.45f, 0.38f, 0.98f * alphaMult);
-            GL11.glBegin(GL11.GL_LINE_LOOP);
-            GL11.glVertex2f(x, y); GL11.glVertex2f(x + w, y);
-            GL11.glVertex2f(x + w, y + h); GL11.glVertex2f(x, y + h);
-            GL11.glEnd();
-            GL11.glPopAttrib();
-        }
-        @Override public void processInput(List<InputEventAPI> events) {
-            if (pos == null || events == null || concedeEnded) return;
-            float x = pos.getX(), y = pos.getY(), w = pos.getWidth(), h = pos.getHeight();
-            for (InputEventAPI e : events) {
-                if (e == null || e.isConsumed() || !e.isMouseDownEvent() || e.getEventValue() != 0) continue;
-                float mx = e.getX(), my = e.getY();
-                if (mx >= x && mx <= x + w && my >= y && my <= y + h) {
-                    e.consume();
-                    triggerLocalPvpConcede(LiveCombatController.get());
-                    return;
-                }
+        @Override public void buttonPressed(Object buttonId) {
+            if (!CONCEDE_BUTTON_ID.equals(buttonId) || !active || engine == null || concedeEnded) return;
+            LiveCombatController c = LiveCombatController.get();
+            boolean showingDialog = false;
+            try { showingDialog = engine.isUIShowingDialog(); }
+            catch (RuntimeException e) { log.debug("Multiplayer: could not read combat dialog state", e); }
+            if (shouldShowConcedeButton(c.isPvp(), c.isInLiveBattle(), showingDialog, engine.isCombatOver(), concedeEnded)) {
+                triggerLocalPvpConcede(c);
             }
         }
     }
@@ -1853,15 +1820,16 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             float sh = Global.getSettings().getScreenHeight();
             float[] b = computeConcedeButtonBounds(sw, sh);
             CustomPanelAPI p = Global.getSettings().createCustom(b[2], b[3], new ConcedeButtonPlugin());
-            TooltipMakerAPI lbl = p.createUIElement(b[2], 18f, false);
-            LabelAPI t = lbl.addPara("Concede", Color.WHITE, 0f);
-            t.setAlignment(Alignment.MID);
-            p.addUIElement(lbl).inBL(0f, 5f);
+            TooltipMakerAPI host = p.createUIElement(b[2], b[3], false);
+            MpUiPrimitives.addDestructiveButton(host, "Concede", CONCEDE_BUTTON_ID, b[2], b[3], 0f);
+            p.addUIElement(host).inBL(0f, 0f);
             p.getPosition().inBL(b[0], b[1]);
             screen.addComponent(p);
             concedePanel = p;
             concedeParent = screen;
-        } catch (RuntimeException ignored) {}
+        } catch (RuntimeException e) {
+            log.debug("Multiplayer: could not create Concede button", e);
+        }
     }
 
     private void removeConcedePanel() {
@@ -1900,21 +1868,6 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         if (MultiplayerChatUI.isOpen()) return;
         LiveCombatController c = LiveCombatController.get();
         handleRiderReinforcementInput(events, c, MultiplayerSession.get());
-        if (!c.isPvp() || !c.isInLiveBattle()) return;
-        boolean showingDialog = false;
-        try { showingDialog = engine.isUIShowingDialog(); } catch (RuntimeException ignored) {}
-        float sw = Global.getSettings().getScreenWidth();
-        float sh = Global.getSettings().getScreenHeight();
-        for (InputEventAPI e : events) {
-            if (e == null || e.isConsumed()) continue;
-            if (shouldShowConcedeButton(c.isPvp(), c.isInLiveBattle(), showingDialog, engine.isCombatOver(), concedeEnded)
-                    && e.isMouseDownEvent() && e.getEventValue() == 0
-                    && isInsideConcedeButton(e.getX(), e.getY(), sw, sh)) {
-                e.consume();
-                triggerLocalPvpConcede(c);
-                return;
-            }
-        }
     }
 
     private void triggerLocalPvpConcede(LiveCombatController c) {
