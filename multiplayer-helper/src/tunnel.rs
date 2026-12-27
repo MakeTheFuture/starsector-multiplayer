@@ -381,6 +381,21 @@ impl HostStats {
         true
     }
 
+    /// M4.3: lifts a session rejoin block for one iroh node ID. Returns true if it was blocked.
+    pub fn unblock_node(&self, node_id: &str) -> bool {
+        let id = node_id.trim();
+        if id.is_empty() {
+            return false;
+        }
+        match self.blocked_nodes.lock() {
+            Ok(mut set) => set.remove(id),
+            Err(_) => {
+                tracing::warn!("blocked node set lock poisoned; could not unblock node");
+                false
+            }
+        }
+    }
+
     pub fn is_blocked(&self, node_id: &str) -> bool {
         if node_id.is_empty() {
             return false;
@@ -1042,6 +1057,26 @@ mod block_node_tests {
         stats.clear_blocked();
         assert!(!stats.is_blocked("node-a"));
         assert!(!stats.is_blocked("node-b"));
+    }
+
+    #[test]
+    fn unblock_node_lifts_one_block_only() {
+        let stats = HostStats::default();
+        assert!(!stats.unblock_node("node-a"));
+        assert!(stats.block_node("node-a"));
+        assert!(stats.block_node("node-b"));
+        assert!(!stats.unblock_node(""));
+        assert!(!stats.unblock_node("   "));
+        assert!(!stats.unblock_node("node-c"));
+        assert!(stats.unblock_node("  node-a  "));
+        assert!(!stats.is_blocked("node-a"));
+        assert!(stats.is_blocked("node-b"));
+        assert!(!stats.unblock_node("node-a"));
+        // Unblocked node can be admitted again in the same session.
+        stats.admit_peer("node-a");
+        assert!(stats.is_admitted("node-a"));
+        stats.admit_peer("node-b");
+        assert!(!stats.is_admitted("node-b"));
     }
 
     #[test]

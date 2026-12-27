@@ -61,6 +61,28 @@ public final class MultiplayerHelperClient {
             }
         });
     }
+    /** M4.3: Tells the local Helper (when hosting) to lift a session rejoin block for an iroh node ID. */
+    public static void unblockNodeAsync(final String nodeId) {
+        if (nodeId == null || nodeId.trim().isEmpty()) return;
+        final String clean = nodeId.trim();
+        extras().submit(new Runnable() {
+            public void run() {
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("nodeId", clean);
+                    Response r = request(MultiplayerConfig.get().helperPort, "POST", "/host/unblock", o.toString(), READ_TIMEOUT_MS);
+                    if (r != null && r.code >= 400) {
+                        org.apache.log4j.Logger.getLogger(MultiplayerHelperClient.class).warn(
+                                "Multiplayer: helper did not lift the rejoin block (HTTP " + r.code + ")");
+                    }
+                } catch (Exception e) {
+                    // Best effort when the Helper is not running (e.g., direct LAN); the Java block list is already updated.
+                    org.apache.log4j.Logger.getLogger(MultiplayerHelperClient.class).warn(
+                            "Multiplayer: could not reach the helper to lift a rejoin block: " + e);
+                }
+            }
+        });
+    }
     public static final int CONNECT_TIMEOUT_MS = 600;
     public static final int READ_TIMEOUT_MS = 1500;
     /** Joining waits for the host's save to be copied, which can take a while on slow connections. */

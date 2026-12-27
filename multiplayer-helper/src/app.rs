@@ -1102,6 +1102,11 @@ impl App {
         self.host_stats.block_node(node_id)
     }
 
+    /// M4.3: Host-only mid-session unblock of one iroh node ID.
+    pub fn unblock_node(&self, node_id: &str) -> bool {
+        self.host_stats.unblock_node(node_id)
+    }
+
     async fn stop_hosting(&self) -> bool {
         let hosting = { self.session.lock().await.hosting.take() };
         let Some(h) = hosting else { return false };

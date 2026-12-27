@@ -1040,6 +1040,7 @@ public final class MultiplayerHudPanel {
                     inCampaign, dialogOpen, menuOpen, coreTabOpen, inCombat);
             if (!show) {
                 removePanel();
+                HostBlockedPlayersPanel.get().hide();
                 return;
             }
             UIPanelAPI screen = Global.getSettings().getScreenPanel();
@@ -1052,6 +1053,7 @@ public final class MultiplayerHudPanel {
                 if (panel == null || !sig.equals(lastSignature)) {
                     rebuildMinimizedPanel(screen, sig);
                 }
+                HostBlockedPlayersPanel.get().tick(screen, session, MINIMIZED_SIZE);
                 return;
             }
 
@@ -1062,6 +1064,8 @@ public final class MultiplayerHudPanel {
             if (panel == null || !sig.equals(lastSignature)) {
                 rebuildPanel(screen, rows, cfg.isShowConnectionQuality(), sig);
             }
+            float hudH = panel != null && panel.getPosition() != null ? panel.getPosition().getHeight() : 0f;
+            HostBlockedPlayersPanel.get().tick(screen, session, hudH);
         } catch (RuntimeException e) {
             if (!failed) log.warn("Multiplayer: HUD panel error", e);
             failed = true;
@@ -1071,6 +1075,7 @@ public final class MultiplayerHudPanel {
 
     public void hide() {
         removePanel();
+        HostBlockedPlayersPanel.get().hide();
     }
 
     static ScoreSummary captureLocalSummary(SectorAPI sector) {

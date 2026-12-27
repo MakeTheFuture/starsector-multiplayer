@@ -287,6 +287,16 @@ pub async fn route(app: &SharedApp, req: &Request) -> (u16, Value) {
                 (200, json!({ "ok": true, "blocked": blocked }))
             }
         }
+        ("POST", "/host/unblock") => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let node_id = body.get("nodeId").and_then(|t| t.as_str()).unwrap_or("");
+            if node_id.trim().is_empty() {
+                err(400, "Missing nodeId")
+            } else {
+                let unblocked = app.unblock_node(node_id);
+                (200, json!({ "ok": true, "unblocked": unblocked }))
+            }
+        }
         ("POST", "/join") => {
             let body: JoinRequest = match serde_json::from_slice(&req.body) {
                 Ok(b) => b,

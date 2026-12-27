@@ -236,6 +236,108 @@ public final class MultiplayerSession {
     /** 0.9.0: Host-only session-scoped rejoin blocklist (cleared when hosting starts/stops). */
     private final Set<String> blockedNodeIds = new LinkedHashSet<String>();
     private final Set<String> blockedNames = new LinkedHashSet<String>();
+    /** M4.3: display names for the Host's Blocked Players list, keyed by "n:<nodeId>" or "c:<lowercase name>". */
+    private final Map<String, String> blockedDisplayNames = new LinkedHashMap<String, String>();
+
+    /** M4.3: one entry in the Host-only Blocked Players list. */
+    public static final class BlockedPlayer {
+        private final String key;
+        private final String name;
+        BlockedPlayer(String key, String name) {
+            this.key = key == null ? "" : key;
+            this.name = name == null || name.trim().isEmpty() ? "Player" : name.trim();
+        }
+        public String key() { return key; }
+        public String name() { return name; }
+    }
+
+    static final String BLOCK_KEY_NODE = "n:";
+    static final String BLOCK_KEY_NAME = "c:";
+    static final int MAX_BLOCK_KEY_CHARS = 256;
+
+    /** M4.3: true for ids that are safe to look up: non-empty, bounded, and free of control characters. */
+    static boolean isSafeBlockKey(String key) {
+        if (key == null) return false;
+        String k = key.trim();
+        if (k.isEmpty() || k.length() > MAX_BLOCK_KEY_CHARS) return false;
+        for (int i = 0; i < k.length(); i++) {
+            if (Character.isISOControl(k.charAt(i))) return false;
+        }
+        return true;
+    }
+
+    /** M4.3: Host-only snapshot of currently blocked players, in block order. Guests always get an empty list. */
+    public synchronized List<BlockedPlayer> blockedPlayersForHost() {
+        List<BlockedPlayer> out = new ArrayList<BlockedPlayer>();
+        if (!isHostSide()) return out;
+        for (String nid : blockedNodeIds) {
+            String key = BLOCK_KEY_NODE + nid;
+            String name = blockedDisplayNames.get(key);
+            out.add(new BlockedPlayer(key, name == null ? "Blocked player" : name));
+        }
+        for (String nm : blockedNames) {
+            String key = BLOCK_KEY_NAME + nm;
+            String name = blockedDisplayNames.get(key);
+            out.add(new BlockedPlayer(key, name == null ? nm : name));
+        }
+        return out;
+    }
+
+    /**
+     * M4.3: Host-only mid-session unblock of one entry from {@link #blockedPlayersForHost()}.
+     * Returns false (changing nothing) for guests, malformed keys, or keys that are not blocked.
+     */
+    public synchronized boolean unblockBlockedPlayer(String key) {
+        if (!isHostSide()) {
+            log.warn("Multiplayer: ignored unblock request on a non-Host client");
+            return false;
+        }
+        if (!isSafeBlockKey(key)) {
+            log.warn("Multiplayer: rejected malformed unblock id");
+            return false;
+        }
+        String k = key.trim();
+        if (k.startsWith(BLOCK_KEY_NODE)) {
+            return unblockNodeId(k.substring(BLOCK_KEY_NODE.length()));
+        }
+        if (k.startsWith(BLOCK_KEY_NAME)) {
+            String nm = k.substring(BLOCK_KEY_NAME.length());
+            if (!blockedNames.remove(nm)) return false;
+            String name = blockedDisplayNames.remove(k);
+            announceUnblockLocked(name == null ? nm : name);
+            return true;
+        }
+        log.warn("Multiplayer: rejected unknown unblock id");
+        return false;
+    }
+
+    /**
+     * M4.3: Host-only mid-session unblock by iroh node id. Also lifts the helper's tunnel-level block
+     * so the player can rejoin immediately without restarting the lobby.
+     */
+    public synchronized boolean unblockNodeId(String nodeId) {
+        if (!isHostSide()) {
+            log.warn("Multiplayer: ignored unblock request on a non-Host client");
+            return false;
+        }
+        if (!isSafeBlockKey(nodeId)) {
+            log.warn("Multiplayer: rejected malformed unblock node id");
+            return false;
+        }
+        String nid = nodeId.trim();
+        if (!blockedNodeIds.remove(nid)) return false;
+        String name = blockedDisplayNames.remove(BLOCK_KEY_NODE + nid);
+        MultiplayerHelperClient.unblockNodeAsync(nid);
+        announceUnblockLocked(name == null ? "A blocked player" : name);
+        return true;
+    }
+
+    private void announceUnblockLocked(String name) {
+        String text = localPlayerDisplayName() + " unblocked " + name + ", who can rejoin this session again.";
+        log.info("Multiplayer: " + text);
+        notice(text, 3);
+        broadcastSystemChat(text);
+    }
     String lastKickMessage = "";
 
     public synchronized String getLastKickMessage() { return lastKickMessage == null ? "" : lastKickMessage; }
@@ -250,6 +352,7 @@ public final class MultiplayerSession {
     public synchronized void clearSessionBlocks() {
         blockedNodeIds.clear();
         blockedNames.clear();
+        blockedDisplayNames.clear();
     }
 
     public synchronized ModMismatchReport getLastModMismatchReport() { return lastModMismatchReport; }
@@ -932,9 +1035,12 @@ public final class MultiplayerSession {
         if (blockRejoin) {
             if (!nid.isEmpty()) {
                 blockedNodeIds.add(nid);
+                blockedDisplayNames.put(BLOCK_KEY_NODE + nid, targetName);
                 MultiplayerHelperClient.blockNodeAsync(nid);
             } else if (!targetName.isEmpty()) {
-                blockedNames.add(targetName.toLowerCase(java.util.Locale.ROOT));
+                String lower = targetName.toLowerCase(java.util.Locale.ROOT);
+                blockedNames.add(lower);
+                blockedDisplayNames.put(BLOCK_KEY_NAME + lower, targetName);
             }
         }
         String directReason = blockRejoin
