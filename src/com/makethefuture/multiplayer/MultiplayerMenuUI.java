@@ -295,6 +295,10 @@ public final class MultiplayerMenuUI {
 
     // Shared across tabs
     private String playerName = "";
+    private String profilePortrait = PlayerProfileConfig.DEFAULT_PORTRAIT;
+    private java.util.List<String> profilePortraits = java.util.Collections.emptyList();
+    private boolean profilePortraitChanged = false;
+    private String profileNote = "";
 
     // live widgets (null when not on the current tab)
     private TextFieldAPI playerNameField;
@@ -580,7 +584,7 @@ public final class MultiplayerMenuUI {
 
     /** Remembers what the player typed before the window contents are rebuilt. */
     private void captureFields() {
-        if (playerNameField != null) playerName = MultiplayerConfig.sanitizePlayerName(playerNameField.getText());
+        if (playerNameField != null) playerName = PlayerProfileConfig.cleanDisplayName(playerNameField.getText());
         if (joinCodeField != null) joinCode = joinCodeField.getText();
         if (joinPasswordField != null) joinPassword = joinPasswordField.getText();
         if (roomNameField != null) roomName = roomNameField.getText();
@@ -635,6 +639,13 @@ public final class MultiplayerMenuUI {
         MultiplayerConfig cfg = MultiplayerConfig.reload();
         formRole = MultiplayerConfig.normalizeRole(cfg.effectiveRoleSetting());
         playerName = MultiplayerConfig.sanitizePlayerName(cfg.callsign);
+        PlayerProfileConfig.Profile savedProfile = PlayerProfileConfig.get();
+        profilePortraits = PlayerProfileConfig.portraits();
+        profilePortrait = savedProfile != null ? savedProfile.portraitPath
+                : (profilePortraits.isEmpty() ? PlayerProfileConfig.DEFAULT_PORTRAIT : profilePortraits.get(0));
+        if (savedProfile != null) playerName = savedProfile.displayName;
+        profilePortraitChanged = false;
+        profileNote = "";
         lanHost = null;
         lanPort = null;
         lanPassword = null;
@@ -742,14 +753,26 @@ public final class MultiplayerMenuUI {
         panel.clearChildren();
         MultiplayerHelperClient.Snapshot snap = helper == null ? null : helper.snapshot();
 
-        // Header: tactical HUD emblem + Orbitron title on the left, status and Refresh on the right.
-        CustomPanelAPI headerBanner = Global.getSettings().createCustom(Math.max(320f, innerW - 292f), 54f,
+        // Header: tactical HUD emblem + Orbitron title on the left, Player Profile beside it.
+        // Wide windows keep the status strip in the header; narrower windows move it to the tab row.
+        boolean statusInHeader = innerW >= 960f;
+        float headerStatusW = 280f;
+        float profileW;
+        float titleW;
+        if (statusInHeader) {
+            profileW = Math.min(560f, innerW - 250f - headerStatusW - 24f);
+            titleW = innerW - profileW - headerStatusW - 24f;
+        } else {
+            titleW = innerW >= 680f ? 250f : 236f;
+            profileW = innerW - titleW - 10f;
+        }
+        CustomPanelAPI headerBanner = Global.getSettings().createCustom(titleW, 54f,
                 new HeaderAccentPlugin());
         TooltipMakerAPI icon = headerBanner.createUIElement(52f, 52f, false);
         safeImage(icon, EMBLEM_SPRITE, 48f, 48f, 0f);
         headerBanner.addUIElement(icon).inTL(4f, 3f);
 
-        TooltipMakerAPI head = headerBanner.createUIElement(Math.max(240f, innerW - 356f), 52f, false);
+        TooltipMakerAPI head = headerBanner.createUIElement(titleW - 60f, 52f, false);
         head.setParaFont(Fonts.ORBITRON_20AABOLD);
         head.addPara("MULTIPLAYER", new Color(210, 248, 255), 3f);
         head.setParaFontDefault();
@@ -757,22 +780,17 @@ public final class MultiplayerMenuUI {
         headerBanner.addUIElement(head).inTL(60f, 2f);
         panel.addComponent(headerBanner).inTL(MARGIN, 10f);
 
-        TooltipMakerAPI strip = panel.createUIElement(280f, 56f, false);
-        strip.setButtonFontDefault();
-        helperLabel = strip.addPara(helperText(snap), helperColor(snap), 0f);
-        strip.addPara("Local Network: Ready", Misc.getPositiveHighlightColor(), 3f);
-        ButtonAPI refresh = styledButton(strip, "Refresh", BTN_REFRESH, 90f, 22f, 4f, false, false);
-        refresh.getPosition().inTR(0f, 0f);
-        panel.addUIElement(strip).inTL(curW - MARGIN - 280f, 12f);
+        buildProfileSection(panel, MARGIN + titleW + (statusInHeader ? 12f : 10f), profileW);
 
-        // Tab bar (left) + Player Name field (right), always visible across Join, Host, and Advanced tabs.
-        float tabW = 96f;
-        float lanW = 90f;
-        float tabsW = tabW + 6f + tabW + 6f + lanW + 12f;
+        boolean compactTabs = !statusInHeader && innerW < 780f;
+        float tabW = compactTabs ? 68f : 96f;
+        float hostTabW = compactTabs ? 52f : 96f;
+        float lanW = compactTabs ? 76f : 90f;
+        float tabsW = tabW + 6f + hostTabW + 6f + lanW + 12f;
         TooltipMakerAPI tabs = panel.createUIElement(tabsW, 28f, false);
         tabs.setButtonFontDefault();
         ButtonAPI joinTab = styledButton(tabs, "Lobbies", BTN_TAB_JOIN, tabW, 26f, 0f, tab == TAB_JOIN, false);
-        ButtonAPI hostTab = styledButton(tabs, "Host", BTN_TAB_HOST, tabW, 26f, 0f, tab == TAB_HOST, false);
+        ButtonAPI hostTab = styledButton(tabs, "Host", BTN_TAB_HOST, hostTabW, 26f, 0f, tab == TAB_HOST, false);
         // Advanced is the subtle third tab: normal players never need it, since Join Game and Host Game set everything up.
         ButtonAPI lanTab = styledButton(tabs, "Advanced", BTN_TAB_LAN, lanW, 26f, 0f, tab == TAB_LAN, false);
         hostTab.getPosition().rightOfMid(joinTab, 6f);
@@ -782,17 +800,52 @@ public final class MultiplayerMenuUI {
         lanTab.setChecked(tab == TAB_LAN);
         panel.addUIElement(tabs).inTL(MARGIN, 72f);
 
-        float nameLabelW = 104f;
-        float nameFieldW = Math.min(176f, Math.max(88f, innerW - tabsW - nameLabelW - 18f));
-        float nameBoxW = nameFieldW + 10f;
-        float nameBoxX = curW - MARGIN - nameBoxW;
-        float nameLabelX = nameBoxX - nameLabelW - 4f;
-        TooltipMakerAPI nameLbl = panel.createUIElement(nameLabelW, 28f, false);
-        nameLbl.addPara("Player Name", Misc.getHighlightColor(), 4f);
-        panel.addUIElement(nameLbl).inTL(nameLabelX, 72f);
-        TooltipMakerAPI nameBox = panel.createUIElement(nameBoxW, 28f, false);
-        playerNameField = addField(nameBox, playerName, 24, nameFieldW);
-        panel.addUIElement(nameBox).inTL(nameBoxX, 69f);
+        if (statusInHeader) {
+            TooltipMakerAPI strip = panel.createUIElement(headerStatusW, 56f, false);
+            strip.setButtonFontDefault();
+            helperLabel = strip.addPara(helperText(snap), helperColor(snap), 0f);
+            strip.addPara("Local Network: Ready", Misc.getPositiveHighlightColor(), 3f);
+            ButtonAPI refresh = styledButton(strip, "Refresh", BTN_REFRESH, 90f, 22f, 4f, false, false);
+            refresh.getPosition().inTR(0f, 0f);
+            panel.addUIElement(strip).inTL(curW - MARGIN - headerStatusW, 12f);
+        } else {
+            float helperW = 228f;
+            float lanStatusW = 150f;
+            float refreshW = 80f;
+            float total = helperW + lanStatusW + refreshW;
+            if (innerW - tabsW >= total) {
+                float sx = curW - MARGIN - total;
+                TooltipMakerAPI helper = panel.createUIElement(helperW, 24f, false);
+                helperLabel = helper.addPara(helperText(snap), helperColor(snap), 3f);
+                panel.addUIElement(helper).inTL(sx, 72f);
+                TooltipMakerAPI lan = panel.createUIElement(lanStatusW, 24f, false);
+                lan.addPara("Local Network: Ready", Misc.getPositiveHighlightColor(), 3f);
+                panel.addUIElement(lan).inTL(sx + helperW, 72f);
+                TooltipMakerAPI ref = panel.createUIElement(refreshW, 26f, false);
+                ref.setButtonFontDefault();
+                ButtonAPI refresh = styledButton(ref, "Refresh", BTN_REFRESH, refreshW, 24f, 0f, false, false);
+                refresh.getPosition().inTR(0f, 0f);
+                panel.addUIElement(ref).inTL(sx + helperW + lanStatusW, 72f);
+            } else {
+                // Very narrow windows: keep both status lines in the footer.
+                String[] js = tab == TAB_JOIN ? joinStatusText(snap) : null;
+                boolean downloading = snap != null && snap.status != null && "downloading_save".equals(snap.status.state);
+                if (js == null && !(tab == TAB_JOIN && downloading)) {
+                    float fw = Math.max(200f, innerW - Math.min(innerW, 290f) - 10f);
+                    TooltipMakerAPI helper = panel.createUIElement(fw - 76f, 20f, false);
+                    helperLabel = helper.addPara(helperText(snap), helperColor(snap), 0f);
+                    panel.addUIElement(helper).inTL(MARGIN, curH - 42f);
+                    TooltipMakerAPI lan = panel.createUIElement(fw - 76f, 20f, false);
+                    lan.addPara("Local Network: Ready", Misc.getPositiveHighlightColor(), 0f);
+                    panel.addUIElement(lan).inTL(MARGIN, curH - 22f);
+                    TooltipMakerAPI ref = panel.createUIElement(72f, 26f, false);
+                    ref.setButtonFontDefault();
+                    ButtonAPI refresh = styledButton(ref, "Refresh", BTN_REFRESH, 72f, 24f, 0f, false, false);
+                    refresh.getPosition().inTR(0f, 0f);
+                    panel.addUIElement(ref).inTL(MARGIN + fw - 72f, curH - 36f);
+                }
+            }
+        }
 
         TwoPaneBounds tp = computeTwoPaneBounds(curW, curH, MARGIN, BODY_TOP);
         String hostSt = snap == null || snap.status == null ? "" : snap.status.state;
@@ -1834,9 +1887,120 @@ public final class MultiplayerMenuUI {
 
     // ------------------------------------------------------------------ actions
 
+    private void buildProfileSection(CustomPanelAPI panel, float x, float width) {
+        CustomPanelAPI section = Global.getSettings().createCustom(width, 54f, new BaseCustomUIPanelPlugin() {
+            @Override public void buttonPressed(Object buttonId) {
+                if (overlay != null) onButton(buttonId);
+            }
+        });
+        panel.addComponent(section).inTL(x, 10f);
+        PlayerPortraitPicker.addPreview(section, profilePortrait, 2f, 2f, 50f);
+
+        float leftX = 60f;
+        boolean roomy = width >= 410f;
+        float prevW = roomy ? 72f : 28f;
+        float nextW = roomy ? 50f : 28f;
+        float saveW = roomy ? 96f : 50f;
+        float controlsW = prevW + 4f + nextW + 4f + saveW;
+        float controlsX = width - controlsW - 2f;
+
+        TooltipMakerAPI title = section.createUIElement(108f, 24f, false);
+        title.addPara("Player Profile", Misc.getHighlightColor(), 2f);
+        section.addUIElement(title).inTL(leftX, 1f);
+
+        int index = profilePortraits.indexOf(profilePortrait);
+        String portraitTip = index >= 0
+                ? "Portrait " + (index + 1) + " of " + profilePortraits.size() + "."
+                : "Choose a captain portrait.";
+
+        TooltipMakerAPI controls = section.createUIElement(controlsW, 26f, false);
+        controls.setButtonFontDefault();
+        ButtonAPI prev = MpUiPrimitives.addVanillaButton(controls, roomy ? "Previous" : "<", PlayerPortraitPicker.BTN_PREV,
+                prevW, 24f, 0f, false);
+        ButtonAPI next = MpUiPrimitives.addVanillaButton(controls, roomy ? "Next" : ">", PlayerPortraitPicker.BTN_NEXT,
+                nextW, 24f, 0f, false);
+        ButtonAPI saveBtn = MpUiPrimitives.addVanillaButton(controls, roomy ? "Save Profile" : "Save",
+                PlayerPortraitPicker.BTN_SAVE, saveW, 24f, 0f, false);
+        prev.getPosition().inTL(0f, 0f);
+        next.getPosition().inTL(prevW + 4f, 0f);
+        saveBtn.getPosition().inTL(prevW + 4f + nextW + 4f, 0f);
+        MpUiPrimitives.addHoverTooltip(controls, prev, "Previous portrait. " + portraitTip, 240f);
+        MpUiPrimitives.addHoverTooltip(controls, next, "Next portrait. " + portraitTip, 240f);
+        String tip = profileNote.isEmpty()
+                ? "Remember your name and portrait for future games."
+                : profileNote;
+        MpUiPrimitives.addHoverTooltip(controls, saveBtn, tip + " " + portraitTip, 280f);
+        section.addUIElement(controls).inTL(controlsX, 1f);
+
+        float labelW = 88f;
+        TooltipMakerAPI nameLbl = section.createUIElement(labelW, 26f, false);
+        nameLbl.addPara("Player Name", Misc.getTextColor(), 3f);
+        section.addUIElement(nameLbl).inTL(leftX, 27f);
+
+        float nameFieldW = Math.max(60f, Math.min(280f, width - leftX - labelW - 2f));
+        TooltipMakerAPI nameBox = section.createUIElement(nameFieldW, 28f, false);
+        playerNameField = addField(nameBox, playerName, PlayerProfileConfig.MAX_NAME_CHARS, nameFieldW);
+        section.addUIElement(nameBox).inTL(leftX + labelW, 26f);
+
+        if (!profileNote.isEmpty()) {
+            float noteX = leftX + 112f;
+            float noteW = controlsX - noteX - 6f;
+            if (noteW >= 80f) {
+                TooltipMakerAPI note = section.createUIElement(noteW, 24f, false);
+                note.addPara(profileNote, Misc.getHighlightColor(), 2f);
+                section.addUIElement(note).inTL(noteX, 1f);
+            }
+        }
+    }
+
+    private void saveProfileFromMenu(boolean explicit) {
+        if (!explicit && PlayerProfileConfig.get() == null && !profilePortraitChanged
+                && PlayerProfileConfig.cleanDisplayName(playerName).isEmpty()) {
+            // Preserve the existing choice to use the captain name when joining with a blank name.
+            MultiplayerConfig.savePlayerName("");
+            return;
+        }
+        PlayerProfileConfig.Profile saved = PlayerProfileConfig.save(playerName, profilePortrait);
+        PlayerProfileConfig.Profile expected = new PlayerProfileConfig.Profile(
+                PlayerProfileConfig.sanitizeDisplayName(playerName, PlayerProfileConfig.localCaptainName(), null),
+                PlayerProfileConfig.safePortrait(profilePortrait));
+        boolean ok = saved != null && saved.displayName.equals(expected.displayName)
+                && saved.portraitPath.equals(expected.portraitPath);
+        if (!ok) {
+            profileNote = "Could not save profile.";
+            return;
+        }
+        playerName = saved.displayName;
+        profilePortraitChanged = false;
+        profileNote = explicit ? "Profile saved." : "";
+        MultiplayerConfig.savePlayerName(saved.displayName);
+        MultiplayerSession session = MultiplayerSession.get();
+        session.publishLocalProfile();
+        if (Global.getCurrentState() == GameState.CAMPAIGN && (session.isLinked() || session.isHosting())) {
+            try {
+                PlayerProfileConfig.applyLocal(Global.getSector(), session.myDisplayName());
+            } catch (RuntimeException e) {
+                log.warn("Multiplayer: could not apply saved player profile", e);
+            }
+        }
+    }
+
     private void onButton(Object buttonId) {
         if (buttonId == null) return;
         captureFields();
+        if (PlayerPortraitPicker.BTN_PREV.equals(buttonId) || PlayerPortraitPicker.BTN_NEXT.equals(buttonId)) {
+            profilePortrait = PlayerProfileConfig.cycle(profilePortraits, profilePortrait,
+                    PlayerPortraitPicker.BTN_PREV.equals(buttonId) ? -1 : 1);
+            profilePortraitChanged = true;
+            profileNote = "";
+            buildOverlayContents();
+            return;
+        }
+        if (PlayerPortraitPicker.BTN_SAVE.equals(buttonId)) {
+            saveProfileFromMenu(true);
+            buildOverlayContents();
+            return;
+        }
         String id = buttonId instanceof String ? (String) buttonId : null;
         if (id != null && id.startsWith(LOBBY_PREFIX)) {
             selectLobby(id.substring(LOBBY_PREFIX.length()));
@@ -2007,7 +2171,7 @@ public final class MultiplayerMenuUI {
         } else {
             joinedReady = false;
             joinNote = "Connecting to host...";
-            MultiplayerConfig.savePlayerName(playerName);
+            saveProfileFromMenu(false);
             MultiplayerConfig.pinGuestStartChoice(joinFleetChoice,
                     "import".equals(joinFleetChoice) ? joinImportSave : "",
                     com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equals(joinFleetChoice) ? joinRiderShipPref : "");
@@ -2021,7 +2185,7 @@ public final class MultiplayerMenuUI {
                 }
             }
             boolean rider = com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equals(joinFleetChoice);
-            helper.join(code, clean(joinPassword), rider, MultiplayerConfig.sanitizePlayerName(playerName));
+            helper.join(code, clean(joinPassword), rider, PlayerProfileConfig.cleanDisplayName(playerName));
         }
         buildOverlayContents();
     }
@@ -2034,7 +2198,7 @@ public final class MultiplayerMenuUI {
         } else {
             String name = clean(roomName).trim();
             if (name.isEmpty()) name = "Multiplayer Game";
-            MultiplayerConfig.savePlayerName(playerName);
+            saveProfileFromMenu(false);
             // Check the live save list: a temporary joined save may have been cleaned up since the last refresh.
             boolean[] fresh = new boolean[1];
             List<MultiplayerHelperClient.Save> liveSaves = selectableSaveList(helper.refreshSavesNow(fresh));
@@ -2047,7 +2211,7 @@ public final class MultiplayerMenuUI {
                 return;
             }
             MultiplayerHelperClient.Save chosen = findSaveByName(liveSaves, selectedSave);
-            String hostName = MultiplayerConfig.sanitizePlayerName(playerName);
+            String hostName = PlayerProfileConfig.cleanDisplayName(playerName);
             if (hostName.isEmpty() && chosen != null) hostName = captainOf(chosen).trim();
             if (hostName.isEmpty()) hostName = clean(MultiplayerConfig.get().callsign).trim();
             if (hostName.isEmpty()) hostName = "Player";
@@ -2182,7 +2346,7 @@ public final class MultiplayerMenuUI {
             badHelperPort = helperPort < 1024 || helperPort > 65535;
             if (badHelperPort) helperPort = MultiplayerHelperClient.DEFAULT_PORT;
         }
-        MultiplayerConfig.savePlayerName(playerName);
+        saveProfileFromMenu(false);
         MultiplayerConfig.saveMenuSettings(formRole, host, port, pw, helperPort);
         MultiplayerHelperClient.setConfiguredPort(helperPort);
         MultiplayerSession.get().onMenuSettingsSaved();

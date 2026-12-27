@@ -437,11 +437,11 @@ public final class ClaimVictorySync {
                 removeTemporaryReserve();
                 forward(h.original, dialog, option);
                 finished = true;
+                c.setClaimProcessingFrom(c.claimLocalPeer());
                 if (c.markAuthorityClaimEnded()) {
                     authorityClaimSent = true;
                     if (h.sender != null) {
-                        h.sender.send(CombatProtocol.claimedEndMessage(c.getBattleId(), c.claimLocalPeer(),
-                                c.getBattleEpoch(), af));
+                        h.sender.send(c.attributedClaimEnd(af));
                     }
                 }
                 return;
@@ -535,7 +535,10 @@ public final class ClaimVictorySync {
                                            LiveCombatController.Sender out, CombatProtocol.Aftermath af) {
         if (e == null || c == null || c.isPvp() || !c.isAuthority()) return false;
         String from = c.takeClaimRequest();
-        if (from == null || authorityClaimSent || finished || !c.isInLiveBattle()) return false;
+        if (from == null || authorityClaimSent || finished || !c.isInLiveBattle()) {
+            c.setClaimProcessingFrom(null);
+            return false;
+        }
         if (e.isCombatOver() || !e.isEnemyInFullRetreat()) {
             c.rejectAcceptedClaim(from, out);
             return false;
@@ -548,7 +551,7 @@ public final class ClaimVictorySync {
         if (!c.markAuthorityClaimEnded()) return false;
         authorityClaimSent = true;
         if (out != null) {
-            out.send(CombatProtocol.claimedEndMessage(c.getBattleId(), c.claimLocalPeer(), c.getBattleEpoch(), af));
+            out.send(c.attributedClaimEnd(af));
         }
         return true;
     }

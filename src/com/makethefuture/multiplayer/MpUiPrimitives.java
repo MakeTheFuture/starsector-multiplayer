@@ -184,6 +184,27 @@ public final class MpUiPrimitives {
         }
     }
 
+    /** Draws a native sprite using the sprite API's own rendering state. */
+    public static boolean drawNativeSprite(String path, float cx, float cy, float w, float h, float alpha) {
+        SpriteAPI sp = getSprite(path);
+        if (sp == null) return false;
+        float oldW = sp.getWidth(), oldH = sp.getHeight(), oldAlpha = sp.getAlphaMult();
+        java.awt.Color oldColor = sp.getColor();
+        try {
+            sp.setColor(java.awt.Color.WHITE);
+            sp.setAlphaMult(alpha <= 0f ? 1f : Math.min(1f, alpha));
+            sp.setSize(w, h);
+            sp.renderAtCenter(cx, cy);
+            return true;
+        } catch (RuntimeException ignored) {
+            return false;
+        } finally {
+            sp.setSize(oldW, oldH);
+            sp.setAlphaMult(oldAlpha);
+            if (oldColor != null) sp.setColor(oldColor);
+        }
+    }
+
     /** Draws a fast-forward double-play icon by stamping two half-offset vanilla play sprites. */
     public static boolean drawFastForward(float cx, float cy, float size, float alpha, Color tint) {
         float offset = size * 0.24f;

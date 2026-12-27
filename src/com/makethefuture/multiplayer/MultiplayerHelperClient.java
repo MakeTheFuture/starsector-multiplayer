@@ -377,7 +377,7 @@ public final class MultiplayerHelperClient {
         attachLocalModParityFields(o, null);
         if (riderRequested) {
             o.put("riderRequested", true);
-            o.put("playerName", playerName == null ? "" : playerName.trim());
+            o.put("playerName", PlayerProfileConfig.cleanDisplayName(playerName));
         }
         return o.toString();
     }

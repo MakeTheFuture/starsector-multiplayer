@@ -13,6 +13,7 @@ import org.lwjgl.input.Keyboard;
 import com.fs.starfarer.api.combat.ViewportAPI;
 import org.lwjgl.util.vector.Vector2f;
 
+import com.makethefuture.multiplayer.combat.CombatAttribution;
 import com.makethefuture.multiplayer.net.CombatProtocol;
 import com.makethefuture.multiplayer.net.CombatProtocol.RosterShip;
 import com.makethefuture.multiplayer.net.CombatProtocol.ShipState;
@@ -230,6 +231,42 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             parity.syncOrders(engine, c, session, parityLookup, piloted, now);
         } catch (RuntimeException e) {
             log.warn("Multiplayer: rider combat parity error", e);
+        }
+    }
+
+    private void flushAttributionNotices(LiveCombatController c) {
+        if (engine == null || c == null) return;
+        try {
+            if (engine.getCombatUI() == null) return;
+            for (String notice : c.drainAttributionNotices()) {
+                engine.getCombatUI().addMessage(0, notice);
+            }
+        } catch (RuntimeException ex) {
+            log.debug("Multiplayer: could not display combat action notice", ex);
+        }
+    }
+
+    private String attributionTransferBattle = null;
+    private String attributionLocalShip = null;
+
+    private void observeIndependentLocalTransfer(LiveCombatController c, ShipAPI curr, boolean shuttleActive) {
+        if (c == null || !c.isInLiveBattle() || shuttleActive) return;
+        MultiplayerSession session = MultiplayerSession.get();
+        if (session == null || !session.isLinked() || parityActive(c, session)) return;
+        if (curr == null || curr.isShuttlePod() || !curr.isAlive() || curr.isHulk() || remoteControlled.contains(curr)) return;
+        String battle = c.getBattleId();
+        if (battle == null ? attributionTransferBattle != null : !battle.equals(attributionTransferBattle)) {
+            attributionTransferBattle = battle;
+            attributionLocalShip = null;
+        }
+        String key = keyOf(curr);
+        if (key == null || key.isEmpty()) return;
+        String previous = attributionLocalShip;
+        attributionLocalShip = key;
+        if (previous != null && !previous.equals(key)) {
+            String me = c.attributionLocalPeer();
+            c.attributeDistinct(CombatAttribution.Action.SHIP_TRANSFER, me,
+                    curr.getName() == null ? "" : curr.getName(), "transfer|" + me, key);
         }
     }
 
@@ -592,6 +629,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 removeConcedePanel();
             }
             long now = System.currentTimeMillis();
+            flushAttributionNotices(c);
             if (session.isLinked() && c.isAuthority()) {
                 LiveCombatGame.sendEnemyRosterIfNeeded(session, c);
                 broadcastMapIfNeeded(c, session, now);
@@ -688,6 +726,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 try { engine.setDoNotEndCombat(false); } catch (RuntimeException ex) { log.warn("Multiplayer: could not release combat-end guard after Claim Victory", ex); }
                 if (!claimVictory.finishClaimed(engine)) engine.endCombat(0f);
             }
+            flushAttributionNotices(c);
             if (!c.isAuthority() && !concedeEnded && !engine.isCombatOver()
                     && (c.getPhase() == LiveCombatController.Phase.ENDED || c.getEndMessage() != null)) {
                 concedeEnded = true;
@@ -862,12 +901,15 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             }
             if (!active) {
                 retreatNotified = false;
+                c.forgetAttribution("retreat");
                 return;
             }
             if (retreatIssuerName.isEmpty()) return;
             if (retreatNotified && (retreatNotifiedOrder == retreatOrder)) return;
             if (engine.getCombatUI() == null) return;
-            engine.getCombatUI().addMessage(0, retreatIssuerName + " ordered a fleet-wide full retreat.");
+            CombatAttribution.Event e = c.attribute(CombatAttribution.Action.FULL_RETREAT, retreatIssuer,
+                    null, "", "retreat", false);
+            if (e != null) engine.getCombatUI().addMessage(0, e.message);
             retreatNotified = true;
             retreatNotifiedOrder = retreatOrder;
         } catch (RuntimeException ex) {
@@ -894,7 +936,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                     retreatPending = false;
                     retreatConfirmed = true;
                     retreatIssuer = state.retreatIssuer;
-                    retreatIssuerName = state.retreatIssuerName;
+                    retreatIssuerName = retreatIssuer.isEmpty() ? "" : c.retreatPlayerName(retreatIssuer);
                     retreatOrder = state.retreatOrder;
                 } else if (retreatConfirmed && Boolean.FALSE.equals(authoritative)) {
                     // The authority ended the retreat that this client was mirroring.
@@ -1741,7 +1783,17 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 }
                 if (s.getName() != null) rs.name = s.getName();
             }
-            session.send(CombatProtocol.deploy(c.getBattleId(), authoritySide(s, c), rs));
+            int side = authoritySide(s, c);
+            MultiplayerMessage deployment = CombatProtocol.deploy(c.getBattleId(), side, rs);
+            boolean initial = !initialScanDone;
+            if (initial) deployment.put("initial", true);
+            session.send(deployment);
+            if (!initial && (c.isPvp() || (side == 0 && !isNonPeerShipKey(rs.key)))) {
+                String me = c.attributionLocalPeer();
+                String name = rs.name == null || rs.name.isEmpty() ? rs.hull : rs.name;
+                c.attribute(CombatAttribution.Action.REINFORCEMENT_DEPLOY, me, null,
+                        name == null ? "" : name, "deploy|" + me + "|" + rs.key);
+            }
         } catch (RuntimeException e) { /* ignore */ }
     }
 
@@ -1874,7 +1926,9 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         if (concedeEnded) return;
         concedeEnded = true;
         removeConcedePanel();
-        String who = MultiplayerSession.localPlayerDisplayName();
+        String who = c.attributionName(c.attributionLocalPeer());
+        who = CombatAttribution.sanitize(who, CombatAttribution.MAX_NAME_LENGTH);
+        if (who.isEmpty()) who = "A player";
         log.info("Multiplayer: combat end | battleId=" + c.getBattleId() + " reason=concede by=" + who);
         c.concedePvp(who, new LiveCombatController.Sender() {
             @Override public void send(MultiplayerMessage m) { MultiplayerSession.get().send(m); }
@@ -1895,7 +1949,9 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             removeConcedePanel();
             log.info("Multiplayer: combat end | battleId=" + c.getBattleId()
                     + " reason=remote_concede by=" + c.getConcededBy());
-            engine.getCombatUI().addMessage(0, "Multiplayer: " + c.getConcededBy() + " conceded the battle.");
+            engine.getCombatUI().addMessage(0, "Multiplayer: " + CombatAttribution.format(
+                    CombatAttribution.Action.CONCEDE,
+                    CombatAttribution.sanitize(c.getConcededBy(), CombatAttribution.MAX_NAME_LENGTH), ""));
             engine.endCombat(0f);
         }
     }
@@ -2163,6 +2219,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             ShipAPI xferFrom = engine.getShipPlayerIsTransferringCommandFrom();
             ShipAPI xferTo = engine.getShipPlayerIsTransferringCommandTo();
             boolean shuttleActive = xferFrom != null || xferTo != null || (curr != null && curr.isShuttlePod());
+            observeIndependentLocalTransfer(LiveCombatController.get(), curr, shuttleActive);
 
             if (!shuttleActive && curr != null && RiderCombatParity.localIsRider() && !c.isPvp()
                     && remoteControlled.contains(curr) && curr.isAlive() && !curr.isHulk()

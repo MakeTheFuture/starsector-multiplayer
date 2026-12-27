@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import com.makethefuture.multiplayer.combat.CombatAttribution;
 import com.makethefuture.multiplayer.net.CombatProtocol;
 import com.makethefuture.multiplayer.net.CombatProtocol.Participant;
 import com.makethefuture.multiplayer.net.CombatProtocol.RosterShip;
@@ -405,12 +406,28 @@ public final class LiveCombatController {
     /** 0.7.1: Either player concedes a PvP battle cleanly. */
     public synchronized boolean concedePvp(String who, Sender out) {
         if (phase != Phase.IN_BATTLE || !isPvp()) return false;
-        String name = (who == null || who.trim().isEmpty()) ? "Player" : who.trim();
+        String me = myPeerIdResolved();
+        String known = attributionName(me);
+        boolean linked = false;
+        try { linked = MultiplayerSession.get().isLinked(); } catch (RuntimeException e) { log.warn("Multiplayer: could not read session link state for concede", e); }
+        String name;
+        if (linked) {
+            name = CombatAttribution.sanitize(known, CombatAttribution.MAX_NAME_LENGTH);
+            if (name.isEmpty()) name = "A player";
+        } else if (known != null && !known.trim().isEmpty() && !"local".equals(localPeerId)) {
+            name = CombatAttribution.sanitize(known, CombatAttribution.MAX_NAME_LENGTH);
+            if (name.isEmpty()) name = "A player";
+        } else {
+            // Offline legacy caller with no registered local identity.
+            name = (who == null || who.trim().isEmpty()) ? "Player" : CombatAttribution.sanitize(who, CombatAttribution.MAX_NAME_LENGTH);
+            if (name.isEmpty()) name = "Player";
+        }
         concededBy = name;
         phase = Phase.ENDED;
         phaseSinceMs = System.currentTimeMillis();
-        if (out != null) out.send(CombatProtocol.concedeMessage(battleId, name));
-        note(name + " conceded the battle.");
+        if (out != null) out.send(CombatProtocol.concedeMessage(battleId, name).put("from", me));
+        attribute(CombatAttribution.Action.CONCEDE, me, who, "", "concede|" + me, false);
+        note(CombatAttribution.format(CombatAttribution.Action.CONCEDE, name, ""));
         return true;
     }
     public synchronized List<RosterShip> getPartnerRoster() { return new ArrayList<RosterShip>(partnerRoster); }
@@ -505,6 +522,189 @@ public final class LiveCombatController {
     }
 
     private void note(String s) { if (s != null && !s.isEmpty()) notes.add(s); }
+
+    // ------------------------------------------------------------------ shared combat attribution
+
+    private final CombatAttribution attribution = new CombatAttribution();
+    private final List<String> attributionNotices = new ArrayList<String>();
+    private String attributionBattle = null;
+    private String claimProcessingFrom = null;
+    private String claimCompletedBy = null;
+    private final Map<String, String> remotePilotedShips = new LinkedHashMap<String, String>();
+
+    private void syncAttributionBattle() {
+        if (battleId == null ? attributionBattle != null : !battleId.equals(attributionBattle)) {
+            attribution.clear();
+            attributionNotices.clear();
+            remotePilotedShips.clear();
+            attributionBattle = battleId;
+        }
+    }
+
+    private void clearAttribution() {
+        attribution.clear();
+        attributionNotices.clear();
+        remotePilotedShips.clear();
+        attributionBattle = null;
+        claimProcessingFrom = null;
+        claimCompletedBy = null;
+    }
+
+    /** For tests: capture forensic log lines; null restores starsector.log. */
+    public synchronized void setAttributionSinkForTests(CombatAttribution.Sink sink) {
+        attribution.setSink(sink);
+    }
+
+    synchronized String attributionLocalPeer() { return myPeerIdResolved(); }
+
+    /** Server-known name for a peer, or null if the peer cannot be identified. */
+    synchronized String attributionName(String peerId) {
+        if (peerId == null || peerId.isEmpty()) return null;
+        MultiplayerSession session = null;
+        try { session = MultiplayerSession.get(); } catch (RuntimeException e) { log.warn("Multiplayer: could not read session for combat attribution name", e); }
+        if (session != null && session.isLinked()) {
+            String me = session.localPeerId();
+            if (peerId.equals(me) || ("local".equals(localPeerId) && peerId.equals(localPeerId))) {
+                return nonNullName(session.myDisplayName());
+            }
+            if (session.isHostSide()) {
+                MultiplayerSession.PeerConn peer = session.peers.get(peerId);
+                return peer == null ? null : nonNullName(peer.displayName());
+            }
+            MultiplayerSession.RemotePeer peer = session.joinerRemotePeers.get(peerId);
+            if (peer != null) return nonNullName(peer.name);
+            if (MultiplayerSession.HOST_PEER_ID.equals(peerId)) return nonNullName(session.partnerDisplayName());
+            return null;
+        }
+        // Offline controller tests and battles have no live session directory.
+        Participant p = participants.get(peerId);
+        if (p != null) return nonNullName(p.name);
+        if (peerId.equals(localPeerId) || peerId.equals(myPeerIdResolved())) return nonNullName(localPlayerName);
+        return null;
+    }
+
+    private static String nonNullName(String name) { return name == null ? "" : name; }
+
+    private String attributionSlot(String slot) {
+        return myPeerIdResolved() + "|" + slot;
+    }
+
+    /** Records an accepted action using only the trusted identity directory. */
+    public synchronized CombatAttribution.Event attribute(CombatAttribution.Action action, String peerId,
+                                                          String untrustedClientName, String detail, String slot) {
+        return attribute(action, peerId, untrustedClientName, detail, slot, true);
+    }
+
+    synchronized CombatAttribution.Event attributeDistinct(CombatAttribution.Action action, String peerId,
+                                                           String detail, String slot, String discriminator) {
+        CombatAttribution.Event e;
+        syncAttributionBattle();
+        e = attribution.recordDistinct(action, battleId, battleEpoch, peerId, new CombatAttribution.Lookup() {
+            @Override public String nameOf(String id) { return attributionName(id); }
+        }, null, detail, attributionSlot(slot), discriminator);
+        if (e != null) {
+            if (attributionNotices.size() >= 64) attributionNotices.remove(0);
+            attributionNotices.add(e.message);
+        }
+        return e;
+    }
+
+    synchronized CombatAttribution.Event attribute(CombatAttribution.Action action, String peerId,
+                                                   String untrustedClientName, String detail, String slot,
+                                                   boolean queueNotice) {
+        syncAttributionBattle();
+        CombatAttribution.Event e = attribution.record(action, battleId, battleEpoch, peerId,
+                new CombatAttribution.Lookup() {
+                    @Override public String nameOf(String id) { return attributionName(id); }
+                }, untrustedClientName, detail, attributionSlot(slot));
+        if (e != null && queueNotice) {
+            if (attributionNotices.size() >= 64) attributionNotices.remove(0);
+            attributionNotices.add(e.message);
+        }
+        return e;
+    }
+
+    synchronized void forgetAttribution(String slot) {
+        attribution.forget(battleId, attributionSlot(slot));
+    }
+
+    public synchronized List<String> drainAttributionNotices() {
+        syncAttributionBattle();
+        List<String> out = new ArrayList<String>(attributionNotices);
+        attributionNotices.clear();
+        return out;
+    }
+
+    synchronized String attributionShipName(String key) {
+        if (key == null || key.isEmpty()) return "";
+        for (RosterShip r : partnerRoster) {
+            if (r != null && key.equals(r.key) && r.name != null && !r.name.isEmpty()) return r.name;
+        }
+        for (List<RosterShip> roster : remoteRostersByPeer.values()) {
+            for (RosterShip r : roster) {
+                if (r != null && key.equals(r.key) && r.name != null && !r.name.isEmpty()) return r.name;
+            }
+        }
+        return "";
+    }
+
+    synchronized void setClaimProcessingFrom(String peerId) { claimProcessingFrom = peerId; }
+
+    synchronized MultiplayerMessage attributedClaimEnd(CombatProtocol.Aftermath af) {
+        String claimant = claimCompletedBy == null ? myPeerIdResolved() : claimCompletedBy;
+        String name = attributionName(claimant);
+        return CombatProtocol.claimedEndMessage(battleId, myPeerIdResolved(), battleEpoch, af,
+                claimant, name == null ? "" : name);
+    }
+
+    private void attributeRemoteDeployment(MultiplayerMessage m) {
+        if (phase != Phase.IN_BATTLE || m.getBool("initial", false)) return;
+        String from = CombatProtocol.authenticatedActor(m);
+        if (from.isEmpty()) return;
+        Participant sender = participants.get(from);
+        if (sender == null || disconnectedPeers.contains(from)) return;
+        List<RosterShip> ships = CombatProtocol.decodeRoster(m.get("ships", ""));
+        String key = m.get("key", "");
+        if (ships.isEmpty() && !key.isEmpty()) {
+            RosterShip r = new RosterShip();
+            r.key = key;
+            ships = new ArrayList<RosterShip>();
+            ships.add(r);
+        }
+        for (RosterShip ship : ships) {
+            if (ship == null) continue;
+            String k = ship.key == null || ship.key.isEmpty() ? key : ship.key;
+            if (k.isEmpty()) continue;
+            if (!isPvp() && (m.getInt("side", 0) != 0 || LiveCombatPlugin.isNonPeerShipKey(k))) continue;
+            String name = ship.name == null || ship.name.isEmpty() ? ship.hull : ship.name;
+            attribute(CombatAttribution.Action.REINFORCEMENT_DEPLOY, from, m.get("name", ""),
+                    name == null ? "" : name, "deploy|" + from + "|" + k);
+        }
+    }
+
+    /** Own-fleet and PvP battles replicate piloting through ship-state flags. */
+    private void attributeRemotePiloting(String from, List<ShipState> states) {
+        if (phase != Phase.IN_BATTLE || from == null || from.isEmpty() || !participants.containsKey(from)) return;
+        try {
+            MultiplayerSession s = MultiplayerSession.get();
+            if (!isPvp() && s != null && s.isLinked() && (s.isHostSide() || RiderCombatParity.localIsRider())) return;
+        } catch (RuntimeException e) { log.warn("Multiplayer: could not read session for remote piloting attribution", e); }
+        String piloted = null;
+        for (ShipState st : states) {
+            if (st == null || st.key == null || !st.has(CombatProtocol.F_PLAYER)
+                    || st.has(CombatProtocol.F_FIGHTER) || st.has(CombatProtocol.F_DESTROYED)) continue;
+            String owner = LiveCombatPlugin.ownerPeerFromKey(st.key, this);
+            if (!from.equals(owner)) continue;
+            piloted = st.key;
+            break;
+        }
+        if (piloted == null) return;
+        String previous = remotePilotedShips.put(from, piloted);
+        if (previous != null && !previous.equals(piloted)) {
+            attributeDistinct(CombatAttribution.Action.SHIP_TRANSFER, from, attributionShipName(piloted),
+                    "transfer|" + from, piloted);
+        }
+    }
 
     private String newId(long now) {
         counter++;
@@ -650,6 +850,7 @@ public final class LiveCombatController {
     }
 
     private void startBattle(long now) {
+        clearAttribution();
         phase = Phase.IN_BATTLE;
         phaseSinceMs = now;
         battleEnteredMs = now;
@@ -909,6 +1110,8 @@ public final class LiveCombatController {
                 }
             }
             List<ShipState> decoded = CombatProtocol.decodeShips(m.get("s", ""));
+            syncAttributionBattle();
+            attributeRemotePiloting(fromPeer, decoded);
             long senderT = m.getLong("t", 0L);
             shipsUpdateSerial++;
             boolean fromAuth = isAuthorityShipPacket(authority, fromPeer, battleAuthorityPeerId);
@@ -945,6 +1148,7 @@ public final class LiveCombatController {
             if (raw != null && !raw.isEmpty()) {
                 partnerDeployShips.addAll(CombatProtocol.decodeRoster(raw));
             }
+            attributeRemoteDeployment(m);
         } else if (CombatProtocol.CB_END.equals(type)) {
             if (m.getBool("claimedVictory", false)) {
                 String from = m.get("from", "");
@@ -956,16 +1160,38 @@ public final class LiveCombatController {
             pendingAftermath = CombatProtocol.decodeAftermath(m);
             phase = Phase.ENDED;
             phaseSinceMs = now;
+            if (m.getBool("claimedVictory", false)) {
+                String claimant = CombatProtocol.claimantActor(m);
+                if (participants.containsKey(claimant)) {
+                    attribute(CombatAttribution.Action.CLAIM_VICTORY, claimant, m.get("claimantName", ""),
+                            "", "claim");
+                }
+            }
         } else if (CombatProtocol.CB_CONCEDE.equals(type)) {
-            String who = m.get("who", "Opponent");
-            String fromPeer = m.get("from", "");
+            String fromPeer = CombatProtocol.authenticatedActor(m);
+            if (fromPeer.isEmpty()) {
+                try {
+                    if (!MultiplayerSession.get().isLinked()) fromPeer = pvpOtherPeer();
+                } catch (RuntimeException e) { log.warn("Multiplayer: could not read session link state for concede message", e); }
+            }
+            if (fromPeer == null) fromPeer = "";
+            String known = participants.containsKey(fromPeer) ? attributionName(fromPeer) : null;
+            String who = known == null ? "" : CombatAttribution.sanitize(known, CombatAttribution.MAX_NAME_LENGTH);
+            if (who.isEmpty()) who = "Opponent";
+            boolean duplicateConcede = phase != Phase.IN_BATTLE && known != null;
+            if (phase == Phase.IN_BATTLE && known != null) {
+                attribute(CombatAttribution.Action.CONCEDE, fromPeer, m.get("who", ""), "",
+                        "concede|" + fromPeer, false);
+            }
             if (participants.size() > 2 && !fromPeer.isEmpty()) {
                 handleParticipantDeparture(fromPeer, who, true, out, now);
             } else {
-                concededBy = who.isEmpty() ? "Opponent" : who;
+                concededBy = who;
                 phase = Phase.ENDED;
                 phaseSinceMs = now;
-                note(concededBy + " conceded the battle.");
+                if (!duplicateConcede) {
+                    note(CombatAttribution.format(CombatAttribution.Action.CONCEDE, concededBy, ""));
+                }
             }
         } else if (CombatProtocol.CB_LEAVE.equals(type)) {
             String fromPeer = m.get("from", "");
@@ -1124,10 +1350,12 @@ public final class LiveCombatController {
     public synchronized String takeClaimRequest() {
         String r = claimAcceptedFrom;
         claimAcceptedFrom = null;
+        if (r != null) claimProcessingFrom = r;
         return r;
     }
 
     synchronized void rejectAcceptedClaim(String from, Sender out) {
+        claimProcessingFrom = null;
         claimAccepted = false;
         claimAcceptedFrom = null;
         if (out != null && from != null) {
@@ -1142,6 +1370,9 @@ public final class LiveCombatController {
         claimAccepted = true;
         claimEndSent = true;
         claimAvailable = false;
+        claimCompletedBy = claimProcessingFrom != null ? claimProcessingFrom : myPeerIdResolved();
+        claimProcessingFrom = null;
+        attribute(CombatAttribution.Action.CLAIM_VICTORY, claimCompletedBy, null, "", "claim");
         return true;
     }
     private boolean claimEndSent = false;
@@ -1176,6 +1407,14 @@ public final class LiveCombatController {
 
     /** Resolves a display name from the session or the battle roster, never from a retreat request. */
     synchronized String retreatPlayerName(String peerId) {
+        String known = attributionName(peerId);
+        if (known != null) {
+            String clean = CombatAttribution.sanitize(known, CombatAttribution.MAX_NAME_LENGTH);
+            return clean.isEmpty() ? "A player" : clean;
+        }
+        try {
+            if (MultiplayerSession.get().isLinked()) return "A player";
+        } catch (RuntimeException e) { log.warn("Multiplayer: could not read session link state for fallback attribution name", e); }
         Participant p = participants.get(peerId);
         String fallback = p != null && p.name != null && !p.name.trim().isEmpty() ? p.name : peerId;
         try {
@@ -1338,6 +1577,7 @@ public final class LiveCombatController {
     private void reset(String why) {
         note(why);
         clearClaimState();
+        clearAttribution();
         claimEndSent = false;
         phase = Phase.IDLE;
         battleId = null;

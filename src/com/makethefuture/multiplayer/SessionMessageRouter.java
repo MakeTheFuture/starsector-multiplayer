@@ -47,6 +47,12 @@ final class SessionMessageRouter {
         String type = m.type;
         if (MultiplayerProtocol.HELLO.equals(type)) {
             MultiplayerProtocol.Hello h = MultiplayerProtocol.Hello.fromMessage(m);
+            boolean hasProfile = m.get("portraitPath") != null || m.get("displayName") != null;
+            PlayerProfileConfig.Profile incomingProfile = null;
+            if (hasProfile) {
+                incomingProfile = PlayerProfileConfig.decode(m, null, from.id);
+                h.callsign = incomingProfile.displayName;
+            }
             if (h.protocol != MultiplayerProtocol.PROTOCOL_VERSION) {
                 session.notice("Mod List Mismatch: " + h.callsign + " uses a different Multiplayer version ("
                         + h.protocol + ", yours " + MultiplayerProtocol.PROTOCOL_VERSION + ").", 2);
@@ -121,7 +127,10 @@ final class SessionMessageRouter {
             }
             from.nodeId = incomingNid;
             from.hello = h;
-            from.assignedName = session.assignCanonicalNameLocked(from, incomingName);
+            from.portraitPath = incomingProfile == null ? "" : incomingProfile.portraitPath;
+            from.assignedName = incomingProfile == null
+                    ? session.assignCanonicalNameLocked(from, incomingName)
+                    : session.uniqueProfileNameLocked(from, incomingProfile.displayName);
             from.greeted = true;
             from.lastPingSentMs = now;
             MultiplayerMessage ack = session.buildHello(MultiplayerProtocol.HELLO_ACK)
@@ -152,6 +161,12 @@ final class SessionMessageRouter {
         }
 
         if (!from.greeted) return false;
+
+        if (PlayerProfileConfig.MESSAGE.equals(type)) {
+            // The connection, never a claimed peer ID, identifies the player being changed.
+            session.receiveProfileUpdateLocked(from, m);
+            return false;
+        }
 
         return routeAuthenticatedHostMessage(from, m, type, now);
     }
@@ -393,6 +408,12 @@ final class SessionMessageRouter {
                 return;
             }
             session.partner = h;
+            session.joinerProfiles.clear();
+            if (m.get("portraitPath") != null || m.get("displayName") != null) {
+                PlayerProfileConfig.Profile hostProfile = PlayerProfileConfig.decode(m, null, MultiplayerSession.HOST_PEER_ID);
+                h.callsign = hostProfile.displayName;
+                session.joinerProfiles.put(MultiplayerSession.HOST_PEER_ID, hostProfile);
+            }
             String assignedYou = MultiplayerSession.sanitizeUntrustedLabel(m.get("you", "peer_1"), 64, "peer_1");
             if (MultiplayerSession.HOST_PEER_ID.equals(assignedYou)) assignedYou = "peer_1";
             session.myPeerId = assignedYou;
@@ -526,6 +547,7 @@ final class SessionMessageRouter {
             if (!authName.isEmpty()) session.worldAuthorityName = authName;
             List<MultiplayerProtocol.PeerSummary> decodedPeers = MultiplayerProtocol.decodePeerRoster(m.get("peers", ""));
             if (decodedPeers.size() > 32) decodedPeers = new ArrayList<MultiplayerProtocol.PeerSummary>(decodedPeers.subList(0, 32));
+            session.receiveRosterProfilesLocked(m, decodedPeers);
             session.applyRosterOnJoinerLocked(decodedPeers);
             session.sessionSharedRadar = m.getBool(com.makethefuture.multiplayer.net.SharedRadarProtocol.SESSION_KEY, session.sessionSharedRadar);
             session.sessionSharedSurveys = m.getBool(com.makethefuture.multiplayer.net.MultiplayerQolProtocol.KEY_SHARED_SURVEYS, session.sessionSharedSurveys);
@@ -571,6 +593,8 @@ final class SessionMessageRouter {
             }
             MultiplayerSession.RemotePeer prev = session.joinerRemotePeers.get(pid);
             String relayed = m.get("callsign", "").trim();
+            PlayerProfileConfig.Profile knownProfile = session.joinerProfiles.get(pid);
+            if (knownProfile != null) relayed = knownProfile.displayName;
             String name = !relayed.isEmpty() ? relayed
                     : prev != null ? prev.name : (MultiplayerSession.HOST_PEER_ID.equals(pid) ? session.partnerDisplayName() : "Player");
             ConnectionQuality q = MultiplayerSession.HOST_PEER_ID.equals(pid) ? session.quality : (prev != null ? prev.quality : new ConnectionQuality());

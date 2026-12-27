@@ -879,6 +879,39 @@ public final class CombatProtocol {
         return endMessage(id, a).put("from", from).put("ep", epoch).put("claimedVictory", true);
     }
 
+    /** Claim Victory end message identifying the participant whose claim the authority accepted. */
+    public static MultiplayerMessage claimedEndMessage(String id, String from, long epoch, Aftermath a,
+                                                       String claimantPeerId, String claimantName) {
+        MultiplayerMessage m = claimedEndMessage(id, from, epoch, a);
+        if (claimantPeerId != null && !claimantPeerId.isEmpty()) {
+            m.put("claimantPeerId", claimantPeerId);
+            m.put("claimantName", com.makethefuture.multiplayer.combat.CombatAttribution.sanitize(
+                    claimantName, com.makethefuture.multiplayer.combat.CombatAttribution.MAX_NAME_LENGTH));
+        }
+        return m;
+    }
+
+    /** Sender identity stamped by the Host from the authenticated connection. */
+    public static String authenticatedActor(MultiplayerMessage m) {
+        return m == null ? "" : m.get("from", "");
+    }
+
+    /** Claimant named by the battle authority; legacy messages fall back to the authority itself. */
+    public static String claimantActor(MultiplayerMessage m) {
+        if (m == null) return "";
+        String claimant = m.get("claimantPeerId");
+        return claimant == null ? authenticatedActor(m) : claimant;
+    }
+
+    /** Optional authority-provided history of who issued recent tactical orders. */
+    public static MultiplayerMessage addOrderAttribution(MultiplayerMessage m, long serial, String history) {
+        return m.put("orderAttributionSeq", serial).put("orderAttribution", history == null ? "" : history);
+    }
+
+    public static String retreatActor(MultiplayerMessage m) {
+        return m == null ? "" : m.get("retreatIssuer", "");
+    }
+
     /** 0.7.1: Either player concedes a PvP battle cleanly. */
     public static MultiplayerMessage concedeMessage(String id, String who) {
         return msg(CB_CONCEDE, id).put("who", who == null ? "" : who);

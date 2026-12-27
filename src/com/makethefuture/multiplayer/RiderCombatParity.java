@@ -21,6 +21,7 @@ import com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo;
 import com.fs.starfarer.api.combat.CombatTaskManagerAPI;
 import com.fs.starfarer.api.combat.DeployedFleetMemberAPI;
 import com.fs.starfarer.api.combat.ShipAPI;
+import com.makethefuture.multiplayer.combat.CombatAttribution;
 import com.makethefuture.multiplayer.net.CombatProtocol;
 import com.makethefuture.multiplayer.net.CombatProtocol.ShipState;
 import com.makethefuture.multiplayer.net.MultiplayerMessage;
@@ -76,6 +77,12 @@ public final class RiderCombatParity {
     private String hostCommanderName = "";
     private String hostCommanderPortrait = "";
     private final Map<String, Long> riderOrderSeqSeen = new LinkedHashMap<String, Long>();
+    private final Map<String, String> confirmedPilots = new LinkedHashMap<String, String>();
+    private boolean confirmedPilotsInitialized = false;
+    private ShipKeyLookup attributionLookup = null;
+    private final LinkedHashMap<String, String> orderAttributionHistory = new LinkedHashMap<String, String>();
+    private long orderAttributionSerial = 0L;
+    private long receivedOrderAttributionSerial = -1L;
 
     private RiderCombatParity() {}
 
@@ -100,6 +107,12 @@ public final class RiderCombatParity {
         announcedPilots.clear();
         defaultPilotByShip.clear();
         riderOrderSeqSeen.clear();
+        confirmedPilots.clear();
+        confirmedPilotsInitialized = false;
+        attributionLookup = null;
+        orderAttributionHistory.clear();
+        orderAttributionSerial = 0L;
+        receivedOrderAttributionSerial = -1L;
         pilotSeq = 0L;
         lastPilotSeenSeq = -1L;
         lastSentPilot = null;
@@ -543,6 +556,37 @@ public final class RiderCombatParity {
      * Called by LiveCombatPlugin when the local player ship settles on {@code key} after a shuttle transfer
      * (or at battle start). Broadcasts the local piloting change.
      */
+    private static Map<String, String> shipsByPilot(Map<String, String> pilots) {
+        Map<String, String> out = new LinkedHashMap<String, String>();
+        for (Map.Entry<String, String> e : pilots.entrySet()) {
+            if (e.getKey() != null && e.getValue() != null && !e.getValue().isEmpty()) {
+                out.put(e.getValue(), e.getKey());
+            }
+        }
+        return out;
+    }
+
+    private String defaultShipOf(String peer) {
+        synchronized (this) {
+            for (Map.Entry<String, String> e : defaultPilotByShip.entrySet()) {
+                if (peer.equals(e.getValue())) return e.getKey();
+            }
+        }
+        return "";
+    }
+
+    private void attributeTransfer(LiveCombatController c, String peer, String ship, ShipKeyLookup lookup) {
+        if (c == null || peer == null || peer.isEmpty() || ship == null || ship.isEmpty()) return;
+        String name = "";
+        try {
+            ShipKeyLookup l = lookup != null ? lookup : attributionLookup;
+            ShipAPI s = l == null ? null : l.shipForKey(ship);
+            if (s != null && s.getName() != null) name = s.getName();
+        } catch (RuntimeException e) { log.warn("Multiplayer: could not read ship name for transfer attribution", e); }
+        if (name.isEmpty()) name = c.attributionShipName(ship);
+        c.attributeDistinct(CombatAttribution.Action.SHIP_TRANSFER, peer, name, "transfer|" + peer, ship);
+    }
+
     public void noteLocalPilotedShip(LiveCombatController c, MultiplayerSession session, String key, long now) {
         if (c == null || session == null || !session.isLinked() || c.isPvp()) return;
         String me = session.getLocalPeerId();
@@ -569,6 +613,10 @@ public final class RiderCombatParity {
         }
         if (!k.isEmpty()) setPilot(me, k); else setPilot(me, "");
         if (session.isHostSide()) {
+            if (!k.isEmpty()) {
+                String previous = confirmedPilots.put(me, k);
+                if (previous != null && !previous.equals(k)) attributeTransfer(c, me, k, attributionLookup);
+            }
             broadcastPilotMap(c, session);
         } else {
             session.send(CombatProtocol.msg(CB_PILOT, c.getBattleId()).put("from", me).put("claim", "1")
@@ -606,6 +654,7 @@ public final class RiderCombatParity {
     public Set<String> processPilotMessages(LiveCombatController c, MultiplayerSession session,
                                             ShipKeyLookup lookup) {
         Set<String> rejectedLocal = new LinkedHashSet<String>();
+        if (lookup != null) attributionLookup = lookup;
         String me = session.getLocalPeerId();
         boolean host = session.isHostSide();
         Set<String> riders = riderPeers(session);
@@ -632,6 +681,11 @@ public final class RiderCombatParity {
                     if (why.isEmpty()) {
                         boolean unchanged = from.equals(cur) && from.equals(pilotOf(ship));
                         setPilot(from, ship);
+                        String previous = confirmedPilots.put(from, ship);
+                        if (previous == null) previous = defaultShipOf(from);
+                        if (!previous.isEmpty() && !previous.equals(ship)) {
+                            attributeTransfer(c, from, ship, lookup);
+                        }
                         if (!unchanged) {
                             log.info("Multiplayer: combat command_transfer | battleId=" + c.getBattleId()
                                     + " accepted rider=" + from + " ship=" + ship);
@@ -654,6 +708,18 @@ public final class RiderCombatParity {
                     }
                     Map<String, String> snap = decodeOrders(m.get("map", ""));
                     replacePilots(snap);
+                    if (MultiplayerSession.HOST_PEER_ID.equals(from)) {
+                        Map<String, String> confirmed = shipsByPilot(snap);
+                        for (Map.Entry<String, String> e : confirmed.entrySet()) {
+                            String previous = confirmedPilots.put(e.getKey(), e.getValue());
+                            if (previous == null && confirmedPilotsInitialized) previous = defaultShipOf(e.getKey());
+                            if (confirmedPilotsInitialized && previous != null && !previous.isEmpty()
+                                    && !previous.equals(e.getValue())) {
+                                attributeTransfer(c, e.getKey(), e.getValue(), lookup);
+                            }
+                        }
+                        confirmedPilotsInitialized = true;
+                    }
                     String mine;
                     synchronized (this) { mine = lastSentPilot; }
                     if (mine != null && !mine.isEmpty()) {
@@ -885,6 +951,66 @@ public final class RiderCombatParity {
      * broadcasts the authoritative order set whenever it changes. Rider: sends local changes to the Host and
      * applies authoritative snapshots from the Host.
      */
+    private void recordOrderAttribution(LiveCombatController c, String peer, String order) {
+        orderAttributionSerial++;
+        String serial = Long.toString(orderAttributionSerial);
+        orderAttributionHistory.put(serial, peer + "|" + order);
+        while (orderAttributionHistory.size() > 32) {
+            orderAttributionHistory.remove(orderAttributionHistory.keySet().iterator().next());
+        }
+        emitOrderAttribution(c, peer, order, serial);
+    }
+
+    private static void emitOrderAttribution(LiveCombatController c, String peer, String order, String serial) {
+        // Each authoritative order change has its own serial; repeated snapshots are filtered by the receiver.
+        c.attributeDistinct(CombatAttribution.Action.TACTICAL_ORDER, peer,
+                CombatAttribution.orderName(order), "orders", serial + "|" + order);
+    }
+
+    private void recordOrderChanges(LiveCombatController c, String peer, Map<String, String> before,
+                                    Map<String, String> after, Set<String> only, ShipKeyLookup lookup) {
+        Set<String> grouped = new LinkedHashSet<String>();
+        Set<String> keys = changedOrderKeys(before, after);
+        for (String k : keys) {
+            if (only != null && !only.contains(k)) continue;
+            String value = after.containsKey(k) ? after.get(k) : "";
+            if (value.isEmpty()) {
+                ShipAPI ship = null;
+                try { ship = lookup == null ? null : lookup.shipForKey(k); } catch (RuntimeException e) { log.warn("Multiplayer: could not read ship for tactical order attribution", e); }
+                if (ship == null || !ship.isAlive() || ship.isHulk()) continue;
+            }
+            grouped.add(value);
+        }
+        for (String order : grouped) recordOrderAttribution(c, peer, order);
+    }
+
+    private void receiveOrderAttribution(LiveCombatController c, MultiplayerMessage m) {
+        String raw = m.get("orderAttribution");
+        if (raw == null) return;
+        long latest = m.getLong("orderAttributionSeq", 0L);
+        if (receivedOrderAttributionSerial < 0L) {
+            // The first snapshot establishes the baseline for a player entering the battle.
+            receivedOrderAttributionSerial = latest;
+            return;
+        }
+        if (latest < receivedOrderAttributionSerial) return;
+        Map<String, String> history = decodeOrders(raw);
+        int processed = 0;
+        for (Map.Entry<String, String> e : history.entrySet()) {
+            if (++processed > 32) break;
+            long serial;
+            try { serial = Long.parseLong(e.getKey()); }
+            catch (NumberFormatException ex) { continue; }
+            if (serial <= receivedOrderAttributionSerial || serial > latest) continue;
+            int bar = e.getValue().indexOf('|');
+            if (bar <= 0) continue;
+            String peer = e.getValue().substring(0, bar);
+            String order = e.getValue().substring(bar + 1);
+            emitOrderAttribution(c, peer, order, Long.toString(serial));
+        }
+        receivedOrderAttributionSerial = latest;
+    }
+
     public void syncOrders(CombatEngineAPI engine, LiveCombatController c, MultiplayerSession session,
                            ShipKeyLookup lookup, Set<String> pilotedKeys, long now) {
         if (engine == null || c == null || session == null || !session.isLinked() || c.isPvp()) return;
@@ -899,15 +1025,29 @@ public final class RiderCombatParity {
         msgs = drainOrdersInbox();
 
         if (host) {
+            if (lastOrders != null) {
+                recordOrderChanges(c, me, lastOrders, local, null, lookup);
+                if (fa != lastFullAssault) {
+                    recordOrderAttribution(c, me, fa ? "FULL_ASSAULT_ON|none" : "FULL_ASSAULT_OFF|none");
+                }
+            }
             boolean changedByRider = false;
             for (MultiplayerMessage m : msgs) {
                 String from = m.get("from", "");
                 if (!"delta".equals(m.get("kind", "")) || !riders.contains(from)) continue;
                 riderOrderSeqSeen.put(from, Long.valueOf(m.getLong("seq", 0L)));
                 Map<String, String> delta = decodeOrders(m.get("o", ""));
+                Map<String, String> beforeRider = captureOrders(engine, lookup);
                 int n = applyOrders(engine, delta, lookup, pilotedKeys);
+                recordOrderChanges(c, from, beforeRider, captureOrders(engine, lookup), delta.keySet(), lookup);
                 boolean rfa = "1".equals(m.get("fa", fa ? "1" : "0"));
-                if (rfa != fa) { setFullAssault(engine, rfa); fa = rfa; }
+                if (rfa != fa) {
+                    setFullAssault(engine, rfa);
+                    fa = rfa;
+                    if (fullAssault(engine) == rfa) {
+                        recordOrderAttribution(c, from, rfa ? "FULL_ASSAULT_ON|none" : "FULL_ASSAULT_OFF|none");
+                    }
+                }
                 changedByRider = true;
                 log.info("Multiplayer: combat orders_recv | battleId=" + c.getBattleId() + " from=" + from
                         + " ships=" + delta.size() + " applied=" + n + " fullAssault=" + fa);
@@ -926,6 +1066,7 @@ public final class RiderCombatParity {
                         .put("rev", orderRev).put("fa", fa).put("o", encodeOrders(local))
                         .put("acks", encodeOrders(ackStrings()));
                 if (hostCp >= 0) snapMsg.put("cp", hostCp);
+                CombatProtocol.addOrderAttribution(snapMsg, orderAttributionSerial, encodeOrders(orderAttributionHistory));
                 session.send(snapMsg);
                 if (changed) {
                     log.info("Multiplayer: combat orders_sync | battleId=" + c.getBattleId() + " authority rev="
@@ -946,6 +1087,7 @@ public final class RiderCombatParity {
             long rev = m.getLong("rev", 0L);
             if (rev <= lastAppliedOrderRev) continue;
             lastAppliedOrderRev = rev;
+            receiveOrderAttribution(c, m);
             int hostCp = m.getInt("cp", -1);
             if (hostCp >= 0) {
                 riderCpSyncedFromHost = true;

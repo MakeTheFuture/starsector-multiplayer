@@ -86,6 +86,8 @@ public final class MultiplayerSession {
     MultiplayerTransport hostLink;
     String myPeerId = null;
     final Map<String, RemotePeer> joinerRemotePeers = new LinkedHashMap<String, RemotePeer>();
+    /** Guest: validated profiles received from the Host, kept separately because fleet updates replace peer rows. */
+    final Map<String, PlayerProfileConfig.Profile> joinerProfiles = new LinkedHashMap<String, PlayerProfileConfig.Profile>();
 
     // World/NPC authority handoff (0.7.2: full blocking-state audit)
     String worldAuthorityPeerId = HOST_PEER_ID;
@@ -396,6 +398,8 @@ public final class MultiplayerSession {
         String nodeId = "";
         /** Host-assigned canonical unique name ("" until assigned on HELLO). */
         String assignedName = "";
+        /** Validated profile portrait; empty for players who have not saved a profile. */
+        String portraitPath = "";
 
         PeerConn(String id, MultiplayerTransport transport, long now) {
             this.id = id;
@@ -694,6 +698,52 @@ public final class MultiplayerSession {
         }
         return "Player";
     }
+    /** Validated portrait for a player, or "" when that player has not saved a profile. */
+    public synchronized String portraitForPeer(String peerId) {
+        if (peerId == null) return "";
+        if (peerId.equals(localPeerId())) {
+            PlayerProfileConfig.Profile local = PlayerProfileConfig.get();
+            return local == null ? "" : PlayerProfileConfig.safePortrait(local.portraitPath);
+        }
+        if (isHostSide()) {
+            PeerConn p = peers.get(peerId);
+            return p == null || !p.greeted ? "" : p.portraitPath;
+        }
+        PlayerProfileConfig.Profile p = joinerProfiles.get(peerId);
+        return p == null ? "" : p.portraitPath;
+    }
+
+    /** Publishes a locally saved profile to the active session. */
+    public synchronized void publishLocalProfile() {
+        PlayerProfileConfig.Profile p = PlayerProfileConfig.get();
+        if (p == null) return;
+        if (isHostSide()) {
+            if (isHosting() || isLinked()) broadcastRosterLocked();
+        } else if (isLinked() && hostLink != null && hostLink.isOpen()) {
+            hostLink.send(PlayerProfileConfig.encode(PlayerProfileConfig.MESSAGE, p));
+        }
+    }
+
+    void receiveProfileUpdateLocked(PeerConn from, MultiplayerMessage m) {
+        PlayerProfileConfig.Profile p = PlayerProfileConfig.decode(m, null, from.id);
+        String assigned = uniqueProfileNameLocked(from, p.displayName);
+        if (assigned.equals(from.assignedName) && p.portraitPath.equals(from.portraitPath)) return;
+        from.assignedName = assigned;
+        from.portraitPath = p.portraitPath;
+        if (from.hello != null) from.hello.callsign = p.displayName;
+        broadcastRosterLocked();
+    }
+
+    String uniqueProfileNameLocked(PeerConn from, String requested) {
+        java.util.Set<String> taken = new java.util.HashSet<String>();
+        taken.add(localPlayerDisplayName().trim().toLowerCase(java.util.Locale.ROOT));
+        for (PeerConn p : peers.values()) {
+            if (p == from || !p.greeted) continue;
+            taken.add(p.displayName().trim().toLowerCase(java.util.Locale.ROOT));
+        }
+        return PlayerProfileConfig.uniqueDisplayName(requested, taken);
+    }
+
     public String getLobbyName() {
         if (sessionLobbyName != null && !sessionLobbyName.isEmpty()) return sessionLobbyName;
         String cfgName = MultiplayerConfig.get().lobbyName;
@@ -702,6 +752,10 @@ public final class MultiplayerSession {
 
     /** Neutral local player name: callsign if set, else the active Starsector captain name, else "Player". */
     public static String localPlayerDisplayName() {
+        PlayerProfileConfig.Profile profile = PlayerProfileConfig.get();
+        if (profile != null) {
+            return PlayerProfileConfig.sanitizeDisplayName(profile.displayName, PlayerProfileConfig.localCaptainName(), null);
+        }
         String cs = MultiplayerConfig.get().callsign;
         if (cs != null && !cs.trim().isEmpty()) return cs.trim();
         try {
@@ -1513,11 +1567,59 @@ public final class MultiplayerSession {
         for (PeerConn p : peers.values()) {
             if (!p.greeted || p.transport == null || !p.transport.isOpen()) continue;
             MultiplayerMessage rm = MultiplayerProtocol.rosterMessage(p.id, authId, authName, list);
+            addProfilesToRosterLocked(rm);
             rm.put("yourName", p.displayName());
             rm.put(com.makethefuture.multiplayer.net.SharedRadarProtocol.SESSION_KEY, hostCfg.hostSharedRadar);
             rm.put(com.makethefuture.multiplayer.net.MultiplayerQolProtocol.KEY_SHARED_SURVEYS, hostCfg.hostSharedSurveys);
             rm.put(com.makethefuture.multiplayer.net.MultiplayerQolProtocol.KEY_LOOT_SPLIT, hostCfg.hostLootSplit);
             p.transport.send(rm);
+        }
+    }
+
+    private void addProfilesToRosterLocked(MultiplayerMessage rm) {
+        int count = 0;
+        PlayerProfileConfig.Profile local = PlayerProfileConfig.get();
+        if (local != null) {
+            putRosterProfile(rm, count++, HOST_PEER_ID, localPlayerDisplayName(), local.portraitPath);
+        }
+        for (PeerConn p : peers.values()) {
+            if (count >= 32) break;
+            if (!p.greeted || p.transport == null || !p.transport.isOpen() || p.portraitPath.isEmpty()) continue;
+            putRosterProfile(rm, count++, p.id, p.displayName(), p.portraitPath);
+        }
+        if (count > 0) rm.put("profile.count", count);
+    }
+
+    private static void putRosterProfile(MultiplayerMessage rm, int i, String id, String name, String portrait) {
+        String k = "profile." + i + ".";
+        rm.put(k + "id", id);
+        rm.put(k + "displayName", PlayerProfileConfig.sanitizeDisplayName(name, null, id));
+        rm.put(k + "portraitPath", PlayerProfileConfig.safePortrait(portrait));
+    }
+
+    /** Guest: validates every profile in a Host roster and applies it to that roster before display. */
+    void receiveRosterProfilesLocked(MultiplayerMessage m, List<MultiplayerProtocol.PeerSummary> entries) {
+        joinerProfiles.clear();
+        int count = m.getInt("profile.count", 0);
+        if (count < 0) count = 0;
+        count = Math.min(count, 32);
+        java.util.Set<String> rosterIds = new java.util.HashSet<String>();
+        for (MultiplayerProtocol.PeerSummary e : entries) if (e.id != null) rosterIds.add(e.id);
+        for (int i = 0; i < count; i++) {
+            String k = "profile." + i + ".";
+            String id = m.get(k + "id", "");
+            if (id.isEmpty() || !rosterIds.contains(id) || joinerProfiles.containsKey(id)) continue;
+            PlayerProfileConfig.Profile p = new PlayerProfileConfig.Profile(
+                    PlayerProfileConfig.sanitizeDisplayName(m.get(k + "displayName", ""), null, id),
+                    PlayerProfileConfig.safePortrait(m.get(k + "portraitPath", "")));
+            if (id.equals(myPeerId)) {
+                myCanonicalName = p.displayName;
+            } else {
+                joinerProfiles.put(id, p);
+            }
+            for (MultiplayerProtocol.PeerSummary e : entries) {
+                if (id.equals(e.id)) e.name = p.displayName;
+            }
         }
     }
 
@@ -1894,6 +1996,7 @@ public final class MultiplayerSession {
         lastSentHulls = null;
         peerHulls.clear();
         joinerRemotePeers.clear();
+        joinerProfiles.clear();
         riderRejoinStatus = new com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus();
         riderRejoinChoice = "";
         myCanonicalName = "";
@@ -1969,6 +2072,7 @@ public final class MultiplayerSession {
         h.modVersion = MultiplayerModPlugin.MOD_VERSION;
         h.gameVersion = Global.getSettings().getGameVersion();
         h.callsign = localPlayerDisplayName();
+        PlayerProfileConfig.Profile localProfile = PlayerProfileConfig.get();
         h.role = activeRole == null ? "" : activeRole;
         h.mods = localModList();
         h.seed = localSeed();
@@ -1985,7 +2089,12 @@ public final class MultiplayerSession {
             String assigned = RiderFleetController.get().getLocalRiderShipId();
             h.riderShipId = !assigned.isEmpty() ? assigned : (cfg.guestRiderShip == null ? "" : cfg.guestRiderShip.trim());
         }
-        return h.toMessage(type);
+        MultiplayerMessage helloMessage = h.toMessage(type);
+        if (localProfile != null) {
+            helloMessage.put("displayName", h.callsign);
+            helloMessage.put("portraitPath", PlayerProfileConfig.safePortrait(localProfile.portraitPath));
+        }
+        return helloMessage;
     }
 
     public static String localGameVersion() {

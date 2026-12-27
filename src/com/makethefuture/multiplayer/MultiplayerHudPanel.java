@@ -447,7 +447,7 @@ public final class MultiplayerHudPanel {
                     continue;
                 }
                 if ("_waiting".equals(r.peerId)) continue;
-                player = Math.max(player, nameIndent(r) + measure(tw, rowNameText(r)));
+                player = Math.max(player, nameIndent(r) + (rowPortrait(r).isEmpty() ? 0f : 22f) + measure(tw, rowNameText(r)));
                 status = Math.max(status, measure(tw, clip(displayStatusText(r), 12)));
                 loc = Math.max(loc, measure(tw, clip(splitLocation(r.locationLine), 12)));
                 dist = Math.max(dist, measure(tw, clip(r.distanceText, 8)));
@@ -1024,6 +1024,7 @@ public final class MultiplayerHudPanel {
         try {
             boolean inCampaign = Global.getCurrentState() == GameState.CAMPAIGN;
             boolean inCombat = Global.getCurrentState() == GameState.COMBAT;
+            if (inCampaign) PlayerProfileConfig.applyCampaign(sector, session, activeRegistry);
             CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
             boolean dialogOpen = ui != null && (ui.isShowingDialog() || ui.getCurrentInteractionDialog() != null);
             boolean menuOpen = ui != null && ui.isShowingMenu();
@@ -1429,7 +1430,8 @@ public final class MultiplayerHudPanel {
             sb.append('|').append(playerLine(r, showLatency))
               .append('#').append(displayStatusText(r))
               .append('#').append(formatSuppliesCell(r)).append('@').append(supplyLevel(rowSupplyDays(r)))
-              .append('#').append(r.riderOf);
+              .append('#').append(r.riderOf)
+              .append('#').append(rowPortrait(r));
         }
         sb.append('|').append(TimeControlView.capture().signature());
         return sb.toString();
@@ -1533,6 +1535,11 @@ public final class MultiplayerHudPanel {
                 continue;
             }
             float nameIndent = nameIndent(r);
+            String portrait = rowPortrait(r);
+            if (!portrait.isEmpty() && lay.wPlayer - nameIndent >= 44f) {
+                PlayerPortraitPicker.addPreview(p, portrait, lay.xPlayer + nameIndent, y + 1f, 18f);
+                nameIndent += 22f;
+            }
             float nameW = Math.max(20f, lay.wPlayer - nameIndent);
             String nameTip = playerRowHoverTooltip(r, true, localRider, localRiderOf);
             String rowTip = playerRowHoverTooltip(r, false, localRider, localRiderOf);
@@ -1564,6 +1571,13 @@ public final class MultiplayerHudPanel {
     /** True when this Player List row belongs to a ride-along co-pilot. */
     public static boolean isRiderRow(PlayerRow r) {
         return r != null && ((r.riderOf != null && !r.riderOf.trim().isEmpty()) || r.riderChild);
+    }
+
+    private static String rowPortrait(PlayerRow r) {
+        if (r == null || r.peerId == null || r.peerId.isEmpty() || "_waiting".equals(r.peerId)
+                || isHostDisconnectStatusRow(r)) return "";
+        String p = MultiplayerSession.get().portraitForPeer(r.peerId);
+        return PlayerProfileConfig.isAllowedPortrait(p) ? p : "";
     }
 
     /** Left offset of the name text: room for the role icon, plus a subtle indent for co-pilots. */

@@ -5,6 +5,7 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 
+import com.makethefuture.multiplayer.combat.CombatAttribution;
 import com.makethefuture.multiplayer.net.CombatProtocol;
 import com.makethefuture.multiplayer.net.MultiplayerMessage;
 
@@ -134,6 +135,8 @@ public final class CombatPauseController {
         remotePauseRequests.clear();
         remoteSeq.clear();
         remoteNames.clear();
+        lastPauseActor = "";
+        lastPauseActorPaused = false;
         localPauseRequest = false;
         paused = false;
         pausedBy = "";
@@ -154,6 +157,8 @@ public final class CombatPauseController {
             localEpochAtRequest = resumeEpoch;
         }
         localSeq++;
+        lastPauseActor = session.getMyPeerId();
+        lastPauseActorPaused = localPauseRequest;
         send(session, c);
         lastSendMs = nowMs;
     }
@@ -170,9 +175,14 @@ public final class CombatPauseController {
         Long prevRe = remoteEpoch.get(from);
         if (prevRe == null || re > prevRe.longValue()) remoteEpoch.put(from, Long.valueOf(re));
         if (re > resumeEpoch) resumeEpoch = re;
-        remotePauseRequests.put(from, Boolean.valueOf(m.getBool("cp", false)));
-        String n = m.get("name", "");
-        if (n != null && !n.isEmpty()) remoteNames.put(from, n);
+        boolean requested = m.getBool("cp", false);
+        Boolean previousRequest = remotePauseRequests.put(from, Boolean.valueOf(requested));
+        if ((previousRequest == null && requested)
+                || (previousRequest != null && previousRequest.booleanValue() != requested)) {
+            lastPauseActor = from;
+            lastPauseActorPaused = requested;
+        }
+        // Display names are resolved from the session when the pause state advances.
     }
 
     private void send(MultiplayerSession session, LiveCombatController c) {
@@ -202,7 +212,13 @@ public final class CombatPauseController {
         for (com.makethefuture.multiplayer.net.CombatProtocol.Participant p : c.getParticipants()) {
             if (p != null && p.peerId != null && !p.peerId.isEmpty()) {
                 if (!p.active || p.conceded) continue; ids.add(p.peerId);
-                if (p.name != null && !p.name.isEmpty()) remoteNames.put(p.peerId, p.name);
+                String known = c.attributionName(p.peerId);
+                if (known != null) {
+                    String clean = CombatAttribution.sanitize(known, CombatAttribution.MAX_NAME_LENGTH);
+                    remoteNames.put(p.peerId, clean.isEmpty() ? "A player" : clean);
+                } else {
+                    remoteNames.put(p.peerId, "A player");
+                }
             }
         }
         String me = session.getMyPeerId();
@@ -217,11 +233,31 @@ public final class CombatPauseController {
             }
             if (!coopRequestStillCounts(localPauseRequest, localEpochAtRequest, resumeEpoch)) localPauseRequest = false;
         }
-        Decision d = evaluate(c.isPvp(), paused, pausedBy, me, MultiplayerSession.localPlayerDisplayName(),
+        String localKnown = c.attributionName(me);
+        String localName = CombatAttribution.sanitize(localKnown, CombatAttribution.MAX_NAME_LENGTH);
+        if (localName.isEmpty()) localName = "A player";
+        Decision d = evaluate(c.isPvp(), paused, pausedBy, me, localName,
                 localPauseRequest, effective, remoteNames, ids);
         boolean was = paused;
         paused = d.paused;
         pausedBy = d.pausedBy;
+        if (was != paused) {
+            String actor = "";
+            if (!lastPauseActor.isEmpty() && lastPauseActorPaused == paused) actor = lastPauseActor;
+            if (actor.isEmpty() && paused) {
+                if (localPauseRequest) actor = me;
+                else {
+                    for (String id : ids) {
+                        if (Boolean.TRUE.equals(effective.get(id))) { actor = id; break; }
+                    }
+                }
+            }
+            if (!actor.isEmpty()) {
+                CombatAttribution.Event e = c.attribute(CombatAttribution.Action.PAUSE_TOGGLE, actor, null,
+                        paused ? "paused" : "resumed", "pause");
+                if (paused && e != null) pausedBy = e.actorName;
+            }
+        }
         if (was && !paused) {
             // Everyone resumed: clear stale requests so the next pause starts fresh.
             localPauseRequest = false;
@@ -239,6 +275,8 @@ public final class CombatPauseController {
         return paused;
     }
 
+    private String lastPauseActor = "";
+    private boolean lastPauseActorPaused = false;
     private int lastReady = 0;
     private int lastParticipants = 0;
 
