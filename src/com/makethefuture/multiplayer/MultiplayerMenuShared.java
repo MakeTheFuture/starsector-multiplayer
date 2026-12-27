@@ -2,10 +2,11 @@ package com.makethefuture.multiplayer;
 
 import java.awt.Color;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Map;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
 import org.lwjgl.input.Keyboard;
 import org.lwjgl.opengl.GL11;
@@ -327,18 +328,12 @@ public final class MultiplayerMenuShared {
         return new float[] { c0, c1, c2 };
     }
 
-    /** Local enabled mod IDs (lowercased) for pre-join lobby compatibility ticks. */
+    /** Local enabled mod IDs for the helper's fallback lobby hash. */
     static List<String> localEnabledModIds() {
         List<String> out = new ArrayList<String>();
-        try {
-            if (Global.getSettings() != null && Global.getSettings().getModManager() != null) {
-                for (com.fs.starfarer.api.ModSpecAPI m : Global.getSettings().getModManager().getEnabledModsCopy()) {
-                    if (m != null && m.getId() != null && !m.getId().trim().isEmpty()) {
-                        out.add(m.getId().trim());
-                    }
-                }
-            }
-        } catch (RuntimeException ignored) {}
+        for (String entry : MultiplayerSession.localModList()) {
+            out.add(com.makethefuture.multiplayer.net.MultiplayerProtocol.modId(entry));
+        }
         return out;
     }
 
@@ -346,31 +341,102 @@ public final class MultiplayerMenuShared {
     public enum ModMatchState { MATCH, MISMATCH, UNKNOWN }
 
     public static final String TOOLTIP_MOD_MATCH = "Your enabled mods match the host's.";
-    public static final String TOOLTIP_MOD_MISMATCH = "Mod list mismatch — click Join to see which mods differ";
-    public static final String TOOLTIP_MOD_UNKNOWN = "Mod list will be checked when you join.";
+    public static final String TOOLTIP_MOD_MISMATCH =
+            "Your mods differ from the host's. Select this game and click Compare Mods in the Selected Game Details panel to see the differences.";
+    public static final String TOOLTIP_MOD_UNKNOWN = "The host did not share its mod list. Your mods will be checked when you join.";
+    static final String HOST_MODS_UNAVAILABLE = "The host did not share its mod list, so you can't compare mods before joining.";
+    static final String LOCAL_MODS_UNAVAILABLE = "Your enabled mods could not be read, so the mod lists can't be compared right now.";
+    static final String MOD_VERSIONS_UNKNOWN = "Some mod versions are unavailable, so the mod lists can't be fully compared before joining.";
 
-    /** Pure comparison of local mod hash / enabled mod list against a lobby's advertised mod info. */
+    /** One advertised mod. A null version means the entry listed only the mod ID. */
+    private static final class LobbyMod {
+        final String id;
+        final String version;
+        boolean conflicting;
+        LobbyMod(String id, String version) { this.id = id; this.version = version; }
+    }
+
+    private static Map<String, LobbyMod> lobbyMods(List<String> entries) {
+        Map<String, LobbyMod> out = new TreeMap<String, LobbyMod>();
+        if (entries == null) return out;
+        for (String raw : entries) {
+            if (raw == null || raw.trim().isEmpty()) continue;
+            String entry = raw.trim();
+            int at = entry.lastIndexOf('@');
+            String id = (at < 0 ? entry : entry.substring(0, at)).trim();
+            if (id.isEmpty()) continue;
+            String version = at < 0 ? null : entry.substring(at + 1).trim();
+            String key = id.toLowerCase(Locale.ROOT);
+            LobbyMod prev = out.get(key);
+            if (prev == null) {
+                out.put(key, new LobbyMod(id, version));
+            } else if (!java.util.Objects.equals(prev.version, version)) {
+                prev.conflicting = true;
+            }
+        }
+        return out;
+    }
+
+    /** Adds the installed versions to local entries that contain only a mod ID. */
+    private static Map<String, LobbyMod> localLobbyMods(List<String> entries) {
+        Map<String, LobbyMod> local = lobbyMods(entries);
+        boolean bare = false;
+        for (LobbyMod m : local.values()) {
+            if (m.version == null) { bare = true; break; }
+        }
+        if (bare) {
+            Map<String, LobbyMod> installed = lobbyMods(MultiplayerSession.localModList());
+            for (Map.Entry<String, LobbyMod> e : local.entrySet()) {
+                LobbyMod m = e.getValue();
+                LobbyMod actual = installed.get(e.getKey());
+                if (m.version == null && actual != null && actual.version != null) {
+                    LobbyMod resolved = new LobbyMod(m.id, actual.version);
+                    resolved.conflicting = m.conflicting || actual.conflicting;
+                    e.setValue(resolved);
+                }
+            }
+        }
+        return local;
+    }
+
+    static boolean hasHostModList(MultiplayerHelperClient.Lobby lobby) {
+        return lobby != null && !lobbyMods(lobby.enabledMods).isEmpty();
+    }
+
+    private static boolean sameVersion(LobbyMod a, LobbyMod b) {
+        return a.version != null && b.version != null && a.version.equalsIgnoreCase(b.version);
+    }
+
+    /** Comparison of local mod hash / enabled mod list against a lobby's advertised mod info. */
     public static ModMatchState modMatchState(MultiplayerHelperClient.Lobby lobby, String localHash, List<String> localMods) {
         if (lobby == null) return ModMatchState.UNKNOWN;
+        Map<String, LobbyMod> host = lobbyMods(lobby.enabledMods);
+        if (host.isEmpty()) return ModMatchState.UNKNOWN;
+        Map<String, LobbyMod> local = localLobbyMods(localMods);
+        if (local.isEmpty()) return ModMatchState.UNKNOWN;
+
+        boolean unknownVersion = false;
+        if (!local.keySet().equals(host.keySet())) return ModMatchState.MISMATCH;
+        for (Map.Entry<String, LobbyMod> e : local.entrySet()) {
+            LobbyMod l = e.getValue();
+            LobbyMod h = host.get(e.getKey());
+            if (l.conflicting || h.conflicting) return ModMatchState.MISMATCH;
+            if (l.version == null && h.version == null) continue; // Both lists contain IDs only.
+            if (l.version == null || h.version == null) {
+                unknownVersion = true;
+            } else if (!sameVersion(l, h)) {
+                return ModMatchState.MISMATCH;
+            }
+        }
+
         String rh = lobby.modListHash == null ? "" : lobby.modListHash.trim();
         String lh = localHash == null ? "" : localHash.trim();
-        if (!rh.isEmpty() && !lh.isEmpty()) {
-            return rh.equalsIgnoreCase(lh) ? ModMatchState.MATCH : ModMatchState.MISMATCH;
+        if (!rh.isEmpty() && !lh.isEmpty() && !rh.equalsIgnoreCase(lh)) {
+            // A differing hash that does not describe the published list means that list may be incomplete.
+            String published = MultiplayerHelperClient.computeModListHash(lobby.enabledMods);
+            if (!rh.equalsIgnoreCase(published)) return ModMatchState.MISMATCH;
         }
-        if (lobby.enabledMods != null && !lobby.enabledMods.isEmpty() && localMods != null && !localMods.isEmpty()) {
-            Set<String> a = new HashSet<String>();
-            for (String s : localMods) {
-                if (s != null && !s.trim().isEmpty()) a.add(s.trim().toLowerCase(Locale.ROOT));
-            }
-            Set<String> b = new HashSet<String>();
-            for (String s : lobby.enabledMods) {
-                if (s != null && !s.trim().isEmpty()) b.add(s.trim().toLowerCase(Locale.ROOT));
-            }
-            if (!a.isEmpty() && !b.isEmpty()) {
-                return a.equals(b) ? ModMatchState.MATCH : ModMatchState.MISMATCH;
-            }
-        }
-        return ModMatchState.UNKNOWN;
+        return unknownVersion ? ModMatchState.UNKNOWN : ModMatchState.MATCH;
     }
 
     /** Plain-English hover tooltip for the lobby row mod-compatibility icon. */
@@ -380,18 +446,52 @@ public final class MultiplayerMenuShared {
         return TOOLTIP_MOD_UNKNOWN;
     }
 
-    /** Convenience check for the current local client against a lobby. */
-    public static ModMatchState modMatchState(MultiplayerHelperClient.Lobby lobby) {
-        return modMatchState(lobby, MultiplayerHelperClient.localModListHash(), localEnabledModIds());
+    static String modCompatibilityTooltip(MultiplayerHelperClient.Lobby lobby, ModMatchState state) {
+        if (state == ModMatchState.UNKNOWN && hasHostModList(lobby)) {
+            return modCompatibilityMessage(lobby, state);
+        }
+        return modCompatibilityTooltip(state);
     }
 
+    /** Convenience check for the current local client against a lobby. */
+    public static ModMatchState modMatchState(MultiplayerHelperClient.Lobby lobby) {
+        return modMatchState(lobby, MultiplayerHelperClient.localModListHash(), MultiplayerSession.localModList());
+    }
 
+    static String modCompatibilityMessage(MultiplayerHelperClient.Lobby lobby, ModMatchState state) {
+        if (state == ModMatchState.MATCH) return TOOLTIP_MOD_MATCH;
+        if (state == ModMatchState.MISMATCH) return "Your enabled mods differ from this room.";
+        if (!hasHostModList(lobby)) return HOST_MODS_UNAVAILABLE;
+        if (lobbyMods(MultiplayerSession.localModList()).isEmpty()) return LOCAL_MODS_UNAVAILABLE;
+        return MOD_VERSIONS_UNKNOWN;
+    }
+
+    private static boolean reportHasHostMods(MultiplayerSession.ModMismatchReport report) {
+        if (report == null || report.rows == null) return false;
+        for (com.makethefuture.multiplayer.net.MultiplayerProtocol.ModCompareRow r : report.rows) {
+            if (r != null && r.status != com.makethefuture.multiplayer.net.MultiplayerProtocol.ModRowStatus.EXTRA) return true;
+        }
+        return false;
+    }
+
+    private static String versionLabel(LobbyMod m, String absent) {
+        if (m == null) return absent;
+        return m.version == null || m.version.isEmpty() ? "Enabled" : m.version;
+    }
 
     /** Builds plain-English mod diff rows (Mod, Yours, Host) for Compare Mods view. */
     static List<String[]> buildModDiffRows(MultiplayerHelperClient.Lobby lobby, MultiplayerSession.ModMismatchReport report) {
+        return buildModComparisonRows(lobby, report, false);
+    }
+
+    /** Builds the side-by-side comparison, optionally including mods that match. */
+    static List<String[]> buildModComparisonRows(MultiplayerHelperClient.Lobby lobby, MultiplayerSession.ModMismatchReport report,
+                                                 boolean includeMatching) {
         List<String[]> rows = new ArrayList<String[]>();
         if (report != null && report.rows != null && !report.rows.isEmpty()) {
+            if (!reportHasHostMods(report)) return rows;
             for (com.makethefuture.multiplayer.net.MultiplayerProtocol.ModCompareRow r : report.rows) {
+                if (r == null) continue;
                 rows.add(new String[] {
                     r.modId,
                     r.clientVersion != null && !r.clientVersion.isEmpty() ? r.clientVersion : "Not enabled",
@@ -400,25 +500,36 @@ public final class MultiplayerMenuShared {
             }
             return rows;
         }
-        if (lobby != null && lobby.enabledMods != null && !lobby.enabledMods.isEmpty()) {
-            Set<String> localSet = new HashSet<String>();
-            for (String s : localEnabledModIds()) localSet.add(s.toLowerCase(Locale.ROOT));
-            Set<String> hostSet = new HashSet<String>();
-            for (String s : lobby.enabledMods) hostSet.add(s.toLowerCase(Locale.ROOT));
-            Set<String> all = new HashSet<String>();
-            all.addAll(localSet);
-            all.addAll(hostSet);
-            List<String> sorted = new ArrayList<String>(all);
-            java.util.Collections.sort(sorted);
-            for (String id : sorted) {
-                boolean hasLocal = localSet.contains(id);
-                boolean hasHost = hostSet.contains(id);
-                if (hasLocal != hasHost) {
-                    rows.add(new String[] { id, hasLocal ? "Enabled" : "Missing", hasHost ? "Enabled" : "Not used" });
-                }
+        Map<String, LobbyMod> host = lobby == null ? new TreeMap<String, LobbyMod>() : lobbyMods(lobby.enabledMods);
+        Map<String, LobbyMod> local = lobbyMods(MultiplayerSession.localModList());
+        if (host.isEmpty() || local.isEmpty()) return rows;
+
+        TreeSet<String> all = new TreeSet<String>();
+        all.addAll(local.keySet());
+        all.addAll(host.keySet());
+        for (String key : all) {
+            LobbyMod l = local.get(key);
+            LobbyMod h = host.get(key);
+            boolean differs = l == null || h == null || l.conflicting || h.conflicting;
+            if (!differs) {
+                if (l.version == null && h.version == null) differs = false;
+                else differs = !sameVersion(l, h);
+            }
+            if (differs || includeMatching) {
+                String id = h != null ? h.id : l.id;
+                rows.add(new String[] { id, versionLabel(l, "Missing"), versionLabel(h, "Not used") });
             }
         }
         return rows;
+    }
+
+    static String compareModsUnavailableMessage(MultiplayerHelperClient.Lobby lobby, MultiplayerSession.ModMismatchReport report) {
+        if (report != null && report.rows != null && !report.rows.isEmpty()) {
+            return reportHasHostMods(report) ? null : HOST_MODS_UNAVAILABLE;
+        }
+        if (!hasHostModList(lobby)) return HOST_MODS_UNAVAILABLE;
+        if (lobbyMods(MultiplayerSession.localModList()).isEmpty()) return LOCAL_MODS_UNAVAILABLE;
+        return null;
     }
 
     /** Plain-English rules description for a lobby (zero programmer jargon). */

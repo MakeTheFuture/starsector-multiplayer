@@ -1134,6 +1134,10 @@ public final class MultiplayerMenuUI {
             return;
         }
         if (MultiplayerJoinView.BTN_COMPARE_MODS.equals(id)) {
+            MultiplayerHelperClient.Lobby compared = helper == null ? null : findSelectedLobby(helper.snapshot());
+            log.info("Multiplayer " + MultiplayerModPlugin.MOD_VERSION + ": Compare Mods opened, compatibility="
+                    + MultiplayerMenuShared.modMatchState(compared) + ", hostModList="
+                    + (MultiplayerMenuShared.hasHostModList(compared) ? "available" : "unavailable"));
             subView = SUB_COMPARE_MODS;
             buildOverlayContents();
             return;

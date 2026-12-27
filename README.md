@@ -115,7 +115,7 @@ Download `Multiplayer-1.0.0-0.98.5a-RC10.zip` from the [Releases page](https://g
 
 **Official support:** vanilla Starsector plus Multiplayer only. Multiplayer identifies things in the game by how they behave rather than by fixed vanilla lists, which gives other mods a better chance of working, but other mods are not officially supported yet.
 
-**Everyone needs:** the same Starsector version, the same Multiplayer version and the same enabled mods. If something differs, a Mod List Mismatch window shows exactly what.
+**Everyone needs:** the same Starsector version, the same Multiplayer version and the same enabled mods. Before joining, select a game in the Lobby Browser and click **Compare Mods** in the Selected Game Details panel on the right to see both players' mods and versions. If the Host hasn't shared a mod list, your mods are checked when you join. If something differs, a Mod List Mismatch window shows exactly what.
 
 ## Controls
 

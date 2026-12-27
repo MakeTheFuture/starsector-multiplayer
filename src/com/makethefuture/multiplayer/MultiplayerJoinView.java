@@ -240,7 +240,7 @@ final class MultiplayerJoinView {
                         : (modState == MultiplayerMenuShared.ModMatchState.MATCH ? MpUiPrimitives.ICON_MOD_OK : MpUiPrimitives.ICON_INFO);
                 CustomPanelAPI iconPanel = MultiplayerMenuShared.addIconPanel(rowBox, modIcon, modX + 8f, 16f, 16f);
                 TooltipMakerAPI modTip = rowBox.createUIElement(1f, 1f, false);
-                MultiplayerMenuShared.addHover(modTip, iconPanel, MultiplayerMenuShared.modCompatibilityTooltip(modState));
+                MultiplayerMenuShared.addHover(modTip, iconPanel, MultiplayerMenuShared.modCompatibilityTooltip(lb, modState));
                 rowBox.addUIElement(modTip).inTL(modX, 0f);
 
                 // Status column (Lock / Open)
@@ -291,14 +291,10 @@ final class MultiplayerJoinView {
 
             MultiplayerMenuShared.ModMatchState modState = MultiplayerMenuShared.modMatchState(selected);
             rt.addPara("Mod Compatibility", MultiplayerMenuShared.COL_HEAD_TEXT, 12f);
-            if (modState == MultiplayerMenuShared.ModMatchState.MATCH) {
-                rt.addPara("Your enabled mods match the host's.", Misc.getPositiveHighlightColor(), 4f);
-            } else if (modState == MultiplayerMenuShared.ModMatchState.MISMATCH) {
-                rt.addPara("Your enabled mods differ from this room.", Misc.getNegativeHighlightColor(), 4f);
-                MultiplayerMenuShared.vanillaBtn(rt, "Compare Mods", BTN_COMPARE_MODS, 150f, 24f, 6f, CutStyle.ALL, false, false);
-            } else {
-                rt.addPara("Mod list will be verified when you join.", MultiplayerMenuShared.SUB_TEXT, 4f);
-            }
+            Color modColor = modState == MultiplayerMenuShared.ModMatchState.MATCH ? Misc.getPositiveHighlightColor()
+                    : (modState == MultiplayerMenuShared.ModMatchState.MISMATCH ? Misc.getNegativeHighlightColor() : MultiplayerMenuShared.SUB_TEXT);
+            rt.addPara(MultiplayerMenuShared.modCompatibilityMessage(selected, modState), modColor, 4f);
+            MultiplayerMenuShared.vanillaBtn(rt, "Compare Mods", BTN_COMPARE_MODS, 150f, 24f, 6f, CutStyle.ALL, false, false);
 
             // Password field shown ONLY when the selected game requires a password
             if (selected.hasPassword) {
@@ -438,6 +434,22 @@ final class MultiplayerJoinView {
         t.setParaFont(Fonts.DEFAULT_SMALL);
         t.addPara("All players need the same enabled mods to join this game.", MultiplayerMenuShared.SUB_TEXT, 6f);
 
+        String unavailable = MultiplayerMenuShared.compareModsUnavailableMessage(lobby, report);
+        if (unavailable != null) {
+            t.addPara(unavailable, MultiplayerMenuShared.SUB_TEXT, 12f);
+            t.addPara("Your mods will be checked when you join.", MultiplayerMenuShared.SUB_TEXT, 6f);
+            pane.addUIElement(t).inTL(12f, 10f);
+            return;
+        }
+
+        List<String[]> rows = MultiplayerMenuShared.buildModComparisonRows(lobby, report, true);
+        if (report == null || report.rows == null || report.rows.isEmpty()) {
+            MultiplayerMenuShared.ModMatchState state = MultiplayerMenuShared.modMatchState(lobby);
+            Color color = state == MultiplayerMenuShared.ModMatchState.MATCH ? Misc.getPositiveHighlightColor()
+                    : (state == MultiplayerMenuShared.ModMatchState.MISMATCH ? Misc.getNegativeHighlightColor() : MultiplayerMenuShared.SUB_TEXT);
+            t.addPara(MultiplayerMenuShared.modCompatibilityMessage(lobby, state), color, 10f);
+        }
+
         float[] cols = MultiplayerMenuShared.computeCompareModsColumns(iw - 12f);
         CustomPanelAPI hdr = MultiplayerMenuShared.createForwardingCustom(iw - 12f, 24f);
         TooltipMakerAPI h0 = hdr.createUIElement(cols[0], 22f, false);
@@ -451,23 +463,18 @@ final class MultiplayerJoinView {
         hdr.addUIElement(h2).inTL(cols[0] + cols[1] + 4f, 0f);
         t.addCustom(hdr, 12f);
 
-        List<String[]> rows = MultiplayerMenuShared.buildModDiffRows(lobby, report);
-        if (rows.isEmpty()) {
-            t.addPara("Your enabled mods match the host's.", Misc.getPositiveHighlightColor(), 10f);
-        } else {
-            for (String[] r : rows) {
-                CustomPanelAPI row = MultiplayerMenuShared.createForwardingCustom(iw - 12f, 24f);
-                TooltipMakerAPI c0 = row.createUIElement(cols[0], 22f, false);
-                c0.addPara(r[0], Misc.getTextColor(), 2f);
-                row.addUIElement(c0).inTL(4f, 0f);
-                TooltipMakerAPI c1 = row.createUIElement(cols[1], 22f, false);
-                c1.addPara(r[1], "Missing".equals(r[1]) || "Not enabled".equals(r[1]) ? Misc.getNegativeHighlightColor() : Misc.getTextColor(), 2f);
-                row.addUIElement(c1).inTL(cols[0] + 4f, 0f);
-                TooltipMakerAPI c2 = row.createUIElement(cols[2], 22f, false);
-                c2.addPara(r[2], "Not used".equals(r[2]) || "Not enabled".equals(r[2]) ? Misc.getGrayColor() : Misc.getPositiveHighlightColor(), 2f);
-                row.addUIElement(c2).inTL(cols[0] + cols[1] + 4f, 0f);
-                t.addCustom(row, 3f);
-            }
+        for (String[] r : rows) {
+            CustomPanelAPI row = MultiplayerMenuShared.createForwardingCustom(iw - 12f, 24f);
+            TooltipMakerAPI c0 = row.createUIElement(cols[0], 22f, false);
+            c0.addPara(r[0], Misc.getTextColor(), 2f);
+            row.addUIElement(c0).inTL(4f, 0f);
+            TooltipMakerAPI c1 = row.createUIElement(cols[1], 22f, false);
+            c1.addPara(r[1], "Missing".equals(r[1]) || "Not enabled".equals(r[1]) ? Misc.getNegativeHighlightColor() : Misc.getTextColor(), 2f);
+            row.addUIElement(c1).inTL(cols[0] + 4f, 0f);
+            TooltipMakerAPI c2 = row.createUIElement(cols[2], 22f, false);
+            c2.addPara(r[2], "Not used".equals(r[2]) || "Not enabled".equals(r[2]) ? Misc.getGrayColor() : Misc.getPositiveHighlightColor(), 2f);
+            row.addUIElement(c2).inTL(cols[0] + cols[1] + 4f, 0f);
+            t.addCustom(row, 3f);
         }
         pane.addUIElement(t).inTL(12f, 10f);
     }
