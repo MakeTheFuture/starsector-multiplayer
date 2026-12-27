@@ -375,12 +375,52 @@ final class SessionMessageRouter {
             }
             return false;
         } else if (SharedMissionProtocol.isMissionMessage(type)) {
-            if (SharedMissionProtocol.MISSION_COMPLETE.equals(type)) {
+            // Host-authoritative validation & anti-spoofing for shared HubMission & contact sync
+            if (SharedMissionProtocol.MISSION_OWNER_LEFT.equals(type)) {
+                if (!from.id.equals(session.worldAuthorityPeerId)) {
+                    MultiplayerSession.log.warn("Multiplayer: dropped MISSION_OWNER_LEFT from non-authority peer " + from.id);
+                    return false;
+                }
+            } else if (SharedMissionProtocol.MISSION_SYNC.equals(type)) {
+                String err = SharedMissionProtocol.validateSyncMessage(m);
+                String owner = m.get("owner", m.get("peer", ""));
+                if (err != null || !from.id.equals(owner)) {
+                    MultiplayerSession.log.warn("Multiplayer: dropped invalid/spoofed MISSION_SYNC from " + from.id + " (" + err + ")");
+                    return false;
+                }
+            } else if (SharedMissionProtocol.MISSION_STAGE_SYNC.equals(type)) {
+                String err = SharedMissionProtocol.validateStageMessage(m);
+                String by = m.get("by", "");
+                if (err != null || (!by.isEmpty() && !from.id.equals(by))) {
+                    MultiplayerSession.log.warn("Multiplayer: dropped invalid/spoofed MISSION_STAGE_SYNC from " + from.id + " (" + err + ")");
+                    return false;
+                }
+            } else if (SharedMissionProtocol.MISSION_CONTACT_SYNC.equals(type)) {
+                String err = SharedMissionProtocol.validateContactMessage(m);
+                String owner = m.get("owner", "");
+                if (err != null || (!owner.isEmpty() && !from.id.equals(owner))) {
+                    MultiplayerSession.log.warn("Multiplayer: dropped invalid/spoofed MISSION_CONTACT_SYNC from " + from.id + " (" + err + ")");
+                    return false;
+                }
+            } else if (SharedMissionProtocol.MISSION_DONE.equals(type)) {
+                String err = SharedMissionProtocol.validateDoneMessage(m);
+                if (err != null) {
+                    MultiplayerSession.log.warn("Multiplayer: dropped invalid MISSION_DONE from " + from.id + " (" + err + ")");
+                    return false;
+                }
+            } else if (SharedMissionProtocol.MISSION_COMPLETE.equals(type)) {
+                String err = SharedMissionProtocol.validateCompleteRequest(m);
+                String by = m.get("by", "");
+                if (err != null || !from.id.equals(by)) {
+                    MultiplayerSession.log.warn("Multiplayer: dropped invalid/spoofed MISSION_COMPLETE from " + from.id + " (" + err + ")");
+                    return false;
+                }
                 session.routeTargetedOrLocal(from, m, session.missionQueue, 200);
-            } else {
-                MultiplayerSession.enqueueBounded(session.missionQueue, m, 200);
-                session.broadcast(m, from.id);
+                return false;
             }
+            m.put("senderPeer", from.id);
+            MultiplayerSession.enqueueBounded(session.missionQueue, m, 200);
+            session.broadcast(m, from.id);
             return false;
         }
         return false;
