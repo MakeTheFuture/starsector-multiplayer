@@ -28,6 +28,7 @@ This document describes Multiplayer `1.0.0` throughout. The main body is rewritt
 - **Salvage lock:** only one player at a time can inspect the same salvage target.
 - **Shared Radar:** teammates share sensor contacts, and a shared contact stays visible while any teammate still sees it.
 - **Bombardment visuals:** other players in the system see the orbital bombardment effect when someone bombards a planet.
+- **Ground raid visuals:** other players in the system see small flashes and hear quiet explosions on a colony when someone raids it.
 - **Following:** Follow Partner, or right-click a teammate's fleet in open space, follows them with a light-gray dashed line and no "Laying in an intercept course" message. Following across systems and hyperspace uses the vanilla course.
 
 ### Economy, colonies & campaign progress
@@ -74,7 +75,6 @@ This document describes Multiplayer `1.0.0` throughout. The main body is rewritt
 
 ## 3. Uncertain / Needs Testing or Research
 
-- **Ground raid visual effects (open gap):** when a player raids a colony, other players in the system do not see the raid's visual effect. The outcome (disruptions, stolen goods) is synced through colony and market sync, and orbital bombardment visuals are shown to others, but the raid visuals themselves are not replayed. Needs research into a safe way to replay the vanilla raid effect.
 - **Compatibility with overhaul and content mods** (for example Nexerelin, Industrial.Evolution, Ashes of the Domain): untested. Dynamic discovery gives other mods a better chance (orbits, cargo pods, storage, colony submarkets), but custom campaign scripts, factions and world generation may still cause differences.
 - **Galatia tutorial start:** joining does not crash, but the tutorial is scripted per player, so each player should finish it (or pick a skip-tutorial start) before meeting up. Needs a live check of how the tutorial behaves in a shared session.
 - **Shared mission edge cases:** the decided rules for tagged quest items, ordinary resources and dialogue choice authority (see `planned-shared-missions.md`) need broader live testing across many vanilla mission chains.
@@ -93,7 +93,6 @@ This document describes Multiplayer `1.0.0` throughout. The main body is rewritt
 - Objects, stations and NPC fleets are shared for the star systems or hyperspace areas the players are currently in.
 - Direct post-battle cargo loot stays with the player who fought; XP, faction standing and debris are shared.
 - Real PvP challenges need both fleets in the same location and within 900 units.
-- Ground raid visual effects are not shown to other players (see Section 3).
 - The Multiplayer Helper is a separate program because Starsector's built-in mod security stops mods from reading or copying save files or connecting players over the internet without port forwarding. Direct LAN works without it.
 - The new-game tutorial (Galatia) should be finished by each player before meeting up.
 - **Room host leaves:** when the player hosting the room quits, the other players are disconnected cleanly, their local NPC fleets are restored and they continue in single-player. The game shows that Multiplayer is waiting to reconnect and keeps retrying. The room host role does not move to another player.
@@ -121,40 +120,40 @@ How to read the columns:
 - Columns are the major releases `0.2.1`, `0.3.0`, `0.4.0`, `0.5.0`, `0.6.0`, `0.7.0`, `0.8.0`, `0.9.0`, `0.10.0`, `0.10.1` and `1.0.0`. The `0.7.0` column is the `0.7.0` release itself, so features added in `0.7.1` to `0.7.6` (unified 3+ player sync, orbit and clock sync, native trade screen, per-region authority, shared missions, 3+ player battles, exact fleet import, Simulated PvP, strict mod parity) first appear as Yes in the `0.8.0` column.
 - Version placement was checked against the git history, the README and HOOKS notes shipped in each release zip, and the network messages each release added.
 - The item list is the full current scope of shared-world sync, which is why `0.5.0` sits well below 100%: live combat between players, more than two players, shared time, shared radar, contacts and much of the economy came later.
-- `1.0.0` is not 100% because ground raid visual effects are still not shown to other players, and the room host role does not move to another player when the room host leaves.
+- `1.0.0` is not 100% because ground raid visual effects were not shown to other players in that release, and the room host role does not move to another player when the room host leaves.
 
 ### Star System
 
-| # | Sync item | 0.2.1 | 0.3.0 | 0.4.0 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | 0.10.0 | 0.10.1 | 1.0.0 |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | Partner fleet position, heading, velocity and transponder | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| 2 | Partner fleet ship hulls and sprites | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| 3 | Partner activity label (Paused, In Menu, In Combat) | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| 4 | Partner always-visible map marker | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| 5 | World-authority NPC fleets shown to other players | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| 6 | Fitted ship variants of shown NPC fleets | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| 7 | Guests can fight shown NPC fleets, with results applied | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| 8 | Battle lock (one player per NPC fleet at a time) | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| 9 | Derelict ships and other custom campaign objects | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| 10 | Debris fields (shape, density and duration) | No | Partial | Partial | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| 11 | Partner's active fleet abilities (Go Dark, Sustained Burn, Emergency Burn) | No | Yes | Yes | Yes | Partial | Partial | Yes | Yes | Yes | Yes | Yes |
-| 12 | Orbital and market stations (presence, removal, faction ownership) | No | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| 13 | Shared battle XP, faction standing and post-battle debris from Guest battles | No | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| 14 | Guest mission and quest fleets shown to other players | No | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| 15 | Planet, moon, jump-point and orbital-station orbits aligned | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
-| 16 | Campaign clock / date aligned | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
-| 17 | Every orbiting entity kept in step, including modded orbital stations (dynamic discovery) | No | No | No | No | No | No | Partial | Partial | Partial | Yes | Yes |
-| 18 | Comm relays, nav buoys and sensor arrays (build, claim, hack, destroy) | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
-| 19 | Salvaged derelicts, caches and stations stay removed (no duplicate loot) | No | Partial | Partial | Partial | Partial | Partial | Yes | Yes | Yes | Yes | Yes |
-| 20 | Dropped cargo pods and abandoned station storage | No | No | No | No | No | No | No | Yes | Yes | Yes | Yes |
-| 21 | Gates and other megastructures, wormhole endpoints | No | No | No | No | No | No | No | Yes | Yes | Yes | Yes |
-| 22 | One player at a time inspecting a salvage target (salvage lock) | No | No | No | No | No | No | No | Yes | Yes | Yes | Yes |
-| 23 | Shared Radar (teammates' sensor contacts), held while any teammate sees them | No | No | No | No | No | No | No | Partial | Partial | Yes | Yes |
-| 24 | Orbital bombardment visual effect shown to other players in the system | No | No | No | No | No | No | No | Yes | Yes | Yes | Yes |
-| 25 | Ground raid visual effect shown to other players in the system | No | No | No | No | No | No | No | No | No | No | No |
-| 26 | NPC fleets stay visible across region authority changes | No | Partial | Partial | Partial | Partial | Partial | Partial | Partial | Partial | Yes | Yes |
+| # | Sync item | 0.2.1 | 0.3.0 | 0.4.0 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | 0.10.0 | 0.10.1 | 1.0.0 | 1.1.0 (in development) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | Partner fleet position, heading, velocity and transponder | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| 2 | Partner fleet ship hulls and sprites | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| 3 | Partner activity label (Paused, In Menu, In Combat) | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| 4 | Partner always-visible map marker | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| 5 | World-authority NPC fleets shown to other players | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| 6 | Fitted ship variants of shown NPC fleets | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| 7 | Guests can fight shown NPC fleets, with results applied | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| 8 | Battle lock (one player per NPC fleet at a time) | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| 9 | Derelict ships and other custom campaign objects | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| 10 | Debris fields (shape, density and duration) | No | Partial | Partial | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| 11 | Partner's active fleet abilities (Go Dark, Sustained Burn, Emergency Burn) | No | Yes | Yes | Yes | Partial | Partial | Yes | Yes | Yes | Yes | Yes | Yes |
+| 12 | Orbital and market stations (presence, removal, faction ownership) | No | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| 13 | Shared battle XP, faction standing and post-battle debris from Guest battles | No | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| 14 | Guest mission and quest fleets shown to other players | No | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| 15 | Planet, moon, jump-point and orbital-station orbits aligned | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes | Yes |
+| 16 | Campaign clock / date aligned | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes | Yes |
+| 17 | Every orbiting entity kept in step, including modded orbital stations (dynamic discovery) | No | No | No | No | No | No | Partial | Partial | Partial | Yes | Yes | Yes |
+| 18 | Comm relays, nav buoys and sensor arrays (build, claim, hack, destroy) | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes | Yes |
+| 19 | Salvaged derelicts, caches and stations stay removed (no duplicate loot) | No | Partial | Partial | Partial | Partial | Partial | Yes | Yes | Yes | Yes | Yes | Yes |
+| 20 | Dropped cargo pods and abandoned station storage | No | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
+| 21 | Gates and other megastructures, wormhole endpoints | No | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
+| 22 | One player at a time inspecting a salvage target (salvage lock) | No | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
+| 23 | Shared Radar (teammates' sensor contacts), held while any teammate sees them | No | No | No | No | No | No | No | Partial | Partial | Yes | Yes | Yes |
+| 24 | Orbital bombardment visual effect shown to other players in the system | No | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
+| 25 | Ground raid visual effect shown to other players in the system | No | No | No | No | No | No | No | No | No | No | No | Yes |
+| 26 | NPC fleets stay visible across region authority changes | No | Partial | Partial | Partial | Partial | Partial | Partial | Partial | Partial | Yes | Yes | Yes |
 
-**Star System: 0.2.1 = 5 / 26 (19%), 0.3.0 = 11.5 / 26 (44%), 0.4.0 = 14.5 / 26 (56%), 0.5.0 = 15 / 26 (58%), 0.6.0 = 14.5 / 26 (56%), 0.7.0 = 14.5 / 26 (56%), 0.8.0 = 19 / 26 (73%), 0.9.0 = 23.5 / 26 (90%), 0.10.0 = 23.5 / 26 (90%), 0.10.1 = 25 / 26 (96%), 1.0.0 = 25 / 26 (96%)**
+**Star System: 0.2.1 = 5 / 26 (19%), 0.3.0 = 11.5 / 26 (44%), 0.4.0 = 14.5 / 26 (56%), 0.5.0 = 15 / 26 (58%), 0.6.0 = 14.5 / 26 (56%), 0.7.0 = 14.5 / 26 (56%), 0.8.0 = 19 / 26 (73%), 0.9.0 = 23.5 / 26 (90%), 0.10.0 = 23.5 / 26 (90%), 0.10.1 = 25 / 26 (96%), 1.0.0 = 25 / 26 (96%), 1.1.0 (in development) = 26 / 26 (100%)**
 
 ### Hyperspace
 

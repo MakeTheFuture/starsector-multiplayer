@@ -173,6 +173,11 @@ final class SessionMessageRouter {
 
     private boolean routeAuthenticatedHostMessage(MultiplayerSession.PeerConn from, MultiplayerMessage m,
                                                   String type, long now) {
+        // Validate the supplied peer field before the generic router overwrites it.
+        if (GroundRaidVfxSync.isRaid(m)) {
+            GroundRaidVfxSync.routeFromGuest(session, from, m);
+            return false;
+        }
         // Tag every peer-originated message with its stable peer ID.
         m.put("peer", from.id);
 

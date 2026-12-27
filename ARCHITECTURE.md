@@ -212,7 +212,10 @@ field and the Player List note show who currently holds it.
   A and B. `ENT_LOCK` with a 2-second heartbeat gives one player at a time exclusive inspection of a salvage target
   (derelicts, debris fields, abandoned stations, objectives); a refused attempt shows "Another player is currently
   inspecting this." once. `ENT_VFX` (`kind=bombard`) replays the native `MarketCMD.BombardmentAnimation` on the target
-  planet for other players in the system. Ground raid visuals are not replayed yet (open gap).
+  planet for other players in the system. `ENT_VFX` (`kind=raid`) is sent once per completed ground raid through
+  `GroundRaidObjectivesListener`. `GroundRaidVfxSync` validates the sender, target, system, coordinates and count,
+  applies duplicate and rate limits, and shows a smaller transient effect with native hit glows to other players
+  in the same star system.
 - **Hyperspace (`HyperspaceSyncController`):** slipstreams, storms and jump point locations/destinations.
 - **Clock and orbits (`OrbitAndClockSyncController`):**
   - The world authority broadcasts `CLOCK_SYNC` (calendar timestamp, cycle, month, day) on link, on new peer join and

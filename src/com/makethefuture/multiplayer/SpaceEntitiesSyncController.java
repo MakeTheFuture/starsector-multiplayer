@@ -77,6 +77,7 @@ public final class SpaceEntitiesSyncController {
         localLockedEntityId = "";
         lastLockHeartbeatMs = 0L;
         hostileListenerRegistered = false;
+        GroundRaidVfxSync.reset();
     }
 
     public void triggerSnapshotForNewPeer() {
@@ -114,9 +115,15 @@ public final class SpaceEntitiesSyncController {
 
         String localId = session.getLocalPeerId();
         ensureHostileActListener(sector, session);
+        GroundRaidVfxSync.ensureListener(sector, session);
         SpaceEntityTarget target = new LiveSpaceEntityTarget(sector, this);
         for (MultiplayerMessage msg : session.drainSpaceEntityUpdates()) {
-            if (msg == null || localId.equals(msg.get("origin", ""))) continue;
+            if (msg == null) continue;
+            if (GroundRaidVfxSync.isRaid(msg)) {
+                GroundRaidVfxSync.receive(sector, session, msg);
+                continue;
+            }
+            if (localId.equals(msg.get("origin", ""))) continue;
             if (SpaceEntitiesProtocol.ENT_VFX.equals(msg.type)) {
                 applyIncomingVfx(sector, msg);
             } else if (SpaceEntitiesProtocol.ENT_LOCK.equals(msg.type)) {
