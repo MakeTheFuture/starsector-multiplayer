@@ -72,6 +72,9 @@ public final class LiveCombatGame {
                 && (visualSkirmishBattle == null || !visualSkirmishBattle.isDone());
     }
 
+    /** Maximum distance we will snap a partner stand-in beside a station (never teleport across a star system). */
+    public static final float MAX_STATION_SKIRMISH_SNAP_DIST = 600f;
+
     /** Pure: safe skirmish anchor distance so partner stand-ins never overlap an orbital station's click hitbox. */
     public static float computeSkirmishAnchorDistance(boolean enemyIsStation, float enemyRadius, float allyRadius) {
         if (enemyIsStation) {
@@ -80,21 +83,65 @@ public final class LiveCombatGame {
         return 65f;
     }
 
-    /** Keeps the fighting partner stand-in fleet anchored next to their enemy/station so the battle icon never drifts away. */
+    /**
+     * Pure: computes authoritative campaign skirmish anchor coordinates {@code {allyX, allyY, enemyX, enemyY}}.
+     *
+     * For mobile NPC fleets, the fighting partner's synced coordinates are authoritative — never teleport
+     * the partner stand-in across the star system to a drifted local NPC copy (which would yank following
+     * Own-Fleet guests back toward spawn!). Instead, keep the partner stand-in in place and pin the mobile
+     * NPC enemy beside the partner at {@code targetDist}.
+     *
+     * For orbital stations, the station keeps its orbital position and the partner stand-in is only nudged
+     * to {@code targetDist} when already within {@link #MAX_STATION_SKIRMISH_SNAP_DIST}.
+     */
+    public static float[] computeSkirmishAnchorPositions(
+            boolean enemyIsStation,
+            float allyX, float allyY,
+            float enemyX, float enemyY,
+            float targetDist) {
+        float dx = enemyX - allyX;
+        float dy = enemyY - allyY;
+        float distSq = dx * dx + dy * dy;
+        float minD = targetDist * 0.75f;
+        float maxD = targetDist * 1.35f;
+        if (!enemyIsStation) {
+            float outEnemyX = enemyX;
+            float outEnemyY = enemyY;
+            if (distSq > maxD * maxD || distSq < minD * minD) {
+                float len = (float) Math.sqrt(distSq);
+                float ox = len > 1f ? (dx / len) * targetDist : targetDist;
+                float oy = len > 1f ? (dy / len) * targetDist : 0f;
+                outEnemyX = allyX + ox;
+                outEnemyY = allyY + oy;
+            }
+            return new float[] { allyX, allyY, outEnemyX, outEnemyY };
+        }
+        float outAllyX = allyX;
+        float outAllyY = allyY;
+        float maxSnapSq = MAX_STATION_SKIRMISH_SNAP_DIST * MAX_STATION_SKIRMISH_SNAP_DIST;
+        if (distSq <= maxSnapSq && (distSq > maxD * maxD || distSq < minD * minD)) {
+            float len = (float) Math.sqrt(distSq);
+            float ox = len > 1f ? (-dx / len) * targetDist : -targetDist;
+            float oy = len > 1f ? (-dy / len) * targetDist : 0f;
+            outAllyX = enemyX + ox;
+            outAllyY = enemyY + oy;
+        }
+        return new float[] { outAllyX, outAllyY, enemyX, enemyY };
+    }
+
+    /** Keeps the fighting partner stand-in fleet anchored next to their enemy/station without cross-system teleports. */
     private static void anchorPartnerToEnemy(CampaignFleetAPI ally, CampaignFleetAPI enemy) {
         try {
             if (ally == null || enemy == null || ally.getLocation() == null || enemy.getLocation() == null) return;
-            float dx = ally.getLocation().x - enemy.getLocation().x;
-            float dy = ally.getLocation().y - enemy.getLocation().y;
-            float distSq = dx * dx + dy * dy;
-            float targetDist = computeSkirmishAnchorDistance(enemy.isStationMode(), enemy.getRadius(), ally.getRadius());
-            float minD = targetDist * 0.75f;
-            float maxD = targetDist * 1.35f;
-            if (distSq > maxD * maxD || distSq < minD * minD) {
-                float len = (float) Math.sqrt(distSq);
-                float ox = len > 1f ? (dx / len) * targetDist : -targetDist;
-                float oy = len > 1f ? (dy / len) * targetDist : 0f;
-                ally.setLocation(enemy.getLocation().x + ox, enemy.getLocation().y + oy);
+            boolean station = enemy.isStationMode();
+            float targetDist = computeSkirmishAnchorDistance(station, enemy.getRadius(), ally.getRadius());
+            float[] anchored = computeSkirmishAnchorPositions(
+                    station,
+                    ally.getLocation().x, ally.getLocation().y,
+                    enemy.getLocation().x, enemy.getLocation().y,
+                    targetDist);
+            if (station) {
+                ally.setLocation(anchored[0], anchored[1]);
             }
             ally.setVelocity(0f, 0f);
             ally.setMoveDestination(ally.getLocation().x, ally.getLocation().y);
@@ -116,13 +163,20 @@ public final class LiveCombatGame {
         }
         CampaignFleetAPI primaryAlly = pair[0];
         CampaignFleetAPI enemy = pair[1];
-        // Pin mobile engaged enemy fleets in place so local AI never drifts them away;
+        // Pin mobile engaged enemy fleets beside the fighting partner's authoritative coordinates so
+        // drifted local NPC copies never yank the Host stand-in (and following Own-Fleet guests) away;
         // never pin orbital station-mode fleets (they must keep orbiting their planet naturally).
         try {
             if (shouldPinSkirmishEnemy(enemy.isStationMode())) {
                 if (visualSkirmishEnemy != enemy || visualSkirmishEnemyPin == null) {
-                    if (enemy.getLocation() != null) {
-                        visualSkirmishEnemyPin = new float[] { enemy.getLocation().x, enemy.getLocation().y };
+                    if (primaryAlly.getLocation() != null && enemy.getLocation() != null) {
+                        float targetDist = computeSkirmishAnchorDistance(false, enemy.getRadius(), primaryAlly.getRadius());
+                        float[] anchored = computeSkirmishAnchorPositions(
+                                false,
+                                primaryAlly.getLocation().x, primaryAlly.getLocation().y,
+                                enemy.getLocation().x, enemy.getLocation().y,
+                                targetDist);
+                        visualSkirmishEnemyPin = new float[] { anchored[2], anchored[3] };
                     }
                 }
                 if (visualSkirmishEnemyPin != null) {

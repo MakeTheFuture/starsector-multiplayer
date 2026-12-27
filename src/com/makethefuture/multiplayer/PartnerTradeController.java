@@ -288,8 +288,8 @@ public final class PartnerTradeController {
      */
     public synchronized void updateLiveTwoWayState(Bundle myGive, Bundle theirGive,
                                                    Set<String> changedKeys, boolean isHost, Sender out) {
-        Bundle nextMine = myGive == null ? new Bundle() : myGive.copy();
-        Bundle nextTheirs = theirGive == null ? new Bundle() : theirGive.copy();
+        Bundle nextMine = normalizeAuthoritativeOffer(myGive);
+        Bundle nextTheirs = normalizeAuthoritativeOffer(theirGive);
         String prevSig = TradeProtocol.canonicalBundleString(liveMyOffer) + "#" + TradeProtocol.canonicalBundleString(livePartnerOffer);
         String nextSig = TradeProtocol.canonicalBundleString(nextMine) + "#" + TradeProtocol.canonicalBundleString(nextTheirs);
         if (prevSig.equals(nextSig)) return;
@@ -581,31 +581,45 @@ public final class PartnerTradeController {
             if (seq > 0L && seq <= liveLastRemoteSeq) return; // drop duplicate/out-of-order delta
             if (seq > 0L) liveLastRemoteSeq = seq;
 
-            Bundle remoteGive = TradeProtocol.decodeBundle(m.get("give", ""));
-            Bundle remoteTake = TradeProtocol.decodeBundle(m.get("take", ""));
+            Bundle remoteGive = normalizeAuthoritativeOffer(TradeProtocol.decodeBundle(m.get("give", "")));
+            Bundle remoteTake = normalizeAuthoritativeOffer(TradeProtocol.decodeBundle(m.get("take", "")));
+            String prevSig = TradeProtocol.canonicalBundleString(liveMyOffer) + "#"
+                    + TradeProtocol.canonicalBundleString(livePartnerOffer);
             String ch = m.get("ch", "");
+            Bundle nextPartnerOffer;
+            Bundle nextMyOffer;
             if (ch == null || ch.isEmpty()) {
-                // Full authoritative update from partner:
+                // Full authoritative update from partner (strictly idempotent replacement, never additive):
                 // Partner's "give" is what partner gives me (livePartnerOffer).
                 // Partner's "take" is what partner takes from me (liveMyOffer).
-                livePartnerOffer = remoteGive;
-                liveMyOffer = remoteTake;
+                nextPartnerOffer = remoteGive;
+                nextMyOffer = remoteTake;
             } else {
                 Set<String> keys = splitKeys(ch);
-                livePartnerOffer = mergeKeys(livePartnerOffer, remoteGive, keys);
-                liveMyOffer = mergeKeys(liveMyOffer, remoteTake, keys);
+                nextPartnerOffer = normalizeAuthoritativeOffer(mergeKeys(livePartnerOffer, remoteGive, keys));
+                nextMyOffer = normalizeAuthoritativeOffer(mergeKeys(liveMyOffer, remoteTake, keys));
             }
-            // Anti-scam: ANY remote change clears BOTH confirmations immediately!
-            clearBothConfirmations();
-            liveRemoteDeltaDirty = true;
+            livePartnerOffer = nextPartnerOffer;
+            liveMyOffer = nextMyOffer;
+            String nextSig = TradeProtocol.canonicalBundleString(liveMyOffer) + "#"
+                    + TradeProtocol.canonicalBundleString(livePartnerOffer);
+            if (!prevSig.equals(nextSig)) {
+                // Anti-scam: ANY real remote change clears BOTH confirmations immediately!
+                clearBothConfirmations();
+                liveRemoteDeltaDirty = true;
+            }
             return;
         }
         if (TradeProtocol.TRADE_LIVE_OFFER.equals(type)) {
             if (liveTradeId.isEmpty()) liveTradeId = id;
             if (liveTradeId.equals(id)) {
-                livePartnerOffer = TradeProtocol.decodeBundle(m.get("g", ""));
-                clearBothConfirmations();
-                liveRemoteDeltaDirty = true;
+                String prevSig = TradeProtocol.canonicalBundleString(livePartnerOffer);
+                livePartnerOffer = normalizeAuthoritativeOffer(TradeProtocol.decodeBundle(m.get("g", "")));
+                String nextSig = TradeProtocol.canonicalBundleString(livePartnerOffer);
+                if (!prevSig.equals(nextSig)) {
+                    clearBothConfirmations();
+                    liveRemoteDeltaDirty = true;
+                }
             }
             return;
         }
@@ -716,6 +730,22 @@ public final class PartnerTradeController {
     }
 
     /** Merges only the entries matching keys from 'incoming' into 'current', leaving unrelated entries untouched. */
+    /**
+     * Pure: normalizes an authoritative offer bundle so each canonical key appears at most once
+     * (idempotent replacement — prevents duplicate entries in a packet or replay from doubling stacks).
+     */
+    public static Bundle normalizeAuthoritativeOffer(Bundle in) {
+        Bundle out = new Bundle();
+        if (in == null || in.entries.isEmpty()) return out;
+        java.util.LinkedHashMap<String, Entry> byKey = new java.util.LinkedHashMap<String, Entry>();
+        for (Entry e : in.entries) {
+            if (e == null || e.count <= 0 || Double.isNaN(e.count) || Double.isInfinite(e.count)) continue;
+            byKey.put(e.canonicalKey(), new Entry(e.kind, e.type, e.id, e.data, e.count));
+        }
+        out.entries.addAll(byKey.values());
+        return out;
+    }
+
     static Bundle mergeKeys(Bundle current, Bundle incoming, Set<String> keys) {
         Bundle out = new Bundle();
         if (current != null) {
@@ -726,13 +756,14 @@ public final class PartnerTradeController {
             }
         }
         if (incoming != null) {
-            for (Entry e : incoming.entries) {
+            Bundle norm = normalizeAuthoritativeOffer(incoming);
+            for (Entry e : norm.entries) {
                 if (e != null && keys.contains(e.canonicalKey()) && e.count > 0) {
                     out.entries.add(e);
                 }
             }
         }
-        return out;
+        return normalizeAuthoritativeOffer(out);
     }
 
     private static String joinKeys(Set<String> keys) {

@@ -16,9 +16,12 @@ import com.fs.starfarer.api.campaign.CargoAPI;
 import com.fs.starfarer.api.campaign.CargoAPI.CargoItemType;
 import com.fs.starfarer.api.campaign.CargoStackAPI;
 import com.fs.starfarer.api.campaign.CoreUITabId;
+import com.fs.starfarer.api.campaign.CustomCampaignEntityAPI;
 import com.fs.starfarer.api.campaign.FleetDataAPI;
+import com.fs.starfarer.api.campaign.LocationAPI;
 import com.fs.starfarer.api.campaign.SectorAPI;
 import com.fs.starfarer.api.campaign.SpecialItemData;
+import com.fs.starfarer.api.impl.campaign.ids.Entities;
 import com.fs.starfarer.api.characters.FullName;
 import com.fs.starfarer.api.characters.MutableCharacterStatsAPI.SkillLevelAPI;
 import com.fs.starfarer.api.characters.OfficerDataAPI;
@@ -59,6 +62,7 @@ public final class SharedFleetMirrorController {
     private SharedFleetMirrorController() {}
 
     private static final long HOST_SYNC_INTERVAL_MS = 1000L;
+    static final long LIVE_PUSH_INTERVAL_MS = 250L;
     private static final String CAPTAIN_PLAYER = "@player";
 
     private final EditLock lock = new EditLock();
@@ -72,6 +76,13 @@ public final class SharedFleetMirrorController {
     private boolean lockRequested = false;
     private boolean deniedWhileOpen = false;
     private boolean managedTabWasOpen = false;
+    private long localLockToken = 0L;
+    private long localLockBaseSeq = 0L;
+    private long localEditSeq = 0L;
+    private String lastLivePushedBody = "";
+    private long lastLivePushMs = 0L;
+    private final Set<String> knownPodIdsBeforeDenied = new LinkedHashSet<String>();
+    private boolean knownPodIdsCaptured = false;
     private String lastNotice = "";
     private long lastPinLogMs = 0L;
     private int pinCorrections = 0;
@@ -177,6 +188,13 @@ public final class SharedFleetMirrorController {
         lockRequested = false;
         deniedWhileOpen = false;
         managedTabWasOpen = false;
+        localLockToken = 0L;
+        localLockBaseSeq = 0L;
+        localEditSeq = 0L;
+        lastLivePushedBody = "";
+        lastLivePushMs = 0L;
+        knownPodIdsBeforeDenied.clear();
+        knownPodIdsCaptured = false;
         tradeLockWanted = false;
         tradeLockDenied = false;
         tradeLockPending = false;
@@ -266,15 +284,32 @@ public final class SharedFleetMirrorController {
             Snapshot baseSnap;
             synchronized (this) { baseSnap = riderMirror; }
             enforceRiderHumanShipGuardrails(sector, session, sector.getPlayerFleet(), edited, baseSnap, false, me);
+            long tok;
+            long bSeq;
+            long eSeq;
+            synchronized (this) {
+                tok = localLockToken;
+                bSeq = localLockBaseSeq;
+                eSeq = ++localEditSeq;
+            }
             session.send(new MultiplayerMessage(SharedFleetProtocol.SHARED_FLEET_EDIT_PUSH)
                     .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me)
+                    .put("live", false)
+                    .put("token", tok)
+                    .put("editSeq", eSeq)
+                    .put("baseSeq", bSeq)
                     .put("snap", SharedFleetProtocol.encodeSnapshot(edited)));
             log.info("Multiplayer: rider trade result pushed to Host | peer=" + me + " ships=" + edited.shipCount()
                     + " credits=" + edited.credits);
         }
         session.send(new MultiplayerMessage(SharedFleetProtocol.FLEET_EDIT_LOCK_RELEASE)
                 .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me));
-        synchronized (this) { localHoldsLock = false; }
+        synchronized (this) {
+            localHoldsLock = false;
+            localLockToken = 0L;
+            localLockBaseSeq = 0L;
+            localEditSeq = 0L;
+        }
         if (holds) log.info("Multiplayer: shared fleet lock released after trade | peer=" + me);
     }
 
@@ -1113,7 +1148,11 @@ public final class SharedFleetMirrorController {
         enforceHostBlockedByRiderLock(sector, session);
         if (!riders) return;
         long now = System.currentTimeMillis();
-        if (now - lastHostSyncMs < HOST_SYNC_INTERVAL_MS) return;
+        boolean hostLiveEditing;
+        synchronized (this) { hostLiveEditing = localHoldsLock; }
+        long interval = (hostLiveEditing && managedTabOpen(sector) && !isEjectOrConfirmModalOpen(sector))
+                ? LIVE_PUSH_INTERVAL_MS : HOST_SYNC_INTERVAL_MS;
+        if (now - lastHostSyncMs < interval) return;
         lastHostSyncMs = now;
         // While a rider edits, the Host's copy is not authoritative for that editor's screen; still keep
         // riders who are not editing up to date, and the editor ignores syncs while holding the lock.
@@ -1131,30 +1170,40 @@ public final class SharedFleetMirrorController {
             riderEditBaseline = null;
             hostDeniedNoticeShown = false;
             hostWasOnBlockedScreen = false;
+            knownPodIdsBeforeDenied.clear();
+            knownPodIdsCaptured = false;
             return;
         }
         CampaignFleetAPI fleet = sector.getPlayerFleet();
         if (fleet == null) return;
         if (riderEditBaseline == null) riderEditBaseline = capture(fleet, seq);
+        if (!knownPodIdsCaptured) snapshotKnownPods(fleet);
         String tab = "";
         try {
             CoreUITabId t = sector.getCampaignUI() == null ? null : sector.getCampaignUI().getCurrentCoreTab();
             tab = t == null ? "" : t.name();
         } catch (RuntimeException ignored) {}
         boolean editingScreen = SharedFleetProtocol.isManagedCoreTab(tab) || "REFIT".equals(tab);
-        if (editingScreen && !hostDeniedNoticeShown) {
-            hostDeniedNoticeShown = true;
-            notice(sector, SharedFleetProtocol.hostLockedByRiderNotice(lock.holderName()));
-            log.info("Multiplayer: shared fleet Host edit blocked | holder=" + lock.holderPeerId() + " tab=" + tab);
+        if (editingScreen) {
+            if (!hostDeniedNoticeShown) {
+                hostDeniedNoticeShown = true;
+                notice(sector, SharedFleetProtocol.hostLockedByRiderNotice(lock.holderName()));
+                log.info("Multiplayer: shared fleet Host edit blocked | holder=" + lock.holderPeerId() + " tab=" + tab);
+            }
+            // Actively close the denied screen so the Host cannot confirm Eject or mutate shared cargo/fleet.
+            closeDeniedCoreTab(sector);
         }
         // Only re-arm the notice when the Host leaves the blocked screen. Passive campaign upkeep ticks
         // (fuel, supplies, CR) while the Host is outside the fleet screens must not re-show it.
         if (!editingScreen && hostWasOnBlockedScreen) hostDeniedNoticeShown = false;
         hostWasOnBlockedScreen = editingScreen;
+        // Defense-in-depth: purge any unauthorized cargo_pods spawned while Host is lock-denied.
+        purgeUnauthorizedCargoPods(fleet);
         try {
-            String now = SharedFleetProtocol.encodeSnapshot(capture(fleet, riderEditBaseline.seq));
+            Snapshot curSnap = capture(fleet, riderEditBaseline.seq);
+            String now = SharedFleetProtocol.encodeSnapshot(curSnap);
             String base = SharedFleetProtocol.encodeSnapshot(riderEditBaseline);
-            if (!now.equals(base) && !onlyPassiveUpkeepChanged(capture(fleet, riderEditBaseline.seq), riderEditBaseline)) {
+            if (!now.equals(base) && !onlyPassiveUpkeepChanged(curSnap, riderEditBaseline)) {
                 apply(fleet, riderEditBaseline, false);
                 // Passive upkeep changes outside the fleet screens are reverted silently.
                 if (editingScreen && !hostDeniedNoticeShown) {
@@ -1248,13 +1297,123 @@ public final class SharedFleetMirrorController {
         boolean tradeWants;
         synchronized (this) { holds = localHoldsLock; tradeWants = tradeLockWanted; }
         if (SharedFleetProtocol.shouldPinRiderResources(open, tradeWants, holds)) pinRiderResources(pf);
-        // Denied editor: keep reverting local edits so a denied screen cannot change the shared fleet.
+        // Live-stream confirmed Fleet/Cargo edits while the Rider holds the lock and the tab stays open.
+        if (open && holds) {
+            maybeStreamRiderLiveEdit(sector, session, pf);
+        }
+        // Denied editor: actively close the denied screen, purge any unauthorized cargo pods, and revert.
         boolean denied;
         synchronized (this) { denied = deniedWhileOpen; }
         if (open && denied) {
+            if (!knownPodIdsCaptured) snapshotKnownPods(pf);
+            closeDeniedCoreTab(sector);
+            purgeUnauthorizedCargoPods(pf);
             Snapshot snap;
             synchronized (this) { snap = riderMirror; }
             if (snap != null) apply(pf, snap, true);
+        } else if (!denied && knownPodIdsCaptured) {
+            knownPodIdsBeforeDenied.clear();
+            knownPodIdsCaptured = false;
+        }
+    }
+
+    private void maybeStreamRiderLiveEdit(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI pf) {
+        boolean modalOpen = isEjectOrConfirmModalOpen(sector);
+        long now = System.currentTimeMillis();
+        Snapshot edited = capture(pf, 0L, true);
+        String normBody = normalizedBody(edited);
+        String prevBody;
+        Snapshot baseSnap;
+        long lastPush;
+        synchronized (this) {
+            if (lastLivePushedBody.isEmpty() && riderMirror != null) {
+                lastLivePushedBody = normalizedBody(riderMirror);
+            }
+            prevBody = lastLivePushedBody;
+            baseSnap = riderMirror;
+            lastPush = lastLivePushMs;
+        }
+        boolean changed = !normBody.isEmpty() && !normBody.equals(prevBody);
+        if (!SharedFleetProtocol.shouldStreamLiveEdit(true, true, modalOpen, now, lastPush, LIVE_PUSH_INTERVAL_MS, changed)) {
+            return;
+        }
+        String me = session.getMyPeerId();
+        enforceRiderHumanShipGuardrails(sector, session, pf, edited, baseSnap, false, me);
+        long tok;
+        long bSeq;
+        long eSeq;
+        synchronized (this) {
+            tok = localLockToken;
+            bSeq = localLockBaseSeq;
+            eSeq = ++localEditSeq;
+            lastLivePushedBody = normalizedBody(edited);
+            lastLivePushMs = now;
+        }
+        session.send(new MultiplayerMessage(SharedFleetProtocol.SHARED_FLEET_EDIT_PUSH)
+                .put("to", SharedFleetProtocol.HOST_PEER_ID)
+                .put("peer", me)
+                .put("live", true)
+                .put("token", tok)
+                .put("editSeq", eSeq)
+                .put("baseSeq", bSeq)
+                .put("snap", SharedFleetProtocol.encodeSnapshot(edited)));
+        // Flush any newly confirmed ejected cargo pods immediately so they spawn on the Host right away.
+        SpaceEntitiesSyncController.get().pollContainersNow(sector, session);
+        log.info("Multiplayer: shared fleet live edit streamed | peer=" + me + " editSeq=" + eSeq);
+    }
+
+    private static String normalizedBody(Snapshot s) {
+        if (s == null) return "";
+        try {
+            return SharedFleetProtocol.encodeSnapshot(withoutPassiveUpkeep(s));
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    private static void closeDeniedCoreTab(SectorAPI sector) {
+        try {
+            CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
+            if (ui != null && ui.getCurrentCoreTab() != null) {
+                ui.showCoreUITab(null);
+            }
+        } catch (RuntimeException e) {
+            log.debug("Multiplayer: could not close lock-denied core tab: " + e.getMessage());
+        }
+    }
+
+    private void snapshotKnownPods(CampaignFleetAPI fleet) {
+        knownPodIdsBeforeDenied.clear();
+        knownPodIdsCaptured = true;
+        if (fleet == null || fleet.getContainingLocation() == null) return;
+        try {
+            for (CustomCampaignEntityAPI e : fleet.getContainingLocation().getCustomEntities()) {
+                if (e != null && e.getId() != null && Entities.CARGO_PODS.equals(e.getCustomEntityType())) {
+                    knownPodIdsBeforeDenied.add(e.getId());
+                }
+            }
+        } catch (RuntimeException e) {
+            log.debug("Multiplayer: could not snapshot existing cargo_pods: " + e.getMessage());
+        }
+    }
+
+    private void purgeUnauthorizedCargoPods(CampaignFleetAPI fleet) {
+        if (!knownPodIdsCaptured || fleet == null || fleet.getContainingLocation() == null) return;
+        try {
+            LocationAPI loc = fleet.getContainingLocation();
+            List<CustomCampaignEntityAPI> toRemove = new ArrayList<CustomCampaignEntityAPI>();
+            for (CustomCampaignEntityAPI e : loc.getCustomEntities()) {
+                if (e != null && e.getId() != null && Entities.CARGO_PODS.equals(e.getCustomEntityType())
+                        && !knownPodIdsBeforeDenied.contains(e.getId())) {
+                    toRemove.add(e);
+                }
+            }
+            for (CustomCampaignEntityAPI e : toRemove) {
+                loc.removeEntity(e);
+                log.warn("Multiplayer: purged unauthorized cargo_pods spawned while lock-denied | id=" + e.getId());
+            }
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: failed to purge unauthorized cargo_pods while lock-denied", e);
         }
     }
 
@@ -1286,12 +1445,13 @@ public final class SharedFleetMirrorController {
             managedTabWasOpen = true;
             if (!active) return;
             if (host) {
-                if (lock.request(me, session.myDisplayName())) {
+                if (lock.request(me, session.myDisplayName(), seq)) {
                     synchronized (this) { localHoldsLock = true; deniedWhileOpen = false; }
                     log.info("Multiplayer: shared fleet lock acquired | holder=host");
                 } else {
                     synchronized (this) { localHoldsLock = false; deniedWhileOpen = true; }
                     notice(sector, SharedFleetProtocol.lockedByNotice(lock.holderName()));
+                    closeDeniedCoreTab(sector);
                     log.info("Multiplayer: shared fleet lock denied | requester=host holder=" + lock.holderPeerId());
                 }
             } else {
@@ -1323,16 +1483,35 @@ public final class SharedFleetMirrorController {
             } else if (holds) {
                 Snapshot edited = capture(sector.getPlayerFleet(), 0L, true);
                 Snapshot baseSnap;
-                synchronized (this) { baseSnap = riderMirror; }
+                long tok;
+                long bSeq;
+                long eSeq;
+                synchronized (this) {
+                    baseSnap = riderMirror;
+                    tok = localLockToken;
+                    bSeq = localLockBaseSeq;
+                    eSeq = ++localEditSeq;
+                }
                 enforceRiderHumanShipGuardrails(sector, session, sector.getPlayerFleet(), edited, baseSnap, false, me);
                 session.send(new MultiplayerMessage(SharedFleetProtocol.SHARED_FLEET_EDIT_PUSH)
                         .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me)
+                        .put("live", false)
+                        .put("token", tok)
+                        .put("editSeq", eSeq)
+                        .put("baseSeq", bSeq)
                         .put("snap", SharedFleetProtocol.encodeSnapshot(edited)));
                 session.send(new MultiplayerMessage(SharedFleetProtocol.FLEET_EDIT_LOCK_RELEASE)
                         .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me));
                 // Flush any cargo pods dropped while in Inventory immediately so they spawn on the Host.
                 SpaceEntitiesSyncController.get().pollContainersNow(sector, session);
-                synchronized (this) { localHoldsLock = false; }
+                synchronized (this) {
+                    localHoldsLock = false;
+                    localLockToken = 0L;
+                    localLockBaseSeq = 0L;
+                    localEditSeq = 0L;
+                    lastLivePushedBody = "";
+                    lastLivePushMs = 0L;
+                }
                 log.info("Multiplayer: shared fleet edit pushed and lock released | peer=" + me
                         + " ships=" + edited.shipCount());
             } else if (!denied) {
@@ -1370,27 +1549,56 @@ public final class SharedFleetMirrorController {
             if (SharedFleetProtocol.FLEET_EDIT_LOCK_REQ.equals(type)) {
                 if (from.isEmpty()) return;
                 String name = session.displayNameForPeer(from);
-                if (lock.request(from, name)) {
+                if (lock.request(from, name, seq)) {
                     if (riderEditBaseline == null && sector.getPlayerFleet() != null) {
                         riderEditBaseline = capture(sector.getPlayerFleet(), seq);
                     }
-                    session.send(new MultiplayerMessage(SharedFleetProtocol.FLEET_EDIT_LOCK_GRANT).put("to", from));
-                    log.info("Multiplayer: shared fleet lock granted | holder=" + from);
+                    if (!knownPodIdsCaptured && sector.getPlayerFleet() != null) {
+                        snapshotKnownPods(sector.getPlayerFleet());
+                    }
+                    session.send(new MultiplayerMessage(SharedFleetProtocol.FLEET_EDIT_LOCK_GRANT)
+                            .put("to", from)
+                            .put("token", lock.token())
+                            .put("seq", lock.grantedAtSeq()));
+                    log.info("Multiplayer: shared fleet lock granted | holder=" + from + " token=" + lock.token());
                 } else {
                     session.send(new MultiplayerMessage(SharedFleetProtocol.FLEET_EDIT_LOCK_DENY).put("to", from)
                             .put("holder", lock.holderName()));
                     log.info("Multiplayer: shared fleet lock denied | requester=" + from + " holder=" + lock.holderPeerId());
                 }
             } else if (SharedFleetProtocol.FLEET_EDIT_LOCK_RELEASE.equals(type)) {
-                if (lock.release(from)) log.info("Multiplayer: shared fleet lock released | holder=" + from);
+                if (lock.release(from)) {
+                    synchronized (this) {
+                        riderEditBaseline = null;
+                        knownPodIdsBeforeDenied.clear();
+                        knownPodIdsCaptured = false;
+                    }
+                    log.info("Multiplayer: shared fleet lock released | holder=" + from);
+                }
             } else if (SharedFleetProtocol.SHARED_FLEET_EDIT_PUSH.equals(type)) {
-                if (!SharedFleetProtocol.acceptEditPush(lock, from)) {
-                    log.info("Multiplayer: shared fleet edit push rejected | from=" + from + " holder=" + lock.holderPeerId());
+                long pushToken = m.getLong("token", 0L);
+                long pushEditSeq = m.getLong("editSeq", 0L);
+                long pushBaseSeq = m.getLong("baseSeq", -1L);
+                boolean livePush = m.getBool("live", false);
+                if (!SharedFleetProtocol.acceptEditPush(lock, from, pushToken, pushEditSeq, pushBaseSeq, seq)) {
+                    log.warn("Multiplayer: shared fleet edit push rejected | from=" + from
+                            + " holder=" + lock.holderPeerId() + " token=" + pushToken
+                            + " editSeq=" + pushEditSeq + " baseSeq=" + pushBaseSeq + " curSeq=" + seq);
+                    if (!from.isEmpty()) {
+                        session.send(new MultiplayerMessage(SharedFleetProtocol.FLEET_EDIT_LOCK_DENY)
+                                .put("to", from)
+                                .put("holder", lock.holderName())
+                                .put("reason", "unauthorized_or_stale"));
+                    }
                     return;
                 }
+                lock.recordAppliedEditSeq(pushEditSeq);
                 Snapshot s = SharedFleetProtocol.decodeSnapshot(m.get("snap", ""));
                 Snapshot baseSnap;
-                synchronized (this) { baseSnap = riderEditBaseline; riderEditBaseline = null; }
+                synchronized (this) {
+                    baseSnap = riderEditBaseline;
+                    if (!livePush) riderEditBaseline = null;
+                }
                 if (baseSnap == null && sector.getPlayerFleet() != null) {
                     baseSnap = capture(sector.getPlayerFleet(), seq, false);
                 }
@@ -1403,10 +1611,23 @@ public final class SharedFleetMirrorController {
                 }
                 // Shelved Host ships are never part of a rider's edit: put back any that the edit removed or moved.
                 RiderFleetController.get().protectShelvedShipsOnHost(sector.getPlayerFleet());
-                log.info("Multiplayer: shared fleet edit applied on Host | from=" + from + " ships=" + s.shipCount()
-                        + " credits=" + s.credits);
-                lock.release(from);
-                broadcastSnapshot(sector, session, true);
+                log.info("Multiplayer: shared fleet edit applied on Host | from=" + from + " live=" + livePush
+                        + " ships=" + s.shipCount() + " credits=" + s.credits);
+                if (livePush) {
+                    // Keep the lock held while the rider's screen remains open, and refresh Host's baseline immediately.
+                    if (sector.getPlayerFleet() != null) {
+                        synchronized (this) { riderEditBaseline = capture(sector.getPlayerFleet(), seq); }
+                        snapshotKnownPods(sector.getPlayerFleet());
+                    }
+                    broadcastSnapshot(sector, session, true);
+                } else {
+                    lock.release(from);
+                    synchronized (this) {
+                        knownPodIdsBeforeDenied.clear();
+                        knownPodIdsCaptured = false;
+                    }
+                    broadcastSnapshot(sector, session, true);
+                }
             }
         } else if (rider) {
             if (SharedFleetProtocol.SHARED_FLEET_SYNC.equals(type)) {
@@ -1420,8 +1641,20 @@ public final class SharedFleetMirrorController {
                 log.info("Multiplayer: rider mirror applied | seq=" + s.seq + " ships=" + s.shipCount()
                         + " officers=" + s.officers.size() + " credits=" + s.credits);
             } else if (SharedFleetProtocol.FLEET_EDIT_LOCK_GRANT.equals(type)) {
-                synchronized (this) { localHoldsLock = true; lockRequested = false; deniedWhileOpen = false; tradeLockPending = false; }
-                log.info("Multiplayer: shared fleet lock granted to local rider");
+                long grantedToken = m.getLong("token", 0L);
+                long grantedSeq = m.getLong("seq", 0L);
+                synchronized (this) {
+                    localHoldsLock = true;
+                    lockRequested = false;
+                    deniedWhileOpen = false;
+                    tradeLockPending = false;
+                    localLockToken = grantedToken;
+                    localLockBaseSeq = grantedSeq;
+                    localEditSeq = 0L;
+                    lastLivePushedBody = riderMirror == null ? "" : normalizedBody(riderMirror);
+                    lastLivePushMs = 0L;
+                }
+                log.info("Multiplayer: shared fleet lock granted to local rider | token=" + grantedToken + " seq=" + grantedSeq);
                 boolean tradeWants;
                 synchronized (this) { tradeWants = tradeLockWanted; }
                 if (!managedTabOpen(sector) && !tradeWants) {
@@ -1431,12 +1664,23 @@ public final class SharedFleetMirrorController {
                     synchronized (this) { localHoldsLock = false; }
                 }
             } else if (SharedFleetProtocol.FLEET_EDIT_LOCK_DENY.equals(type)) {
+                boolean tabOpen = managedTabOpen(sector);
                 synchronized (this) {
-                    localHoldsLock = false; lockRequested = false; deniedWhileOpen = managedTabOpen(sector);
+                    localHoldsLock = false;
+                    lockRequested = false;
+                    deniedWhileOpen = tabOpen;
+                    localLockToken = 0L;
+                    localLockBaseSeq = 0L;
+                    localEditSeq = 0L;
+                    lastLivePushedBody = "";
                     if (tradeLockPending || tradeLockWanted) tradeLockDenied = true;
                     tradeLockPending = false;
                 }
                 tradeLockHolderNameSeen = m.get("holder", "");
+                if (tabOpen) {
+                    if (sector.getPlayerFleet() != null && !knownPodIdsCaptured) snapshotKnownPods(sector.getPlayerFleet());
+                    closeDeniedCoreTab(sector);
+                }
                 notice(sector, SharedFleetProtocol.lockedByNotice(m.get("holder", "")));
                 log.info("Multiplayer: shared fleet lock denied to local rider | holder=" + m.get("holder", ""));
             }

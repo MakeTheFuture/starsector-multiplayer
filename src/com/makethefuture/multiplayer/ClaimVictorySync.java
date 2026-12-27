@@ -466,7 +466,9 @@ public final class ClaimVictorySync {
         if (!vanilla(e) || c == null || c.isPvp() || !c.isInLiveBattle() || c.partnerLeft()) return;
         try {
             bind(e);
-            Object state = get(e, ENGINE, "getCombatUI", cls("com.fs.starfarer.combat.K"));
+            // 0.98.5a-RC10: use the public CombatEngineAPI.getCombatUI() instead of reflecting on
+            // the obfuscated return type com.fs.starfarer.combat.K (which is renamed across RC builds).
+            Object state = e.getCombatUI();
             if (state == null || !cls(STATE).isInstance(state)) return;
             Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>());
             scan(get(state, STATE, "getWidgetPanel", cls(PANEL)), state, e, c, out, seen, 0);
@@ -561,7 +563,7 @@ public final class ClaimVictorySync {
         if (finished) return true;
         try {
             bind(e);
-            Object state = get(e, ENGINE, "getCombatUI", cls("com.fs.starfarer.combat.K"));
+            Object state = e.getCombatUI();
             if (state == null || !cls(STATE).isInstance(state)) return false;
             removeTemporaryReserve();
             // Close any open Escape menu without executing its action before returning.

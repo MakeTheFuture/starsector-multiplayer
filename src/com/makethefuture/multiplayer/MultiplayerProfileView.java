@@ -3,7 +3,6 @@ package com.makethefuture.multiplayer;
 import java.awt.Color;
 import java.util.List;
 
-import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.ui.CustomPanelAPI;
 import com.fs.starfarer.api.ui.CutStyle;
 import com.fs.starfarer.api.ui.Fonts;
@@ -48,7 +47,7 @@ final class MultiplayerProfileView {
         int rows = (total + m.cols - 1) / m.cols;
         float rowW = m.cols * m.tileSize + (m.cols - 1) * m.gap;
         for (int r = 0; r < rows; r++) {
-            CustomPanelAPI row = Global.getSettings().createCustom(rowW, m.tileSize + 4f, null);
+            CustomPanelAPI row = MultiplayerMenuShared.createForwardingCustom(rowW, m.tileSize + 4f);
             for (int c = 0; c < m.cols; c++) {
                 int idx = r * m.cols + c;
                 if (idx >= total) break;
@@ -76,7 +75,7 @@ final class MultiplayerProfileView {
                 Misc.getGrayColor(), 6f);
 
         rt.addPara("How other players see you", MultiplayerMenuShared.COL_HEAD_TEXT, 18f);
-        CustomPanelAPI previewCard = Global.getSettings().createCustom(rw - 4f, 96f, null);
+        CustomPanelAPI previewCard = MultiplayerMenuShared.createForwardingCustom(rw - 4f, 96f);
         CustomPanelAPI cardBox = MultiplayerMenuShared.createInnerPane(previewCard, 0f, 0f, rw - 4f, 92f, false);
         MultiplayerMenuShared.addFramedPortrait(cardBox, selectedPortrait, 10f, 10f, 72f, MultiplayerMenuShared.CARD_SEL_BORDER);
         TooltipMakerAPI pt = cardBox.createUIElement(Math.max(80f, rw - 102f), 76f, false);
@@ -88,7 +87,7 @@ final class MultiplayerProfileView {
         rt.addCustom(previewCard, 6f);
 
         // Session-lock note
-        CustomPanelAPI lockNote = Global.getSettings().createCustom(rw - 4f, 52f, null);
+        CustomPanelAPI lockNote = MultiplayerMenuShared.createForwardingCustom(rw - 4f, 52f);
         CustomPanelAPI lockBox = MultiplayerMenuShared.createInnerPane(lockNote, 0f, 0f, rw - 4f, 48f, false);
         TooltipMakerAPI lt = lockBox.createUIElement(rw - 24f, 40f, false);
         lt.addPara("Your captain name and portrait lock when you join or host a session.",

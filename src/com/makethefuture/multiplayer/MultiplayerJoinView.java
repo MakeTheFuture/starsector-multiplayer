@@ -170,7 +170,7 @@ final class MultiplayerJoinView {
 
         if (!helperOnline) {
             boolean checking = (snap == null || !snap.checked);
-            CustomPanelAPI emptyWrap = Global.getSettings().createCustom(emptyCardW, 118f, null);
+            CustomPanelAPI emptyWrap = MultiplayerMenuShared.createForwardingCustom(emptyCardW, 118f);
             CustomPanelAPI emptyBox = MultiplayerMenuShared.createInnerPane(emptyWrap, 0f, 0f, emptyCardW, 114f, false);
             TooltipMakerAPI et = emptyBox.createUIElement(emptyCardW - 28f, 100f, false);
             et.setParaFont(Fonts.ORBITRON_16);
@@ -183,7 +183,7 @@ final class MultiplayerJoinView {
             emptyBox.addUIElement(et).inTL(14f, 10f);
             listScroll.addCustom(emptyWrap, 4f);
         } else if (all.isEmpty()) {
-            CustomPanelAPI emptyWrap = Global.getSettings().createCustom(emptyCardW, 112f, null);
+            CustomPanelAPI emptyWrap = MultiplayerMenuShared.createForwardingCustom(emptyCardW, 112f);
             CustomPanelAPI emptyBox = MultiplayerMenuShared.createInnerPane(emptyWrap, 0f, 0f, emptyCardW, 108f, false);
             TooltipMakerAPI et = emptyBox.createUIElement(emptyCardW - 28f, 94f, false);
             et.setParaFont(Fonts.ORBITRON_16);
@@ -211,7 +211,7 @@ final class MultiplayerJoinView {
                 boolean modsOk = modState != MultiplayerMenuShared.ModMatchState.MISMATCH;
 
                 float rowH = 48f;
-                CustomPanelAPI row = Global.getSettings().createCustom(rowW, rowH, null);
+                CustomPanelAPI row = MultiplayerMenuShared.createForwardingCustom(rowW, rowH);
                 CustomPanelAPI rowBox = MultiplayerMenuShared.createInnerPane(row, 0f, 0f, rowW, rowH, isSel);
                 MultiplayerMenuShared.addRowHitArea(rowBox, LOBBY_PREFIX + i, rowW, rowH, isSel);
 
@@ -253,7 +253,7 @@ final class MultiplayerJoinView {
                 shown++;
             }
             if (shown == 0) {
-                CustomPanelAPI emptyWrap = Global.getSettings().createCustom(emptyCardW, 92f, null);
+                CustomPanelAPI emptyWrap = MultiplayerMenuShared.createForwardingCustom(emptyCardW, 92f);
                 CustomPanelAPI emptyBox = MultiplayerMenuShared.createInnerPane(emptyWrap, 0f, 0f, emptyCardW, 88f, false);
                 TooltipMakerAPI et = emptyBox.createUIElement(emptyCardW - 28f, 74f, false);
                 et.setParaFont(Fonts.ORBITRON_16);
@@ -274,7 +274,7 @@ final class MultiplayerJoinView {
             rt.addPara(MultiplayerMenuUI.lobbyDisplayName(selected), MpUiPrimitives.safeBrightPlayerColor(), 2f);
             rt.setParaFont(Fonts.DEFAULT_SMALL);
 
-            CustomPanelAPI hostCard = Global.getSettings().createCustom(rw - 4f, 64f, null);
+            CustomPanelAPI hostCard = MultiplayerMenuShared.createForwardingCustom(rw - 4f, 64f);
             CustomPanelAPI hBox = MultiplayerMenuShared.createInnerPane(hostCard, 0f, 0f, rw - 4f, 60f, false);
             MultiplayerMenuShared.addFramedPortrait(hBox, selected.hostPortrait, 8f, 8f, 44f, MpUiPrimitives.safeBasePlayerColor());
             TooltipMakerAPI ht = hBox.createUIElement(Math.max(80f, rw - 72f), 50f, false);
@@ -318,7 +318,7 @@ final class MultiplayerJoinView {
             rt.addPara("Pick any open game on the left to inspect its host, rules, and mod compatibility.",
                     MultiplayerMenuShared.SUB_TEXT, 8f);
 
-            CustomPanelAPI guideWrap = Global.getSettings().createCustom(rw - 4f, 156f, null);
+            CustomPanelAPI guideWrap = MultiplayerMenuShared.createForwardingCustom(rw - 4f, 156f);
             CustomPanelAPI guideBox = MultiplayerMenuShared.createInnerPane(guideWrap, 0f, 0f, rw - 4f, 152f, false);
             TooltipMakerAPI gt = guideBox.createUIElement(rw - 28f, 140f, false);
             gt.addPara("How to Join", MultiplayerMenuShared.COL_HEAD_TEXT, 2f);
@@ -395,7 +395,7 @@ final class MultiplayerJoinView {
             boolean isFresh = "fresh".equals(joinFleetChoice);
             boolean isImport = "import".equals(joinFleetChoice);
 
-            CustomPanelAPI row = Global.getSettings().createCustom(w - 24f, 32f, null);
+            CustomPanelAPI row = MultiplayerMenuShared.createForwardingCustom(w - 24f, 32f);
             float bw = Math.min(220f, (w - 56f) / 3f);
             TooltipMakerAPI b1 = row.createUIElement(bw, 30f, false);
             MultiplayerMenuShared.vanillaBtn(b1, "Copy host's fleet", BTN_FLEET_CLONE, bw, 28f, 0f, CutStyle.ALL, isClone, false);
@@ -439,7 +439,7 @@ final class MultiplayerJoinView {
         t.addPara("All players need the same enabled mods to join this game.", MultiplayerMenuShared.SUB_TEXT, 6f);
 
         float[] cols = MultiplayerMenuShared.computeCompareModsColumns(iw - 12f);
-        CustomPanelAPI hdr = Global.getSettings().createCustom(iw - 12f, 24f, null);
+        CustomPanelAPI hdr = MultiplayerMenuShared.createForwardingCustom(iw - 12f, 24f);
         TooltipMakerAPI h0 = hdr.createUIElement(cols[0], 22f, false);
         h0.addPara("Mod", MultiplayerMenuShared.COL_HEAD_TEXT, 2f);
         hdr.addUIElement(h0).inTL(4f, 0f);
@@ -456,7 +456,7 @@ final class MultiplayerJoinView {
             t.addPara("Your enabled mods match the host's.", Misc.getPositiveHighlightColor(), 10f);
         } else {
             for (String[] r : rows) {
-                CustomPanelAPI row = Global.getSettings().createCustom(iw - 12f, 24f, null);
+                CustomPanelAPI row = MultiplayerMenuShared.createForwardingCustom(iw - 12f, 24f);
                 TooltipMakerAPI c0 = row.createUIElement(cols[0], 22f, false);
                 c0.addPara(r[0], Misc.getTextColor(), 2f);
                 row.addUIElement(c0).inTL(4f, 0f);

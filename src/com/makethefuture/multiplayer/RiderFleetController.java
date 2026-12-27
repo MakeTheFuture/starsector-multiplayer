@@ -982,9 +982,27 @@ public final class RiderFleetController {
             List<FleetMemberAPI> members = hostFleet.getFleetData().getMembersListCopy();
             if (members == null || members.isEmpty()) return;
 
-            // Check if a ship in the save is already tagged for this rider (stable owner key).
+            // Check if the Host explicitly chose a ship in the join approval picker first.
             String ownerKey = ownerKeyForPeer(session, rp);
-            FleetMemberAPI chosen = findRiderMember(hostFleet, rp.riderShipId, ownerKey);
+            String hostPickedId;
+            synchronized (this) { hostPickedId = approvals.takeChosenShip(rp.id); }
+            FleetMemberAPI chosen = null;
+            if (hostPickedId != null && !hostPickedId.isEmpty()) {
+                FleetMemberAPI picked = findRiderMember(hostFleet, hostPickedId, "");
+                if (picked != null && !picked.isFlagship() && !isPilotedByOtherRider(session, rp.id, picked.getId())) {
+                    try {
+                        if (picked.isMothballed() && picked.getRepairTracker() != null) {
+                            picked.getRepairTracker().setMothballed(false);
+                        }
+                    } catch (RuntimeException ignored) {}
+                    chosen = picked;
+                    log.info("Multiplayer: honoring Host-chosen ship for rider " + rp.id + " shipId=" + picked.getId());
+                }
+            }
+            // Otherwise check if a ship in the save is already tagged for this rider (stable owner key).
+            if (chosen == null) {
+                chosen = findRiderMember(hostFleet, rp.riderShipId, ownerKey);
+            }
             if (chosen != null && isPilotedByOtherRider(session, rp.id, chosen.getId())) chosen = null;
             if (chosen == null || chosen.isFlagship()) {
                 List<ShipCandidate> candidates = new ArrayList<ShipCandidate>();

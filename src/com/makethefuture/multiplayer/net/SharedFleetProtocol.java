@@ -358,28 +358,51 @@ public final class SharedFleetProtocol {
 
     // ------------------------------------------------------------------ lock
 
-    /** Host-authoritative fleet-wide single-editor lock. */
+    /** Host-authoritative fleet-wide single-editor lock with monotonic token and revision tracking. */
     public static final class EditLock {
         private String holderPeerId = "";
         private String holderName = "";
+        private long token = 0L;
+        private long grantedAtSeq = 0L;
+        private long lastAppliedEditSeq = 0L;
 
         public synchronized boolean isHeld() { return !holderPeerId.isEmpty(); }
         public synchronized String holderPeerId() { return holderPeerId; }
         public synchronized String holderName() { return holderName; }
+        public synchronized long token() { return token; }
+        public synchronized long grantedAtSeq() { return grantedAtSeq; }
+        public synchronized long lastAppliedEditSeq() { return lastAppliedEditSeq; }
         public synchronized boolean isHeldBy(String peerId) {
             return peerId != null && !holderPeerId.isEmpty() && holderPeerId.equals(peerId);
         }
 
         /** Grants the lock to peerId if free or already held by peerId. Returns true when granted. */
         public synchronized boolean request(String peerId, String name) {
+            return request(peerId, name, 0L);
+        }
+
+        /** Grants the lock to peerId and records the authoritative fleet seq at acquisition time. */
+        public synchronized boolean request(String peerId, String name, long currentSeq) {
             if (peerId == null || peerId.trim().isEmpty()) return false;
             String p = peerId.trim();
-            if (holderPeerId.isEmpty() || holderPeerId.equals(p)) {
+            if (holderPeerId.isEmpty()) {
                 holderPeerId = p;
+                holderName = name == null ? "" : name.trim();
+                token++;
+                grantedAtSeq = Math.max(0L, currentSeq);
+                lastAppliedEditSeq = 0L;
+                return true;
+            }
+            if (holderPeerId.equals(p)) {
                 holderName = name == null ? "" : name.trim();
                 return true;
             }
             return false;
+        }
+
+        /** Advances the highest applied per-lock edit sequence number for replay protection. */
+        public synchronized void recordAppliedEditSeq(long editSeq) {
+            if (editSeq > lastAppliedEditSeq) lastAppliedEditSeq = editSeq;
         }
 
         /** Releases the lock only if peerId holds it. */
@@ -387,6 +410,8 @@ public final class SharedFleetProtocol {
             if (!isHeldBy(peerId)) return false;
             holderPeerId = "";
             holderName = "";
+            grantedAtSeq = 0L;
+            lastAppliedEditSeq = 0L;
             return true;
         }
 
@@ -398,6 +423,8 @@ public final class SharedFleetProtocol {
         public synchronized void clear() {
             holderPeerId = "";
             holderName = "";
+            grantedAtSeq = 0L;
+            lastAppliedEditSeq = 0L;
         }
     }
 
@@ -407,6 +434,54 @@ public final class SharedFleetProtocol {
      */
     public static boolean acceptEditPush(EditLock lock, String fromPeerId) {
         return lock != null && lock.isHeldBy(fromPeerId);
+    }
+
+    /**
+     * Pure: Host-authoritative validation for live and final edit pushes.
+     * Rejects non-holders, stale lock tokens from previous lock sessions, replayed edit sequence
+     * numbers, and stale-revision pushes captured before the lock's grantedAtSeq.
+     */
+    public static boolean acceptEditPush(EditLock lock, String fromPeerId, long lockToken,
+                                         long editSeq, long baseSeq, long currentSeq) {
+        if (lock == null || !lock.isHeldBy(fromPeerId)) return false;
+        if (lockToken <= 0L || lockToken != lock.token()) return false;
+        if (editSeq <= 0L || editSeq <= lock.lastAppliedEditSeq()) return false;
+        if (baseSeq >= 0L && lock.grantedAtSeq() > 0L && baseSeq < lock.grantedAtSeq()) return false;
+        if (currentSeq > 0L && baseSeq > currentSeq) return false;
+        return true;
+    }
+
+    /** Pure: true when the active lock holder should stream a live Fleet/Cargo edit while the tab stays open. */
+    public static boolean shouldStreamLiveEdit(boolean tabOpen, boolean holdsLock, boolean modalOpen,
+                                               long nowMs, long lastPushMs, long intervalMs, boolean changed) {
+        return tabOpen && holdsLock && !modalOpen && changed && (nowMs - lastPushMs >= intervalMs);
+    }
+
+    /** Pure: true when a newly spawned local cargo_pods entity must be purged because another player holds the lock. */
+    public static boolean shouldPurgeUnauthorizedPodSpawn(boolean lockHeldByOther, boolean localHoldsLock) {
+        return lockHeldByOther && !localHoldsLock;
+    }
+
+    /**
+     * Pure security invariant for shared-fleet cargo ejects: for every item/commodity,
+     * resultingFleetCargo + spawnedPodCargo must never exceed initialCargo (blocks 2x duplication).
+     */
+    public static boolean validateCargoEjectConservation(java.util.Map<String, Float> initialCargo,
+                                                         java.util.Map<String, Float> resultingFleetCargo,
+                                                         java.util.Map<String, Float> spawnedPodCargo) {
+        if (initialCargo == null) return false;
+        java.util.Set<String> keys = new java.util.LinkedHashSet<String>(initialCargo.keySet());
+        if (resultingFleetCargo != null) keys.addAll(resultingFleetCargo.keySet());
+        if (spawnedPodCargo != null) keys.addAll(spawnedPodCargo.keySet());
+        for (String k : keys) {
+            float init = initialCargo.containsKey(k) ? Math.max(0f, initialCargo.get(k)) : 0f;
+            float rem = (resultingFleetCargo != null && resultingFleetCargo.containsKey(k))
+                    ? Math.max(0f, resultingFleetCargo.get(k)) : 0f;
+            float pod = (spawnedPodCargo != null && spawnedPodCargo.containsKey(k))
+                    ? Math.max(0f, spawnedPodCargo.get(k)) : 0f;
+            if (rem + pod > init + 0.01f) return false;
+        }
+        return true;
     }
 
     // ------------------------------------------------------------------ snapshot

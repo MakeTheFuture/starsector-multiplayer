@@ -196,6 +196,18 @@ public final class SharedScreenSyncProtocol {
             m.put("fleetQty", Integer.toString(newFleetQty));
             return m;
         }
+
+        public static MarketTradeTxResult fromMessage(MultiplayerMessage m) {
+            if (m == null) return null;
+            return new MarketTradeTxResult(
+                    m.get("txId", ""),
+                    m.getInt("accepted", 0) != 0,
+                    m.getInt("appliedQty", 0),
+                    m.get("reason", ""),
+                    m.getLong("credits", 0L),
+                    m.getInt("subQty", 0),
+                    m.getInt("fleetQty", 0));
+        }
     }
 
     /**
@@ -805,9 +817,17 @@ public final class SharedScreenSyncProtocol {
         public final boolean npcDialogHold;
         public final List<String> paragraphs;
         public final List<DialogOption> options;
+        public final String marketId;
+        public final String activeSubmarketId;
 
         public DialogSnapshot(int epoch, boolean active, String entityId, String entityName,
                 String prompt, boolean npcDialogHold, List<String> paragraphs, List<DialogOption> options) {
+            this(epoch, active, entityId, entityName, prompt, npcDialogHold, paragraphs, options, "", "");
+        }
+
+        public DialogSnapshot(int epoch, boolean active, String entityId, String entityName,
+                String prompt, boolean npcDialogHold, List<String> paragraphs, List<DialogOption> options,
+                String marketId, String activeSubmarketId) {
             this.epoch = epoch;
             this.active = active;
             this.entityId = entityId == null ? "" : entityId;
@@ -818,6 +838,16 @@ public final class SharedScreenSyncProtocol {
                     : Collections.unmodifiableList(new ArrayList<String>(paragraphs));
             this.options = options == null ? Collections.<DialogOption>emptyList()
                     : Collections.unmodifiableList(new ArrayList<DialogOption>(options));
+            this.marketId = marketId == null ? "" : marketId.trim();
+            this.activeSubmarketId = activeSubmarketId == null ? "" : activeSubmarketId.trim();
+        }
+
+        public boolean hasMarket() {
+            return !marketId.isEmpty();
+        }
+
+        public boolean isMarketScreenOpen() {
+            return !marketId.isEmpty() && !activeSubmarketId.isEmpty();
         }
 
         public MultiplayerMessage toMessage() {
@@ -828,6 +858,8 @@ public final class SharedScreenSyncProtocol {
             m.put("entityName", entityName);
             m.put("prompt", prompt);
             m.put("hold", npcDialogHold ? "1" : "0");
+            if (!marketId.isEmpty()) m.put("marketId", marketId);
+            if (!activeSubmarketId.isEmpty()) m.put("submarketId", activeSubmarketId);
             int pCount = Math.min(paragraphs.size(), MAX_PARAGRAPHS);
             m.put("pCount", Integer.toString(pCount));
             for (int i = 0; i < pCount; i++) {
@@ -864,7 +896,8 @@ public final class SharedScreenSyncProtocol {
                         m.get("ot" + i, "")));
             }
             return new DialogSnapshot(epoch, active, m.get("entityId", ""), m.get("entityName", ""),
-                    m.get("prompt", ""), m.getInt("hold", 0) != 0, paras, opts);
+                    m.get("prompt", ""), m.getInt("hold", 0) != 0, paras, opts,
+                    m.get("marketId", ""), m.get("submarketId", ""));
         }
     }
 
@@ -894,6 +927,12 @@ public final class SharedScreenSyncProtocol {
 
         public synchronized int openOrAdvanceDialog(String entityId, String entityName, String prompt,
                 boolean npcDialogHold, List<String> paragraphs, List<DialogOption> options) {
+            return openOrAdvanceDialog(entityId, entityName, prompt, npcDialogHold, paragraphs, options, "", "");
+        }
+
+        public synchronized int openOrAdvanceDialog(String entityId, String entityName, String prompt,
+                boolean npcDialogHold, List<String> paragraphs, List<DialogOption> options,
+                String marketId, String activeSubmarketId) {
             currentEpoch++;
             active = true;
             peerSuggestedOption.clear();
@@ -904,8 +943,28 @@ public final class SharedScreenSyncProtocol {
                 }
             }
             snapshot = new DialogSnapshot(currentEpoch, true, entityId, entityName, prompt,
-                    npcDialogHold, paragraphs, options);
+                    npcDialogHold, paragraphs, options, marketId, activeSubmarketId);
             return currentEpoch;
+        }
+
+        /** Updates active market/submarket visibility on the current snapshot without resetting dialogue votes. */
+        public synchronized boolean updateMarketState(String marketId, String activeSubmarketId) {
+            if (!active || snapshot == null) return false;
+            String mId = marketId == null ? "" : marketId.trim();
+            String sId = activeSubmarketId == null ? "" : activeSubmarketId.trim();
+            if (mId.equals(snapshot.marketId) && sId.equals(snapshot.activeSubmarketId)) return false;
+            snapshot = new DialogSnapshot(snapshot.epoch, true, snapshot.entityId, snapshot.entityName,
+                    snapshot.prompt, snapshot.npcDialogHold, snapshot.paragraphs, snapshot.options, mId, sId);
+            return true;
+        }
+
+        public synchronized boolean removePeerSuggestions(String peerId) {
+            if (peerId == null || peerId.isEmpty()) return false;
+            return peerSuggestedOption.remove(peerId) != null;
+        }
+
+        public synchronized List<String> getOptionIds() {
+            return new ArrayList<String>(optionById.keySet());
         }
 
         public synchronized void closeDialog() {

@@ -49,6 +49,20 @@ public final class MultiplayerMenuShared {
     interface ButtonSink { void onButton(Object buttonId); }
     static volatile ButtonSink activeButtonSink;
 
+    /**
+     * Creates a layout container panel that forwards {@code buttonPressed} to {@link #activeButtonSink}.
+     * Always prefer this over {@code createCustom(w, h, null)} inside Multiplayer menus/views so nested
+     * buttons never have their clicks silently swallowed by a null plugin.
+     */
+    static CustomPanelAPI createForwardingCustom(float w, float h) {
+        return Global.getSettings().createCustom(w, h, new BaseCustomUIPanelPlugin() {
+            @Override public void buttonPressed(Object buttonId) {
+                ButtonSink sink = activeButtonSink;
+                if (sink != null) sink.onButton(buttonId);
+            }
+        });
+    }
+
     static CustomPanelAPI createInnerPane(CustomPanelAPI parent, float x, float y, float w, float h, final boolean selected) {
         CustomPanelAPI pane = Global.getSettings().createCustom(w, h, new BaseCustomUIPanelPlugin() {
             private PositionAPI pos;

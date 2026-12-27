@@ -4,10 +4,18 @@ import java.awt.Color;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import com.fs.starfarer.api.Global;
+import com.fs.starfarer.api.campaign.CampaignUIAPI;
+import com.fs.starfarer.api.campaign.CoreInteractionListener;
+import com.fs.starfarer.api.campaign.CoreUITabId;
 import com.fs.starfarer.api.campaign.InteractionDialogAPI;
 import com.fs.starfarer.api.campaign.InteractionDialogPlugin;
 import com.fs.starfarer.api.campaign.OptionPanelAPI;
+import com.fs.starfarer.api.campaign.SectorAPI;
+import com.fs.starfarer.api.campaign.SectorEntityToken;
 import com.fs.starfarer.api.campaign.TextPanelAPI;
+import com.fs.starfarer.api.campaign.econ.MarketAPI;
+import com.fs.starfarer.api.campaign.econ.SubmarketAPI;
 import com.fs.starfarer.api.campaign.rules.MemoryAPI;
 import com.fs.starfarer.api.combat.EngagementResultAPI;
 import com.fs.starfarer.api.util.Misc;
@@ -17,52 +25,71 @@ import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.DialogOption;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.DialogSnapshot;
 
 /**
- * 100% Vanilla InteractionDialogAPI mirror plugin for Ride-Along players.
+ * 100% vanilla InteractionDialogPlugin rendered on Ride-Along peers whenever the Host opens
+ * a station, planet, or NPC dialogue.
  *
- * ZERO custom dialogue UI or custom GL containers: opens via CampaignUIAPI.showInteractionDialog(...)
- * and feeds native TextPanelAPI, VisualPanelAPI, and OptionPanelAPI.
+ * Uses only Starsector's native TextPanelAPI, VisualPanelAPI, and OptionPanelAPI — zero custom
+ * dialogue windows, zero GL draw calls. Clicking a native option sends DIALOG_SUGGEST
+ * (authenticated peer + dialogEpoch) to the Host; Host renders inline [PlayerName] tags on the
+ * live vanilla option and broadcasts DIALOG_SUGGEST_SYNC to every ride-along peer.
  *
- * Clicking a native option sends DIALOG_SUGGEST (authenticated peer + dialogEpoch) to the Host;
- * the Host retains final authority and annotates options with inline player tags like [Player 2].
+ * When docked at a station/planet with a market, supports automatic entry into the live shared
+ * Market trading screen via VisualPanelAPI.showCore(CoreUITabId.CARGO, ...) so every ride-along
+ * player can view and participate in trading live.
  */
 public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin {
-    private static final String OPTION_CLOSE_TEMPORARILY = "__mp_mirror_minimize__";
+    public static final String OPTION_CLOSE_TEMPORARILY = "__mp_mirror_close_temp__";
+    public static final String OPTION_OPEN_SHARED_MARKET = "__mp_mirror_open_shared_market__";
 
     private InteractionDialogAPI dialog;
     private DialogSnapshot currentSnapshot;
     private final Map<String, String> baseOptionLabels = new LinkedHashMap<String, String>();
     private final Map<String, String> activeSuggestionTags = new LinkedHashMap<String, String>();
     private String localSelectedOptionId = null;
+    private boolean sharedMarketCoreOpen = false;
 
     public RiderMirroredDialogPlugin(DialogSnapshot initialSnapshot) {
         this.currentSnapshot = initialSnapshot;
     }
 
-    public InteractionDialogAPI getDialog() {
-        return dialog;
+    public DialogSnapshot getCurrentSnapshot() {
+        return currentSnapshot;
     }
 
-    public int getCurrentEpoch() {
-        return currentSnapshot == null ? 0 : currentSnapshot.epoch;
+    public boolean isSharedMarketCoreOpen() {
+        return sharedMarketCoreOpen;
     }
 
     @Override
     public void init(InteractionDialogAPI dialog) {
         this.dialog = dialog;
         renderSnapshot(currentSnapshot);
+        if (currentSnapshot != null && currentSnapshot.isMarketScreenOpen()
+                && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
+            openSharedMarketScreen(Global.getSector(), currentSnapshot.marketId, currentSnapshot.activeSubmarketId);
+        }
     }
 
     public void applySnapshot(DialogSnapshot snapshot) {
+        boolean sameEpoch = (this.currentSnapshot != null && snapshot != null
+                && this.currentSnapshot.epoch == snapshot.epoch);
         this.currentSnapshot = snapshot;
         if (snapshot == null || !snapshot.active) {
+            sharedMarketCoreOpen = false;
             if (dialog != null) {
                 dialog.dismiss();
             }
             return;
         }
-        this.localSelectedOptionId = null;
-        this.activeSuggestionTags.clear();
-        renderSnapshot(snapshot);
+        if (!sameEpoch) {
+            this.localSelectedOptionId = null;
+            this.activeSuggestionTags.clear();
+            renderSnapshot(snapshot);
+        }
+        if (snapshot.isMarketScreenOpen() && !sharedMarketCoreOpen
+                && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
+            openSharedMarketScreen(Global.getSector(), snapshot.marketId, snapshot.activeSubmarketId);
+        }
     }
 
     public void applySuggestionTags(int epoch, Map<String, String> tagsByOptionId) {
@@ -81,6 +108,50 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         }
     }
 
+    /**
+     * Opens Starsector's native Market / Cargo trading screen inside this mirrored station dialogue
+     * and selects the Host's active submarket when available.
+     */
+    public boolean openSharedMarketScreen(SectorAPI sector, String marketId, String submarketId) {
+        if (dialog == null || dialog.getVisualPanel() == null || sector == null) return false;
+        if (LiveCombatGame.isLaunchOrCombatJoinActive()) return false;
+
+        SectorEntityToken marketEntity = resolveMarketEntity(sector, marketId);
+        if (marketEntity == null) return false;
+
+        sharedMarketCoreOpen = true;
+        dialog.getVisualPanel().showCore(CoreUITabId.CARGO, marketEntity,
+                CampaignUIAPI.CoreUITradeMode.OPEN, new CoreInteractionListener() {
+                    @Override
+                    public void coreUIDismissed() {
+                        sharedMarketCoreOpen = false;
+                    }
+                });
+
+        if (submarketId != null && !submarketId.isEmpty() && marketEntity.getMarket() != null) {
+            SubmarketAPI sub = marketEntity.getMarket().getSubmarket(submarketId);
+            if (sub != null && sector.getCampaignUI() != null) {
+                VanillaScreenRefreshBridge.selectSubmarket(sector.getCampaignUI(), sub);
+            }
+        }
+        return true;
+    }
+
+    private SectorEntityToken resolveMarketEntity(SectorAPI sector, String marketId) {
+        if (sector == null) return null;
+        if (marketId != null && !marketId.isEmpty() && sector.getEconomy() != null) {
+            MarketAPI m = sector.getEconomy().getMarket(marketId);
+            if (m != null && m.getPrimaryEntity() != null) {
+                return m.getPrimaryEntity();
+            }
+        }
+        if (currentSnapshot != null && !currentSnapshot.entityId.isEmpty()) {
+            SectorEntityToken ent = sector.getEntityById(currentSnapshot.entityId);
+            if (ent != null) return ent;
+        }
+        return dialog != null ? dialog.getInteractionTarget() : null;
+    }
+
     private void renderSnapshot(DialogSnapshot snap) {
         if (dialog == null || snap == null) return;
         TextPanelAPI text = dialog.getTextPanel();
@@ -90,7 +161,7 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         baseOptionLabels.clear();
 
         if (!snap.entityName.isEmpty()) {
-            text.addPara(snap.entityName, Misc.getHighlightColor());
+            text.addPara(snap.entityName, safeHighlightColor());
         }
         for (String para : snap.paragraphs) {
             if (para != null && !para.isEmpty()) {
@@ -98,7 +169,7 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
             }
         }
         text.addPara("Click an option below to suggest it to the Host. The Host makes the final choice.",
-                Misc.getGrayColor());
+                safeGrayColor());
 
         String prompt = snap.prompt.isEmpty() ? "Suggest a response to the Host" : snap.prompt;
         dialog.setPromptText(prompt);
@@ -117,9 +188,22 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
                 opts.setEnabled(opt.id, false);
             }
         }
+        if (snap.hasMarket()) {
+            opts.addOption("Open Shared Market Trade", OPTION_OPEN_SHARED_MARKET,
+                    safeHighlightColor(),
+                    "Opens this station's live shared market screen alongside the Host and other riders.");
+        }
         opts.addOption("Step out to Fleet / Refit / Cargo (Esc)", OPTION_CLOSE_TEMPORARILY,
                 new Color(180, 195, 210), "Closes this view temporarily. Pressing Esc from Fleet, Refit, or Cargo returns here.");
         dialog.setOptionOnEscape("Step out to Fleet / Refit / Cargo (Esc)", OPTION_CLOSE_TEMPORARILY);
+    }
+
+    private static Color safeHighlightColor() {
+        return Global.getSettings() != null ? Misc.getHighlightColor() : new Color(255, 210, 100);
+    }
+
+    private static Color safeGrayColor() {
+        return Global.getSettings() != null ? Misc.getGrayColor() : new Color(170, 175, 185);
     }
 
     @Override
@@ -127,7 +211,12 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         if (optionData == null || currentSnapshot == null) return;
         String optId = String.valueOf(optionData);
         if (OPTION_CLOSE_TEMPORARILY.equals(optId)) {
+            sharedMarketCoreOpen = false;
             if (dialog != null) dialog.dismiss();
+            return;
+        }
+        if (OPTION_OPEN_SHARED_MARKET.equals(optId)) {
+            openSharedMarketScreen(Global.getSector(), currentSnapshot.marketId, currentSnapshot.activeSubmarketId);
             return;
         }
         if (!baseOptionLabels.containsKey(optId)) return;

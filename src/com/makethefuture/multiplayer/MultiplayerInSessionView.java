@@ -2,7 +2,7 @@ package com.makethefuture.multiplayer;
 
 import java.util.List;
 
-import com.fs.starfarer.api.Global;
+import com.fs.starfarer.api.ui.ButtonAPI;
 import com.fs.starfarer.api.ui.CustomPanelAPI;
 import com.fs.starfarer.api.ui.CutStyle;
 import com.fs.starfarer.api.ui.Fonts;
@@ -17,6 +17,7 @@ import com.fs.starfarer.api.util.Misc;
  * Save Debug Bundle, Leave Game / Stop Hosting, and destructive red Return to Main Menu.
  */
 final class MultiplayerInSessionView {
+    private static final org.apache.log4j.Logger LOG = org.apache.log4j.Logger.getLogger(MultiplayerInSessionView.class);
     static final String BTN_COPY_CODE = "session_copy_code";
     static final String BTN_PING_LOCATION = "ping_waypoint";
     static final String BTN_DISTRESS_BEACON = "ping_distress";
@@ -52,6 +53,10 @@ final class MultiplayerInSessionView {
 
     private MultiplayerInSessionView() {}
 
+    static String distressButtonLabel(boolean distressActive) {
+        return distressActive ? "Cancel Distress Beacon" : "Distress Beacon";
+    }
+
     static SessionFields buildSession(CustomPanelAPI body, float w, float h,
                                       MultiplayerSession session,
                                       String roomCode,
@@ -66,6 +71,31 @@ final class MultiplayerInSessionView {
                                       boolean debugBusy,
                                       String debugNote,
                                       boolean debugNoteError) {
+        boolean distressActive = false;
+        try { distressActive = MapPingController.get().isLocalDistressActive(System.currentTimeMillis()); }
+        catch (RuntimeException e) {
+            LOG.warn("Multiplayer: could not read local Distress Beacon state; showing the default button", e);
+        }
+        return buildSession(body, w, h, session, roomCode, copyNote, copyNoteError,
+                kickTargetPeerId, kickTargetName, kickBlockRejoin, kickReason,
+                confirmLeave, confirmReturnTitle, debugBusy, debugNote, debugNoteError, distressActive);
+    }
+
+    static SessionFields buildSession(CustomPanelAPI body, float w, float h,
+                                      MultiplayerSession session,
+                                      String roomCode,
+                                      String copyNote,
+                                      boolean copyNoteError,
+                                      String kickTargetPeerId,
+                                      String kickTargetName,
+                                      boolean kickBlockRejoin,
+                                      String kickReason,
+                                      boolean confirmLeave,
+                                      boolean confirmReturnTitle,
+                                      boolean debugBusy,
+                                      String debugNote,
+                                      boolean debugNoteError,
+                                      boolean distressActive) {
         SessionFields out = new SessionFields();
         boolean isHost = session != null && session.isHostSide();
         float gap = 14f;
@@ -84,7 +114,7 @@ final class MultiplayerInSessionView {
         lt.setParaFont(Fonts.DEFAULT_SMALL);
 
         if (!displayCode.isEmpty()) {
-            CustomPanelAPI codeRow = Global.getSettings().createCustom(lw, 28f, null);
+            CustomPanelAPI codeRow = MultiplayerMenuShared.createForwardingCustom(lw, 28f);
             TooltipMakerAPI ct = codeRow.createUIElement(Math.max(120f, lw - 108f), 26f, false);
             ct.addPara("Room code: " + displayCode, MpUiPrimitives.safeBrightPlayerColor(), 4f);
             codeRow.addUIElement(ct).inTL(0f, 0f);
@@ -108,7 +138,7 @@ final class MultiplayerInSessionView {
                 PlayerProfileConfig.Profile lp = PlayerProfileConfig.get();
                 myPortrait = lp != null ? lp.portraitPath : PlayerProfileConfig.DEFAULT_PORTRAIT;
             }
-            CustomPanelAPI selfRow = Global.getSettings().createCustom(lw, 46f, null);
+            CustomPanelAPI selfRow = MultiplayerMenuShared.createForwardingCustom(lw, 46f);
             CustomPanelAPI selfBox = MultiplayerMenuShared.createInnerPane(selfRow, 0f, 0f, lw, 44f, false);
             MultiplayerMenuShared.addPortraitOrEmblem(selfBox, myPortrait, 10f, 8f, 28f);
             TooltipMakerAPI st = selfBox.createUIElement(Math.max(100f, lw - 58f), 32f, false);
@@ -123,7 +153,7 @@ final class MultiplayerInSessionView {
                     boolean canKick = isHost && !remoteIsHost && rp.id != null && !rp.id.isEmpty();
                     String rpPort = session.portraitForPeer(rp.id);
                     if (rpPort == null || rpPort.isEmpty()) rpPort = PlayerProfileConfig.DEFAULT_PORTRAIT;
-                    CustomPanelAPI row = Global.getSettings().createCustom(lw, 46f, null);
+                    CustomPanelAPI row = MultiplayerMenuShared.createForwardingCustom(lw, 46f);
                     CustomPanelAPI box = MultiplayerMenuShared.createInnerPane(row, 0f, 0f, lw, 44f, false);
                     MultiplayerMenuShared.addPortraitOrEmblem(box, rpPort, 10f, 8f, 28f);
 
@@ -146,9 +176,9 @@ final class MultiplayerInSessionView {
 
         // Inline Kick confirmation with "Block from rejoining" checkbox + optional short reason
         if (isHost && kickTargetPeerId != null && !kickTargetPeerId.isEmpty()) {
-            CustomPanelAPI kBox = Global.getSettings().createCustom(lw, 146f, null);
-            CustomPanelAPI inner = MultiplayerMenuShared.createInnerPane(kBox, 0f, 0f, lw, 142f, true);
-            TooltipMakerAPI kt = inner.createUIElement(lw - 20f, 134f, false);
+            CustomPanelAPI kBox = MultiplayerMenuShared.createForwardingCustom(lw, 172f);
+            CustomPanelAPI inner = MultiplayerMenuShared.createInnerPane(kBox, 0f, 0f, lw, 168f, true);
+            TooltipMakerAPI kt = inner.createUIElement(lw - 20f, 156f, false);
             kt.addPara("Remove " + (kickTargetName == null || kickTargetName.isEmpty() ? "this player" : kickTargetName) + " from the game?",
                     MpUiPrimitives.safeBrightPlayerColor(), 2f);
             MultiplayerMenuShared.checkboxBtn(kt, "Block from rejoining this session", BTN_KICK_BLOCK_TOGGLE,
@@ -156,7 +186,7 @@ final class MultiplayerInSessionView {
             out.kickReasonField = MultiplayerMenuShared.addLabeledField(kt, "Optional short reason (up to 60 characters)",
                     kickReason, lw - 24f, 6f);
 
-            CustomPanelAPI btnRow = Global.getSettings().createCustom(lw - 24f, 28f, null);
+            CustomPanelAPI btnRow = MultiplayerMenuShared.createForwardingCustom(lw - 24f, 28f);
             TooltipMakerAPI b1 = btnRow.createUIElement(140f, 26f, false);
             MultiplayerMenuShared.destructiveBtn(b1, "Kick Player", BTN_KICK_CONFIRM, 136f, 24f, 0f);
             btnRow.addUIElement(b1).inTL(0f, 0f);
@@ -176,7 +206,7 @@ final class MultiplayerInSessionView {
                 for (MultiplayerSession.BlockedPlayer b : blocked) {
                     boolean hasReason = b.reason() != null && !b.reason().isEmpty();
                     float rowH = hasReason ? 58f : 44f;
-                    CustomPanelAPI row = Global.getSettings().createCustom(lw, rowH, null);
+                    CustomPanelAPI row = MultiplayerMenuShared.createForwardingCustom(lw, rowH);
                     CustomPanelAPI box = MultiplayerMenuShared.createInnerPane(row, 0f, 0f, lw, rowH - 2f, false);
                     MultiplayerMenuShared.addPortraitOrEmblem(box, b.portrait(), 6f, 7f, 28f);
 
@@ -208,7 +238,11 @@ final class MultiplayerInSessionView {
         rt.setParaFont(Fonts.DEFAULT_SMALL);
         rt.addPara("Mark your current position for all teammates on the map.", Misc.getGrayColor(), 4f);
         MultiplayerMenuShared.vanillaBtn(rt, "Ping Location", BTN_PING_LOCATION, rw - 4f, 28f, 8f, CutStyle.ALL, false, false);
-        MultiplayerMenuShared.vanillaBtn(rt, "Distress Beacon", BTN_DISTRESS_BEACON, rw - 4f, 28f, 6f, CutStyle.ALL, false, false);
+        ButtonAPI distressBtn = MultiplayerMenuShared.vanillaBtn(rt, distressButtonLabel(distressActive),
+                BTN_DISTRESS_BEACON, rw - 4f, 28f, 6f, CutStyle.ALL, distressActive, false);
+        MultiplayerMenuShared.addHover(rt, distressBtn, distressActive
+                ? "Turn off your active Distress Beacon."
+                : "Broadcast a Distress Beacon to all teammates on the map.");
 
         rt.setParaFont(Fonts.ORBITRON_16);
         rt.addPara("Troubleshooting", MpUiPrimitives.safeBrightPlayerColor(), 18f);

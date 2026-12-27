@@ -1,26 +1,25 @@
 package com.makethefuture.multiplayer;
 
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 import org.apache.log4j.Logger;
 
 import com.fs.starfarer.api.campaign.CampaignFleetAPI;
 import com.fs.starfarer.api.campaign.CampaignUIAPI;
+import com.fs.starfarer.api.campaign.CargoAPI;
 import com.fs.starfarer.api.campaign.CoreUITabId;
 import com.fs.starfarer.api.campaign.InteractionDialogAPI;
 import com.fs.starfarer.api.campaign.SectorAPI;
 import com.fs.starfarer.api.campaign.SectorEntityToken;
+import com.fs.starfarer.api.campaign.econ.MarketAPI;
 import com.fs.starfarer.api.campaign.econ.SubmarketAPI;
 
+import com.makethefuture.multiplayer.HostDialogMirrorBridge.ScrapedDialog;
 import com.makethefuture.multiplayer.net.MultiplayerMessage;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.AtomicMarketTradeArbitrator;
-import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.DialogOption;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.DialogSnapshot;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.DialogueMirrorState;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.MarketTradeTxReq;
@@ -31,6 +30,7 @@ import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.SharedConflict
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.SuggestResult;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.Surface;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.TabId;
+import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.TradeOp;
 
 /**
  * Runtime campaign controller for Real-Time Shared Screen Sync across Fleet, Officers, Refit,
@@ -47,10 +47,14 @@ public final class SharedScreenSyncController {
     private final SharedConflictArbitrator conflictArbitrator = new SharedConflictArbitrator();
     private final DialogueMirrorState dialogueState = new DialogueMirrorState();
     private final RiderScreenStackGuard screenGuard = new RiderScreenStackGuard();
+    private final HostDialogMirrorBridge hostDialogBridge = new HostDialogMirrorBridge();
 
     private RiderMirroredDialogPlugin activeRiderDialogPlugin = null;
     private CoreUITabId lastObservedRiderTab = null;
     private InteractionDialogAPI lastHostDialog = null;
+    private final Set<String> lastMirroredRiders = new LinkedHashSet<String>();
+    private String lastHostMarketId = "";
+    private String lastHostSubmarketId = "";
     private long lastHostPollMs = 0L;
     private long lastDeltaRevision = 0L;
 
@@ -60,8 +64,12 @@ public final class SharedScreenSyncController {
         activeRiderDialogPlugin = null;
         lastObservedRiderTab = null;
         lastHostDialog = null;
+        lastMirroredRiders.clear();
+        lastHostMarketId = "";
+        lastHostSubmarketId = "";
         lastHostPollMs = 0L;
         lastDeltaRevision = 0L;
+        hostDialogBridge.reset();
         screenGuard.setHostInCampaignMap();
         screenGuard.setInMirroredDialogue(false);
         if (dialogueState.isActive()) dialogueState.closeDialog();
@@ -77,6 +85,13 @@ public final class SharedScreenSyncController {
     public SharedConflictArbitrator getConflictArbitrator() { return conflictArbitrator; }
     public DialogueMirrorState getDialogueState() { return dialogueState; }
     public RiderScreenStackGuard getScreenGuard() { return screenGuard; }
+    public HostDialogMirrorBridge getHostDialogBridge() { return hostDialogBridge; }
+
+    /** Submits a Rider market trade transaction to the Host's AtomicMarketTradeArbitrator. */
+    public void submitRiderMarketTrade(MultiplayerSession session, MarketTradeTxReq req) {
+        if (session == null || req == null || !session.isLinked() || session.isHostSide()) return;
+        session.send(req.toMessage());
+    }
 
     public void advance(SectorAPI sector, MultiplayerSession session) {
         if (sector == null || session == null || !session.isLinked()) return;
@@ -119,11 +134,12 @@ public final class SharedScreenSyncController {
             String peer = m.get("peer", "");
             if (SharedScreenSyncProtocol.MARKET_TRADE_TX_REQ.equals(m.type)) {
                 MarketTradeTxReq req = MarketTradeTxReq.fromMessage(m);
-                syncHostCreditsIntoArbitrator(sector);
+                if (req == null) continue;
+                syncHostMarketStateIntoArbitrator(sector, req);
                 MarketTradeTxResult res = marketArbitrator.processTransaction(req, peer);
                 session.sendTo(peer, res.toMessage());
                 if (res.accepted) {
-                    applyArbitratedCreditsToHost(sector, res.newCredits);
+                    applyArbitratedMarketResultToHost(sector, req, res);
                     broadcastSurfaceDelta(session, Surface.MARKET_TRADE, req.marketId, req.submarketId);
                     broadcastSurfaceDelta(session, Surface.CARGO, "", "");
                     VanillaScreenRefreshBridge.refreshOpenSurface(ui, Surface.MARKET_TRADE);
@@ -137,10 +153,7 @@ public final class SharedScreenSyncController {
                 if (sr.accepted) {
                     InteractionDialogAPI hostDialog = ui.getCurrentInteractionDialog();
                     if (hostDialog != null) {
-                        String annotated = dialogueState.formatAnnotatedOptionLabel(optId);
-                        List<String> suggesters = dialogueState.getSuggestersForOption(optId);
-                        String tip = suggesters.isEmpty() ? "" : ("Suggested by: " + String.join(", ", suggesters));
-                        VanillaScreenRefreshBridge.annotateNativeDialogOption(hostDialog, optId, annotated, tip);
+                        hostDialogBridge.applyVoteTagsToHostDialog(hostDialog, dialogueState);
                     }
                     sendToRidersOnly(session, activeRiders, dialogueState.buildSuggestSyncMessage());
                 }
@@ -154,26 +167,89 @@ public final class SharedScreenSyncController {
         lastHostPollMs = now;
 
         Set<String> activeRiders = getActiveRiderPeerIds(session);
-        if (activeRiders.isEmpty()) return;
+        if (activeRiders.isEmpty()) {
+            lastMirroredRiders.clear();
+            return;
+        }
+
+        // Remove vote tags from any rider who disconnected mid-dialogue
+        boolean riderDisconnected = false;
+        for (String prev : new LinkedHashSet<String>(lastMirroredRiders)) {
+            if (!activeRiders.contains(prev)) {
+                if (dialogueState.removePeerSuggestions(prev)) {
+                    riderDisconnected = true;
+                }
+                lastMirroredRiders.remove(prev);
+            }
+        }
+
+        // Determine if Host currently has a docked station Market trade screen open
+        CoreUITabId hostTab = ui.getCurrentCoreTab();
+        SubmarketAPI activeSub = (hostTab == CoreUITabId.CARGO)
+                ? VanillaScreenRefreshBridge.getActiveSubmarket(ui) : null;
+        String openMarketId = (activeSub != null && activeSub.getMarket() != null && activeSub.getMarket().getId() != null)
+                ? activeSub.getMarket().getId() : "";
+        String openSubmarketId = (activeSub != null && activeSub.getSpecId() != null)
+                ? activeSub.getSpecId() : "";
 
         // Track Host's active InteractionDialogAPI for Ride-Along dialogue mirroring
         InteractionDialogAPI dlg = ui.getCurrentInteractionDialog();
-        if (dlg != null && dlg != lastHostDialog) {
-            lastHostDialog = dlg;
-            SectorEntityToken target = dlg.getInteractionTarget();
-            String entityId = target != null ? target.getId() : "";
-            String entityName = target != null && target.getName() != null ? target.getName() : "Station";
-            String prompt = dlg.getPromptText() != null ? dlg.getPromptText() : "";
-            boolean npcHold = NpcMirrorController.get().isLocalNpcDialogHoldActive();
-            List<DialogOption> opts = Collections.emptyList();
-            List<String> paras = Collections.singletonList("Host is speaking with " + entityName + ".");
-            dialogueState.openOrAdvanceDialog(entityId, entityName, prompt, npcHold, paras, opts);
-            DialogSnapshot snap = dialogueState.getSnapshot();
-            if (snap != null) {
-                sendToRidersOnly(session, activeRiders, snap.toMessage());
+        if (dlg != null && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
+            ScrapedDialog scraped = hostDialogBridge.scrape(dlg);
+            boolean dialogChanged = (dlg != lastHostDialog)
+                    || (scraped != null && !scraped.fingerprint.equals(hostDialogBridge.getLastFingerprint()));
+
+            if (dialogChanged && scraped != null) {
+                lastHostDialog = dlg;
+                hostDialogBridge.commitScrapedDialog(scraped);
+                boolean npcHold = NpcMirrorController.get().isLocalNpcDialogHoldActive();
+                String effectiveMarketId = !scraped.marketId.isEmpty() ? scraped.marketId : openMarketId;
+                dialogueState.openOrAdvanceDialog(
+                        scraped.entityId,
+                        scraped.entityName,
+                        scraped.prompt,
+                        npcHold,
+                        scraped.paragraphs,
+                        scraped.toProtocolOptions(),
+                        effectiveMarketId,
+                        openSubmarketId);
+                DialogSnapshot snap = dialogueState.getSnapshot();
+                if (snap != null) {
+                    sendToRidersOnly(session, activeRiders, snap.toMessage());
+                    lastMirroredRiders.clear();
+                    lastMirroredRiders.addAll(activeRiders);
+                }
+            } else {
+                // Same dialogue page: check if Host opened/switched/closed the Market screen inside it
+                String effectiveMarketId = (dialogueState.getSnapshot() != null && !dialogueState.getSnapshot().marketId.isEmpty())
+                        ? dialogueState.getSnapshot().marketId : openMarketId;
+                if (dialogueState.updateMarketState(effectiveMarketId, openSubmarketId)) {
+                    DialogSnapshot updatedSnap = dialogueState.getSnapshot();
+                    if (updatedSnap != null) {
+                        sendToRidersOnly(session, activeRiders, updatedSnap.toMessage());
+                    }
+                }
+                // If a rider disconnected, refresh Host vote tags and notify remaining riders
+                if (riderDisconnected) {
+                    hostDialogBridge.applyVoteTagsToHostDialog(dlg, dialogueState);
+                    sendToRidersOnly(session, activeRiders, dialogueState.buildSuggestSyncMessage());
+                }
+                // If a new rider joined while dialogue is already open, bring them straight in
+                for (String riderId : activeRiders) {
+                    if (!lastMirroredRiders.contains(riderId)) {
+                        DialogSnapshot cur = dialogueState.getSnapshot();
+                        if (cur != null && DialogueMirrorState.shouldMirrorToPeer(riderId, true)) {
+                            session.sendTo(riderId, cur.toMessage());
+                            session.sendTo(riderId, dialogueState.buildSuggestSyncMessage());
+                        }
+                        lastMirroredRiders.add(riderId);
+                    }
+                }
             }
-        } else if (dlg == null && lastHostDialog != null) {
+        } else if (lastHostDialog != null) {
             lastHostDialog = null;
+            lastMirroredRiders.clear();
+            hostDialogBridge.reset();
             dialogueState.closeDialog();
             DialogSnapshot closed = dialogueState.getSnapshot();
             if (closed != null) {
@@ -182,18 +258,25 @@ public final class SharedScreenSyncController {
         }
 
         // Notify riders of active sub-second screen updates when Host has a shared tab open
-        CoreUITabId hostTab = ui.getCurrentCoreTab();
         if (hostTab == CoreUITabId.REFIT) {
             broadcastSurfaceDelta(session, Surface.REFIT, "", "");
         } else if (hostTab == CoreUITabId.FLEET) {
             broadcastSurfaceDelta(session, Surface.FLEET, "", "");
         } else if (hostTab == CoreUITabId.CARGO) {
-            SubmarketAPI sub = VanillaScreenRefreshBridge.getActiveSubmarket(ui);
-            broadcastSurfaceDelta(session, sub != null ? Surface.MARKET_TRADE : Surface.CARGO,
-                    sub != null && sub.getMarket() != null ? sub.getMarket().getId() : "",
-                    sub != null ? sub.getSpecId() : "");
+            boolean marketChanged = !openMarketId.equals(lastHostMarketId)
+                    || !openSubmarketId.equals(lastHostSubmarketId);
+            lastHostMarketId = openMarketId;
+            lastHostSubmarketId = openSubmarketId;
+            broadcastSurfaceDelta(session, activeSub != null ? Surface.MARKET_TRADE : Surface.CARGO,
+                    openMarketId, openSubmarketId);
+            if (marketChanged && activeSub != null) {
+                log.debug("Multiplayer: Host active shared market -> " + openMarketId + "/" + openSubmarketId);
+            }
         } else if (hostTab == CoreUITabId.OUTPOSTS) {
             broadcastSurfaceDelta(session, Surface.COLONY, "", "");
+        } else {
+            lastHostMarketId = "";
+            lastHostSubmarketId = "";
         }
     }
 
@@ -222,17 +305,49 @@ public final class SharedScreenSyncController {
         return out;
     }
 
-    private void syncHostCreditsIntoArbitrator(SectorAPI sector) {
+    private void syncHostMarketStateIntoArbitrator(SectorAPI sector, MarketTradeTxReq req) {
         CampaignFleetAPI pf = sector.getPlayerFleet();
-        if (pf != null && pf.getCargo() != null && pf.getCargo().getCredits() != null) {
-            marketArbitrator.setCredits((long) pf.getCargo().getCredits().get());
+        if (pf != null && pf.getCargo() != null) {
+            if (pf.getCargo().getCredits() != null) {
+                marketArbitrator.setCredits((long) pf.getCargo().getCredits().get());
+            }
+            if (req != null && !req.itemId.isEmpty()) {
+                int fleetQty = Math.round(pf.getCargo().getCommodityQuantity(req.itemId));
+                marketArbitrator.setFleetCargo(req.itemId, fleetQty);
+            }
+        }
+        if (req != null && !req.marketId.isEmpty() && !req.submarketId.isEmpty() && !req.itemId.isEmpty()
+                && sector.getEconomy() != null) {
+            MarketAPI market = sector.getEconomy().getMarket(req.marketId);
+            SubmarketAPI sub = market != null ? market.getSubmarket(req.submarketId) : null;
+            if (sub != null && sub.getCargo() != null) {
+                int subQty = Math.round(sub.getCargo().getCommodityQuantity(req.itemId));
+                marketArbitrator.setSubmarketStock(req.marketId, req.submarketId, req.itemId, subQty);
+            }
         }
     }
 
-    private void applyArbitratedCreditsToHost(SectorAPI sector, long credits) {
+    private void applyArbitratedMarketResultToHost(SectorAPI sector, MarketTradeTxReq req, MarketTradeTxResult res) {
         CampaignFleetAPI pf = sector.getPlayerFleet();
-        if (pf != null && pf.getCargo() != null && pf.getCargo().getCredits() != null) {
-            pf.getCargo().getCredits().set((float) credits);
+        CargoAPI fleetCargo = pf != null ? pf.getCargo() : null;
+        if (fleetCargo != null && fleetCargo.getCredits() != null) {
+            fleetCargo.getCredits().set((float) res.newCredits);
+        }
+        if (req == null || res.appliedQty <= 0 || req.itemId.isEmpty()) return;
+
+        SubmarketAPI sub = null;
+        if (sector.getEconomy() != null && !req.marketId.isEmpty() && !req.submarketId.isEmpty()) {
+            MarketAPI market = sector.getEconomy().getMarket(req.marketId);
+            if (market != null) sub = market.getSubmarket(req.submarketId);
+        }
+        CargoAPI subCargo = sub != null ? sub.getCargo() : null;
+
+        if (req.op == TradeOp.BUY || req.op == TradeOp.STORAGE_OUT) {
+            if (subCargo != null) subCargo.removeCommodity(req.itemId, res.appliedQty);
+            if (fleetCargo != null) fleetCargo.addCommodity(req.itemId, res.appliedQty);
+        } else if (req.op == TradeOp.SELL || req.op == TradeOp.STORAGE_IN) {
+            if (fleetCargo != null) fleetCargo.removeCommodity(req.itemId, res.appliedQty);
+            if (subCargo != null) subCargo.addCommodity(req.itemId, res.appliedQty);
         }
     }
 
@@ -243,18 +358,47 @@ public final class SharedScreenSyncController {
         for (MultiplayerMessage m : msgs) {
             if (SharedScreenSyncProtocol.SCREEN_SYNC_DELTA.equals(m.type)) {
                 Surface s = SharedScreenSyncProtocol.parseSurface(m.get("surface", ""));
-                if (s != null) {
+                String entityId = m.get("entityId", "");
+                String detail = m.get("detail", "");
+                if (s == Surface.MARKET_TRADE && !entityId.isEmpty()
+                        && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
+                    screenGuard.setHostInMarket(entityId, detail);
+                    if (activeRiderDialogPlugin != null && ui.getCurrentInteractionDialog() != null
+                            && ui.getCurrentCoreTab() != CoreUITabId.CARGO) {
+                        activeRiderDialogPlugin.openSharedMarketScreen(sector, entityId, detail);
+                    } else if (ui.getCurrentCoreTab() == CoreUITabId.CARGO) {
+                        VanillaScreenRefreshBridge.refreshOpenSurface(ui, Surface.MARKET_TRADE);
+                    }
+                } else if (s != null) {
                     VanillaScreenRefreshBridge.refreshOpenSurface(ui, s);
+                }
+            } else if (SharedScreenSyncProtocol.MARKET_TRADE_TX_ACK.equals(m.type)) {
+                MarketTradeTxResult res = MarketTradeTxResult.fromMessage(m);
+                if (res != null && res.accepted) {
+                    CampaignFleetAPI pf = sector.getPlayerFleet();
+                    if (pf != null && pf.getCargo() != null && pf.getCargo().getCredits() != null) {
+                        pf.getCargo().getCredits().set((float) res.newCredits);
+                    }
+                    VanillaScreenRefreshBridge.refreshOpenSurface(ui, Surface.MARKET_TRADE);
+                    VanillaScreenRefreshBridge.refreshOpenSurface(ui, Surface.CARGO);
                 }
             } else if (SharedScreenSyncProtocol.DIALOG_MIRROR_STATE.equals(m.type)) {
                 DialogSnapshot snap = DialogSnapshot.fromMessage(m);
                 if (snap == null) continue;
                 if (snap.active && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
-                    screenGuard.setHostInDialogue(snap.epoch, snap.entityId);
+                    if (snap.isMarketScreenOpen()) {
+                        screenGuard.setHostInMarket(snap.marketId, snap.activeSubmarketId);
+                    } else {
+                        screenGuard.setHostInDialogue(snap.epoch, snap.entityId);
+                    }
                     if (activeRiderDialogPlugin == null || ui.getCurrentInteractionDialog() == null) {
                         if (ui.getCurrentCoreTab() == null) {
                             activeRiderDialogPlugin = new RiderMirroredDialogPlugin(snap);
                             SectorEntityToken target = snap.entityId.isEmpty() ? null : sector.getEntityById(snap.entityId);
+                            if (target == null && snap.hasMarket() && sector.getEconomy() != null) {
+                                MarketAPI mkt = sector.getEconomy().getMarket(snap.marketId);
+                                if (mkt != null) target = mkt.getPrimaryEntity();
+                            }
                             if (target == null) target = sector.getPlayerFleet();
                             ui.showInteractionDialog(activeRiderDialogPlugin, target);
                             screenGuard.setInMirroredDialogue(true);
@@ -295,9 +439,22 @@ public final class SharedScreenSyncController {
                         && !LiveCombatGame.isLaunchOrCombatJoinActive()
                         && ui.getCurrentInteractionDialog() == null) {
                     SectorEntityToken target = sector.getPlayerFleet();
+                    DialogSnapshot snap = activeRiderDialogPlugin.getCurrentSnapshot();
+                    if (snap != null && !snap.entityId.isEmpty()) {
+                        SectorEntityToken ent = sector.getEntityById(snap.entityId);
+                        if (ent != null) target = ent;
+                    }
                     ui.showInteractionDialog(activeRiderDialogPlugin, target);
-                } else if (action == RestoreAction.RESTORE_MARKET_SUBMARKET) {
-                    ui.showCoreUITab(CoreUITabId.CARGO);
+                } else if (action == RestoreAction.RESTORE_MARKET_SUBMARKET
+                        && activeRiderDialogPlugin != null
+                        && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
+                    DialogSnapshot snap = activeRiderDialogPlugin.getCurrentSnapshot();
+                    if (snap != null && snap.hasMarket() && ui.getCurrentInteractionDialog() != null) {
+                        activeRiderDialogPlugin.openSharedMarketScreen(sector, snap.marketId, snap.activeSubmarketId);
+                    } else {
+                        log.debug("Multiplayer: Rider returned to Host market submarket "
+                                + screenGuard.getHostMarketId() + "/" + screenGuard.getHostSubmarketId());
+                    }
                 }
             }
             lastObservedRiderTab = nowTab;

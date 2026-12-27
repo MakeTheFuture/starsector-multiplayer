@@ -240,6 +240,7 @@ public final class MultiplayerMenuUI {
     private boolean hostSaveChosenByUser = false;
     private boolean hostSaveDefaultApplied = false;
     private boolean pendingHostNewGame = false;
+    private String pendingHostSaveName = "";
     private String hostNote = "";
     private boolean hostNoteError = false;
     private String hostedRoomCode = "";
@@ -723,7 +724,7 @@ public final class MultiplayerMenuUI {
         // 1. Shared header: 54px Multiplayer emblem with title and borderless Helper status
         float hdrY = MARGIN - 2f;
         CustomPanelAPI emblem = MultiplayerMenuShared.addPortraitOrEmblem(overlay, EMBLEM_SPRITE, MARGIN, hdrY, 54f);
-        CustomPanelAPI brand = Global.getSettings().createCustom(220f, 54f, null);
+        CustomPanelAPI brand = MultiplayerMenuShared.createForwardingCustom(220f, 54f);
         overlay.addComponent(brand).rightOfTop(emblem, 10f);
 
         TooltipMakerAPI titleEl = brand.createUIElement(220f, 27f, false);
@@ -766,7 +767,7 @@ public final class MultiplayerMenuUI {
                 }
             }
         });
-        CustomPanelAPI statusRow = Global.getSettings().createCustom(220f, 18f, null);
+        CustomPanelAPI statusRow = MultiplayerMenuShared.createForwardingCustom(220f, 18f);
         brand.addComponent(statusRow).belowLeft(titleEl, 5f);
         TooltipMakerAPI statusEl = statusRow.createUIElement(208f, 18f, false);
         statusEl.setParaFont(Fonts.DEFAULT_SMALL);
@@ -800,7 +801,7 @@ public final class MultiplayerMenuUI {
         // 3. Main body area
         float bodyW = curW - MARGIN * 2f;
         float bodyH = Math.max(120f, curH - BODY_TOP - FOOTER_H - MARGIN);
-        CustomPanelAPI body = Global.getSettings().createCustom(bodyW, bodyH, null);
+        CustomPanelAPI body = MultiplayerMenuShared.createForwardingCustom(bodyW, bodyH);
         overlay.addComponent(body).inTL(MARGIN, BODY_TOP);
 
         if (subView == SUB_CONNECTION_SETTINGS) {
@@ -826,10 +827,13 @@ public final class MultiplayerMenuUI {
         } else if (tab == TAB_SESSION || inSessionMode) {
             String code = !hostedRoomCode.isEmpty() ? hostedRoomCode
                     : (snap != null && snap.status != null ? snap.status.roomCode : "");
+            boolean distressActive = false;
+            try { distressActive = MapPingController.get().isLocalDistressActive(System.currentTimeMillis()); }
+            catch (RuntimeException ignored) {}
             MultiplayerInSessionView.SessionFields sf = MultiplayerInSessionView.buildSession(
                     body, bodyW, bodyH, MultiplayerSession.get(), code, copyNote, copyNoteError,
                     kickTargetPeerId, kickTargetName, kickBlockRejoin, kickReason, confirmLeave, confirmReturnTitle,
-                    debugBundleBusy, debugBundleNote, debugBundleNoteError);
+                    debugBundleBusy, debugBundleNote, debugBundleNoteError, distressActive);
             kickReasonField = sf.kickReasonField;
         } else if (tab == TAB_HOST) {
             String hostSt = snap == null || snap.status == null ? "" : snap.status.state;
@@ -1285,8 +1289,15 @@ public final class MultiplayerMenuUI {
             return;
         }
         if (MultiplayerInSessionView.BTN_DISTRESS_BEACON.equals(id)) {
-            try { MapPingController.get().sendLocalPing(Global.getSector(), MultiplayerSession.get(), true, ""); }
-            catch (RuntimeException ignored) {}
+            try {
+                MapPingController pings = MapPingController.get();
+                if (pings.isLocalDistressActive(System.currentTimeMillis())) {
+                    pings.clearLocalDistress();
+                } else {
+                    pings.sendLocalPing(Global.getSector(), MultiplayerSession.get(), true, "");
+                }
+            } catch (RuntimeException ignored) {}
+            buildOverlayContents();
             return;
         }
         if (MultiplayerInSessionView.BTN_DEBUG_BUNDLE.equals(id)) {
@@ -1485,6 +1496,7 @@ public final class MultiplayerMenuUI {
             MultiplayerConfig hcfg = MultiplayerConfig.get();
             boolean newGame = NEW_GAME.equals(selectedSave);
             pendingHostNewGame = newGame;
+            pendingHostSaveName = newGame ? "" : clean(selectedSave).trim();
             String pw = hostRequirePassword ? clean(hostPassword) : "";
             helper.hostStart(name, hostName, selectedSave, hostPublic, pw, version, hostPvp, hostMaxPlayers,
                     hcfg.hostSharedRadar, hcfg.hostSharedSurveys, hcfg.hostLootSplit, newGame);
@@ -1494,6 +1506,8 @@ public final class MultiplayerMenuUI {
 
     private void stopHosting() {
         if (helper != null) helper.hostStop();
+        pendingHostNewGame = false;
+        pendingHostSaveName = "";
         hostedRoomCode = "";
         hostNote = "Stopping...";
         hostNoteError = false;
@@ -1608,6 +1622,7 @@ public final class MultiplayerMenuUI {
                 applyHostConnection(r);
                 if (pendingHostNewGame) {
                     pendingHostNewGame = false;
+                    pendingHostSaveName = "";
                     HostNewGameFlow.beginHeldNewGame();
                     finishCloseOverlay();
                     if (!DirectSaveLoader.triggerVanillaNewGame(attachedTo)) {
@@ -1617,9 +1632,26 @@ public final class MultiplayerMenuUI {
                         hostNote = "Could not open New Game. Please click New Game on the main menu.";
                         hostNoteError = true;
                     }
+                } else {
+                    String targetSave = !clean(r.saveName).trim().isEmpty()
+                            ? clean(r.saveName).trim()
+                            : clean(pendingHostSaveName).trim();
+                    pendingHostSaveName = "";
+                    if (Global.getCurrentState() == GameState.TITLE && !targetSave.isEmpty()) {
+                        if (!saveExistsNow(targetSave)) {
+                            hostNote = MISSING_SAVE_NOTE;
+                            hostNoteError = true;
+                        } else if (DirectSaveLoader.loadSave(targetSave)) {
+                            finishCloseOverlay();
+                        } else {
+                            hostNote = "Hosting started. Please load \"" + targetSave + "\" from the main menu.";
+                            hostNoteError = false;
+                        }
+                    }
                 }
             } else {
                 pendingHostNewGame = false;
+                pendingHostSaveName = "";
                 hostNote = r.error == null || r.error.isEmpty() ? "Could not start hosting." : r.error;
                 hostNoteError = true;
             }

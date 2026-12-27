@@ -3,7 +3,6 @@ package com.makethefuture.multiplayer;
 import java.awt.Color;
 import java.util.List;
 
-import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.ui.CustomPanelAPI;
 import com.fs.starfarer.api.ui.CutStyle;
 import com.fs.starfarer.api.ui.Fonts;
@@ -96,7 +95,7 @@ final class MultiplayerHostView {
 
         // Row 0: Start a new campaign
         boolean newSel = MultiplayerMenuUI.NEW_GAME.equals(selectedSave);
-        CustomPanelAPI newRow = Global.getSettings().createCustom(rowW, 64f, null);
+        CustomPanelAPI newRow = MultiplayerMenuShared.createForwardingCustom(rowW, 64f);
         CustomPanelAPI newBox = MultiplayerMenuShared.createInnerPane(newRow, 0f, 0f, rowW, 64f, newSel);
         MultiplayerMenuShared.addRowHitArea(newBox, SAVE_PREFIX + MultiplayerMenuUI.NEW_GAME, rowW, 64f, newSel);
         MultiplayerMenuShared.addPortraitOrEmblem(newBox, MultiplayerMenuUI.EMBLEM_SPRITE, 12f, 13f, 38f);
@@ -109,7 +108,7 @@ final class MultiplayerHostView {
         if (saves != null && !saves.isEmpty()) {
             for (MultiplayerHelperClient.Save s : saves) {
                 boolean sel = s.name.equals(selectedSave);
-                CustomPanelAPI sRow = Global.getSettings().createCustom(rowW, 60f, null);
+                CustomPanelAPI sRow = MultiplayerMenuShared.createForwardingCustom(rowW, 60f);
                 CustomPanelAPI sBox = MultiplayerMenuShared.createInnerPane(sRow, 0f, 0f, rowW, 60f, sel);
                 MultiplayerMenuShared.addRowHitArea(sBox, SAVE_PREFIX + s.name, rowW, 60f, sel);
                 MultiplayerMenuShared.addPortraitOrEmblem(sBox, s.portrait, 12f, 10f, 40f);
@@ -123,7 +122,7 @@ final class MultiplayerHostView {
                 list.addCustom(sRow, 6f);
             }
         } else {
-            CustomPanelAPI emptyWrap = Global.getSettings().createCustom(rowW, 74f, null);
+            CustomPanelAPI emptyWrap = MultiplayerMenuShared.createForwardingCustom(rowW, 74f);
             CustomPanelAPI emptyBox = MultiplayerMenuShared.createInnerPane(emptyWrap, 0f, 0f, rowW, 70f, false);
             TooltipMakerAPI et = emptyBox.createUIElement(rowW - 24f, 60f, false);
             et.addPara("Saved Campaigns", MultiplayerMenuShared.COL_HEAD_TEXT, 4f);
@@ -160,7 +159,7 @@ final class MultiplayerHostView {
         String summary = "Up to " + hostMaxPlayers + " players - " + (hostPvp ? "Co-op & duels" : "Co-op only")
                 + " - " + (cfg.hostLootSplit ? "Shared loot" : "Host keeps loot");
         float rulesCardH = showMoreSettings ? 268f : 122f;
-        CustomPanelAPI rulesWrap = Global.getSettings().createCustom(rw - 4f, rulesCardH, null);
+        CustomPanelAPI rulesWrap = MultiplayerMenuShared.createForwardingCustom(rw - 4f, rulesCardH);
         CustomPanelAPI rulesBox = MultiplayerMenuShared.createInnerPane(rulesWrap, 0f, 0f, rw - 4f, rulesCardH - 4f, false);
         float innerRw = rw - 28f;
         TooltipMakerAPI rgt = rulesBox.createUIElement(innerRw, rulesCardH - 16f, false);
@@ -190,7 +189,7 @@ final class MultiplayerHostView {
         }
 
         if (!helperOnline) {
-            CustomPanelAPI offWrap = Global.getSettings().createCustom(rw - 4f, 78f, null);
+            CustomPanelAPI offWrap = MultiplayerMenuShared.createForwardingCustom(rw - 4f, 78f);
             CustomPanelAPI offBox = MultiplayerMenuShared.createInnerPane(offWrap, 0f, 0f, rw - 4f, 74f, false);
             TooltipMakerAPI ot = offBox.createUIElement(rw - 26f, 64f, false);
             ot.addPara("Multiplayer Helper Required", Misc.getNegativeHighlightColor(), 2f);

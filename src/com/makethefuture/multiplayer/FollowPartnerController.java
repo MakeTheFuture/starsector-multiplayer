@@ -166,6 +166,24 @@ public final class FollowPartnerController {
         return dx * dx + dy * dy <= r * r;
     }
 
+    /**
+     * Transitions out of cross-system autopilot back into same-system self-steered Follow once
+     * the follower arrives in the partner's location (e.g. after a Transverse Jump / jump point).
+     * Restores selfSteeredFollow so clearing the vanilla jump-point course does not cancel Follow.
+     */
+    public void finishCrossSystemRouting(SectorAPI sector) {
+        routingCrossSystem = false;
+        laidInTarget = null;
+        lastSetDestination = null;
+        selfSteeredFollow = true;
+        courseFollow = false;
+        try {
+            if (sector != null && sector.getCampaignUI() != null) {
+                sector.getCampaignUI().clearLaidInCourse();
+            }
+        } catch (RuntimeException ignored) {}
+    }
+
     /** Pure: may this follow end because no vanilla course points at the partner any more? */
     public static boolean shouldStopForMissingCourse(boolean selfSteered, SectorEntityToken courseTarget) {
         if (!selfSteered) return true;
@@ -508,16 +526,16 @@ public final class FollowPartnerController {
                     currentTetherTarget = null;
                 } else if (myLoc == partnerLoc && (pf == null || !pf.isAlive())) {
                     // Same location, waiting a frame for partner fleet mirror to materialize after jump
-                    routingCrossSystem = false;
-                    laidInTarget = null;
+                    if (routingCrossSystem) {
+                        finishCrossSystemRouting(sector);
+                    } else {
+                        laidInTarget = null;
+                    }
                     currentTetherTarget = null;
                 } else if (myLoc == partnerLoc && pf != null && pf.isAlive()) {
                     // Same location: clear any cross-system autopilot and steer directly to partner.
                     if (routingCrossSystem) {
-                        routingCrossSystem = false;
-                        laidInTarget = null;
-                        lastSetDestination = null;
-                        try { if (sector.getCampaignUI() != null) sector.getCampaignUI().clearLaidInCourse(); } catch (RuntimeException ignored) {}
+                        finishCrossSystemRouting(sector);
                     }
                     currentTetherTarget = pf;
                     // Same-system follow draws only our dashed follow line: drop a vanilla course still

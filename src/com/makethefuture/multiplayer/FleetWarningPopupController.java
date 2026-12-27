@@ -115,7 +115,14 @@ public final class FleetWarningPopupController {
     }
 
     public static boolean overCapacity(float used, float max) {
-        return used > max * OVER_CAPACITY_FACTOR;
+        return max > 0f && used > max * OVER_CAPACITY_FACTOR;
+    }
+
+    /** Pure: true when a rider just joined (0->1 or N->N+1) or we are still inside the join settle grace window. */
+    public static boolean shouldSeedWarningsOnJoin(boolean hostHadRiders, int lastRiderCount,
+                                                   int currentRiderCount, long nowMs, long graceUntilMs) {
+        if (currentRiderCount <= 0) return false;
+        return !hostHadRiders || currentRiderCount > lastRiderCount || nowMs < graceUntilMs;
     }
 
     /** Evaluates every warning condition. Returns kind -> tripped, in vanilla check order. */
@@ -221,7 +228,10 @@ public final class FleetWarningPopupController {
     private boolean riderHelpSuppressed = false;
     private boolean riderHelpWasEnabled = true;
     private long lastCheckMs = 0L;
+    public static final long RIDER_JOIN_GRACE_MS = 3000L;
     private boolean hostHadRiders = false;
+    private int lastRiderCount = 0;
+    private long riderJoinGraceUntilMs = 0L;
     private int overCargoTicks = 0;
 
     public synchronized boolean isPopupPauseVote() { return popupPauseVote; }
@@ -299,27 +309,44 @@ public final class FleetWarningPopupController {
             fired.clear();
             accidentReportPending = false;
             hostHadRiders = false;
+            lastRiderCount = 0;
+            riderJoinGraceUntilMs = 0L;
             overCargoTicks = 0;
             return;
         }
-        boolean ridersJustJoined = !hostHadRiders;
+        boolean ridersJustJoined = !hostHadRiders || riders.size() > lastRiderCount;
+        if (ridersJustJoined) {
+            riderJoinGraceUntilMs = Math.max(riderJoinGraceUntilMs, now + RIDER_JOIN_GRACE_MS);
+        }
         if (now - lastCheckMs < 500L) return;
         lastCheckMs = now;
         CampaignFleetAPI fleet = sector.getPlayerFleet();
         if (fleet == null) return;
+        boolean inJoinGrace = shouldSeedWarningsOnJoin(hostHadRiders, lastRiderCount, riders.size(), now, riderJoinGraceUntilMs);
         hostHadRiders = true;
+        lastRiderCount = riders.size();
         FleetSnapshot snap = snapshot(sector, fleet);
         Map<String, Boolean> conditions = evaluate(snap);
-        if (ridersJustJoined) {
-            // A rider joined or rejoined: warnings already active on the Host are not new, so seed them
-            // as already fired instead of re-broadcasting them.
+        if (inJoinGrace) {
+            // A rider joined or rejoined: seed already-active warnings (and any transient capacity dips
+            // while ships/mirrors settle) as already fired instead of broadcasting spurious pop-ups.
             int seeded = 0;
             for (Map.Entry<String, Boolean> e : conditions.entrySet()) {
                 if (Boolean.TRUE.equals(e.getValue()) && fired.add(e.getKey())) seeded++;
             }
             if (Boolean.TRUE.equals(conditions.get(KIND_OVER_CARGO))) overCargoTicks = OVER_CARGO_CONFIRM_TICKS;
-            log.info("Multiplayer: fleet warning tracker seeded on rider join activeWarnings=" + seeded
-                    + " riders=" + riders.size());
+            if (ridersJustJoined) {
+                log.info("Multiplayer: fleet warning tracker seeded on rider join activeWarnings=" + seeded
+                        + " riders=" + riders.size());
+            }
+        }
+        // Do not broadcast fresh over-capacity warnings while an encounter/interaction dialog is open.
+        CampaignUIAPI ui = sector.getCampaignUI();
+        boolean inDialog = ui != null && ui.getCurrentInteractionDialog() != null;
+        if (inDialog) {
+            conditions.put(KIND_OVER_CARGO, Boolean.FALSE);
+            conditions.put(KIND_OVER_FUEL, Boolean.FALSE);
+            conditions.put(KIND_OVER_CREW, Boolean.FALSE);
         }
         // OVER_CARGO must hold for 2 consecutive checks so a one-tick capacity dip never fires it.
         if (Boolean.TRUE.equals(conditions.get(KIND_OVER_CARGO))) {

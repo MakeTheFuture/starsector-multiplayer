@@ -113,6 +113,8 @@ public final class NativeTradeSession {
     private static final Map<Class<?>, MethodHandle> refreshHandleCache = new HashMap<Class<?>, MethodHandle>();
     private static final Map<Class<?>, MethodHandle> updateGridSizeCache = new HashMap<Class<?>, MethodHandle>();
     private static final Map<Class<?>, MethodHandle> updatePositionsCache = new HashMap<Class<?>, MethodHandle>();
+    private static final Map<Class<?>, MethodHandle> updateFilteredCargoCache = new HashMap<Class<?>, MethodHandle>();
+    private static MethodHandle updateCargoViewsHandle = null;
 
     private NativeTradeSession() {}
 
@@ -394,8 +396,14 @@ public final class NativeTradeSession {
                 tr.sendLiveInventorySnapshot(myOpenInventorySnapshot, out);
             }
 
+            // Check whether the player is currently holding a cargo stack on their mouse cursor.
+            // While a stack is mid-drag, Starsector has temporarily removed it from its grid into
+            // CargoTransferHandler.getPickedUpStack(). Polling grids or mutating bought/sold/cargo
+            // mid-drag would emit phantom TRADE_DELTAs and double stacks when the player drops!
+            boolean draggingCargo = isLocalCargoDragInProgress();
+
             // 2. Populate partner's full live inventory into top Cargo + Fleet tabs when received
-            if (tr.consumeLivePartnerInventoryDirty()) {
+            if (shouldReconcileRemoteTradeUpdate(draggingCargo) && tr.consumeLivePartnerInventoryDirty()) {
                 applyPartnerInventorySnapshot(pf, activeSubCargo, tr.getLivePartnerInventory(),
                         tr.getLiveMyOffer(), tr.getLivePartnerOffer());
                 syncNativeTransferHandler(tr.getLiveMyOffer(), tr.getLivePartnerOffer());
@@ -409,7 +417,7 @@ public final class NativeTradeSession {
             }
 
             // 4. Apply any incoming remote TRADE_DELTA to both grids, sync native Confirm/Abort, and redraw live
-            if (tr.consumeLiveRemoteDeltaDirty()) {
+            if (shouldReconcileRemoteTradeUpdate(draggingCargo) && tr.consumeLiveRemoteDeltaDirty()) {
                 reconcileGridsToOffers(pf, activeSubCargo, tr.getLiveMyOffer(), tr.getLivePartnerOffer());
                 syncNativeTransferHandler(tr.getLiveMyOffer(), tr.getLivePartnerOffer());
                 lastObservedMyGive = tr.getLiveMyOffer().copy();
@@ -417,21 +425,25 @@ public final class NativeTradeSession {
                 refreshNativeTradeGrids();
             }
 
-            // 5. Detect local drags in Cargo or Fleet tab and stream TRADE_DELTA
-            Bundle[] observed = readCurrentOffersFromGrids(pf, activeSubCargo);
-            Bundle curMyGive = observed[0];
-            Bundle curTheirGive = observed[1];
-            Set<String> changedKeys = diffBundleKeys(lastObservedMyGive, curMyGive, lastObservedTheirGive, curTheirGive);
-            if (shouldSyncTransferHandlerOnLocalChange(!changedKeys.isEmpty())) {
-                if (!tr.getLiveWarningMessage().isEmpty()) tr.setLiveWarningMessage("");
-                lastObservedMyGive = curMyGive.copy();
-                lastObservedTheirGive = curTheirGive.copy();
-                boolean isHost = false;
-                try { isHost = MultiplayerSession.get().isHostSide(); } catch (RuntimeException ignored) {}
-                tr.updateLiveTwoWayState(curMyGive, curTheirGive, changedKeys, isHost, out);
-                // 0.10.1: Always sync Starsector's native CargoTransferHandler on the giver side too so
-                // native Confirm (G) and Abort appear immediately regardless of how items were staged.
-                syncNativeTransferHandler(tr.getLiveMyOffer(), tr.getLivePartnerOffer());
+            // 5. Detect settled local drags in Cargo or Fleet tab and stream TRADE_DELTA (never mid-drag!)
+            if (shouldPollLocalTradeOffers(draggingCargo)) {
+                Bundle[] observed = readCurrentOffersFromGrids(pf, activeSubCargo);
+                Bundle curMyGive = observed[0];
+                Bundle curTheirGive = observed[1];
+                Set<String> changedKeys = diffBundleKeys(lastObservedMyGive, curMyGive, lastObservedTheirGive, curTheirGive);
+                if (shouldSyncTransferHandlerOnLocalChange(!changedKeys.isEmpty())) {
+                    if (!tr.getLiveWarningMessage().isEmpty()) tr.setLiveWarningMessage("");
+                    lastObservedMyGive = curMyGive.copy();
+                    lastObservedTheirGive = curTheirGive.copy();
+                    boolean isHost = false;
+                    try { isHost = MultiplayerSession.get().isHostSide(); } catch (RuntimeException ignored) {}
+                    tr.updateLiveTwoWayState(curMyGive, curTheirGive, changedKeys, isHost, out);
+                    // Enforce strict item conservation across both grids and overwrite bought/sold
+                    // to exact authoritative counts so no stack can ever double.
+                    reconcileGridsToOffers(pf, activeSubCargo, tr.getLiveMyOffer(), tr.getLivePartnerOffer());
+                    syncNativeTransferHandler(tr.getLiveMyOffer(), tr.getLivePartnerOffer());
+                    refreshNativeTradeGrids();
+                }
             }
 
             // 6. Keep Colony Info hidden and native Confirm/Abort synced on both giver and receiver
@@ -694,10 +706,11 @@ public final class NativeTradeSession {
             if (meta == null) continue;
             double myBase = myBaselineItems.containsKey(k) ? myBaselineItems.get(k).doubleValue() : 0.0;
             double partnerBase = partnerBaselineItems.containsKey(k) ? partnerBaselineItems.get(k).doubleValue() : 0.0;
-            double mg = myGiveMap.containsKey(k) ? Math.min(myBase, myGiveMap.get(k).doubleValue()) : 0.0;
-            double tg = theirGiveMap.containsKey(k) ? Math.min(partnerBase, theirGiveMap.get(k).doubleValue()) : 0.0;
-            double targetTop = Math.max(0.0, partnerBase - tg + mg);
-            double targetBot = Math.max(0.0, myBase - mg + tg);
+            double mgRaw = myGiveMap.containsKey(k) ? myGiveMap.get(k).doubleValue() : 0.0;
+            double tgRaw = theirGiveMap.containsKey(k) ? theirGiveMap.get(k).doubleValue() : 0.0;
+            double[] targets = computeReconciledItemTargets(myBase, partnerBase, mgRaw, tgRaw);
+            double targetTop = targets[0];
+            double targetBot = targets[1];
             double curTop = curTopItems.containsKey(k) ? curTopItems.get(k).doubleValue() : 0.0;
             double curBot = curBotItems.containsKey(k) ? curBotItems.get(k).doubleValue() : 0.0;
             adjustItemQty(subCargo, meta, targetTop - curTop);
@@ -907,13 +920,69 @@ public final class NativeTradeSession {
      * Fleet tab ({@code GenericGridViewContent}) using only {@code java.lang.invoke.MethodHandles}
      * (zero {@code java.lang.reflect}). Safe no-op if a future game version changes internal classes.
      */
+    /**
+     * Pure: computes idempotent exact target item quantities {@code {targetTop, targetBot}} from baselines
+     * and authoritative offers. Clamps offers to baselines so repeated or malformed updates never double items.
+     */
+    public static double[] computeReconciledItemTargets(double myBase, double partnerBase,
+                                                        double myGiveRaw, double theirGiveRaw) {
+        double safeMyBase = Math.max(0.0, myBase);
+        double safePartnerBase = Math.max(0.0, partnerBase);
+        double mg = Math.max(0.0, Math.min(safeMyBase, myGiveRaw));
+        double tg = Math.max(0.0, Math.min(safePartnerBase, theirGiveRaw));
+        return new double[] {
+                Math.max(0.0, safePartnerBase - tg + mg),
+                Math.max(0.0, safeMyBase - mg + tg)
+        };
+    }
+
+    /** Pure: never poll grids or emit TRADE_DELTA while the player holds a cargo stack on their cursor. */
+    public static boolean shouldPollLocalTradeOffers(boolean hasPickedUpStack) {
+        return !hasPickedUpStack;
+    }
+
+    /** Pure: defer reconciling incoming remote TRADE_DELTA / snapshots until any local cursor drag settles. */
+    public static boolean shouldReconcileRemoteTradeUpdate(boolean hasPickedUpStack) {
+        return !hasPickedUpStack;
+    }
+
+    private static boolean isLocalCargoDragInProgress() {
+        try {
+            Object core = findActiveCoreTradeUi();
+            Object handler = getNativeTransferHandler(core);
+            return hasPickedUpCargoStack(handler);
+        } catch (Throwable t) {
+            logHookErrorOnce("drag_check", "isLocalCargoDragInProgress", t);
+            return false;
+        }
+    }
+
     public static void refreshNativeTradeGrids() {
         try {
+            // Rebuild filtered cargo views on TradePanelV2 (campaign.ui.E) first so active filter tabs
+            // (Resources / Ship weapons / Other) immediately pick up remote adds/removals.
+            Object core = findActiveCoreTradeUi();
+            if (core != null) {
+                invokeUpdateCargoViews(core);
+            }
             UIPanelAPI screen = Global.getSettings().getScreenPanel();
             if (screen == null) return;
             IdentityHashMap<Object, Boolean> visited = new IdentityHashMap<Object, Boolean>();
             walkAndRefresh(screen, visited, 0);
         } catch (Throwable ignored) {}
+    }
+
+    private static void invokeUpdateCargoViews(Object core) {
+        if (core == null) return;
+        try {
+            if (updateCargoViewsHandle == null) {
+                updateCargoViewsHandle = MethodHandles.publicLookup().findVirtual(
+                        core.getClass(), "updateCargoViews", MethodType.methodType(void.class));
+            }
+            updateCargoViewsHandle.invoke(core);
+        } catch (Throwable t) {
+            logHookErrorOnce("update_cargo_views", "updateCargoViews", t);
+        }
     }
 
     private static void walkAndRefresh(Object comp, IdentityHashMap<Object, Boolean> visited, int depth) {
@@ -922,6 +991,10 @@ public final class NativeTradeSession {
         Class<?> cls = comp.getClass();
         String name = cls.getName();
 
+        if ("com.fs.starfarer.campaign.ui.G".equals(name)) {
+            invokeNoArgVoid(comp, cls, "updateFilteredCargo", updateFilteredCargoCache);
+            invokeNoArgVoid(comp, cls, "updateGridSize", updateGridSizeCache);
+        }
         if ("com.fs.starfarer.campaign.ui.trade.CargoDataGridView".equals(name)) {
             invokeNoArgVoid(comp, cls, "clearChildren", refreshHandleCache);
             return;
@@ -1374,9 +1447,10 @@ public final class NativeTradeSession {
 
     private static void populateCargoFromBundle(CargoAPI target, Bundle b) {
         if (target == null || b == null) return;
-        long cash = b.credits();
+        Bundle norm = PartnerTradeController.normalizeAuthoritativeOffer(b);
+        long cash = norm.credits();
         if (cash > 0L) setCashQtyExact(target, cash);
-        for (Entry e : b.entries) {
+        for (Entry e : norm.entries) {
             if (e == null || e.kind != 'i' || e.count <= 0) continue;
             adjustItemQty(target, e, e.count);
         }

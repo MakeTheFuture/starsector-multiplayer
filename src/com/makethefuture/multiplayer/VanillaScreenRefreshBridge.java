@@ -3,6 +3,7 @@ package com.makethefuture.multiplayer;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -13,7 +14,9 @@ import com.fs.starfarer.api.campaign.CoreUIAPI;
 import com.fs.starfarer.api.campaign.CoreUITabId;
 import com.fs.starfarer.api.campaign.InteractionDialogAPI;
 import com.fs.starfarer.api.campaign.OptionPanelAPI;
+import com.fs.starfarer.api.campaign.TextPanelAPI;
 import com.fs.starfarer.api.campaign.econ.SubmarketAPI;
+import com.fs.starfarer.api.ui.LabelAPI;
 
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.Surface;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.TabId;
@@ -163,9 +166,61 @@ public final class VanillaScreenRefreshBridge {
         return sub instanceof SubmarketAPI ? (SubmarketAPI) sub : null;
     }
 
+    /** Selects a specific SubmarketAPI on an open vanilla Market Trade screen (com.fs.starfarer.campaign.ui.trade.F). */
+    public static boolean selectSubmarket(CampaignUIAPI ui, SubmarketAPI submarket) {
+        if (ui == null || submarket == null || ui.getCore2() == null) return false;
+        Object tab = invokeZeroArg(ui.getCore2(), "getCurrentTab");
+        if (tab == null) return false;
+        return invokeOneArg(tab, "setSubmarketTradedWith", submarket);
+    }
+
+    /**
+     * Scrapes live dialogue paragraphs from vanilla TextPanelAPI (com.fs.starfarer.ui.newui.c)
+     * via public MethodHandles: getScroller() -> getContentContainer() -> getChildrenCopy() -> LabelAPI.getText().
+     * Preserves the most recent maxParagraphs entries when long dialogues exceed the wire cap.
+     */
+    public static List<String> scrapeTextPanelParagraphs(TextPanelAPI textPanel, int maxParagraphs) {
+        List<String> all = new ArrayList<String>();
+        if (textPanel == null || maxParagraphs <= 0) return all;
+        try {
+            Object scroller = invokeZeroArg(textPanel, "getScroller");
+            Object root = scroller != null ? invokeZeroArg(scroller, "getContentContainer") : null;
+            if (root == null) root = scroller != null ? scroller : textPanel;
+            collectLabelText(root, all, 0);
+        } catch (Throwable e) {
+            log.debug("Multiplayer: TextPanelAPI scrape skipped: " + e.getMessage());
+        }
+        if (all.size() > maxParagraphs) {
+            return new ArrayList<String>(all.subList(all.size() - maxParagraphs, all.size()));
+        }
+        return all;
+    }
+
+    private static void collectLabelText(Object node, List<String> out, int depth) {
+        if (node == null || depth > 4) return;
+        if (node instanceof LabelAPI) {
+            String t = ((LabelAPI) node).getText();
+            if (t != null) {
+                String trimmed = t.trim();
+                if (!trimmed.isEmpty()) out.add(trimmed);
+            }
+            return;
+        }
+        Object childrenObj = invokeZeroArg(node, "getChildrenCopy");
+        if (!(childrenObj instanceof List<?>)) {
+            childrenObj = invokeZeroArg(node, "getChildrenCopy2");
+        }
+        if (childrenObj instanceof List<?>) {
+            for (Object child : (List<?>) childrenObj) {
+                collectLabelText(child, out, depth + 1);
+            }
+        }
+    }
+
     /**
      * Annotates an option on a native vanilla OptionPanelAPI with inline player suggestion tags
      * (e.g. "Open the comm directory [Player 2]") without any custom UI or GL containers.
+     * Passing non-null extraTooltip updates (or restores) the option tooltip; null leaves it unchanged.
      */
     public static boolean annotateNativeDialogOption(InteractionDialogAPI dialog, Object optionId,
             String annotatedLabel, String extraTooltip) {
@@ -173,8 +228,8 @@ public final class VanillaScreenRefreshBridge {
         OptionPanelAPI opts = dialog.getOptionPanel();
         if (opts == null || !opts.hasOption(optionId)) return false;
         opts.setOptionText(annotatedLabel, optionId);
-        if (extraTooltip != null && !extraTooltip.isEmpty()) {
-            opts.setTooltip(optionId, extraTooltip);
+        if (extraTooltip != null) {
+            opts.setTooltip(optionId, extraTooltip.isEmpty() ? null : extraTooltip);
         }
         return true;
     }
@@ -228,6 +283,9 @@ public final class VanillaScreenRefreshBridge {
     private static MethodHandle findZeroArgObjectHandle(Class<?> cls, String methodName) {
         // Known vanilla CoreUI/Refit/Fleet getter return classes (obf or API)
         String[] knownReturnClasses = new String[] {
+            "com.fs.starfarer.ui.O00o",
+            "com.fs.starfarer.ui.O00o$Oo",
+            "com.fs.starfarer.api.ui.ScrollPanelAPI",
             "com.fs.starfarer.api.ui.UIPanelAPI",
             "com.fs.starfarer.coreui.j",
             "com.fs.starfarer.coreui.refit.Objectsuper",
