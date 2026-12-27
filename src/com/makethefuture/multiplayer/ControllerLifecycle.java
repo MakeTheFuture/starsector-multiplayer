@@ -32,6 +32,7 @@ public final class ControllerLifecycle {
     }
 
     private static final List<Entry> ENTRIES = Collections.unmodifiableList(Arrays.asList(
+            new Entry("HumanPortraitBadgeController", s -> HumanPortraitBadgeController.onLoad(), null, null),
             new Entry("NativeTradeSession", s -> { if (s != null) NativeTradeSession.cleanupAllLeaks(s); },
                     s -> { if (s != null) NativeTradeSession.cleanupAllLeaks(s); }, null),
             new Entry("PartnerFleetController", s -> { if (s != null) PartnerFleetController.removeLeftovers(s); },
@@ -106,15 +107,25 @@ public final class ControllerLifecycle {
 
     /** Runs pre-save cleanup across all registered controllers. */
     public static void beforeSaveAll(SectorAPI sector) {
-        for (Entry e : ENTRIES) {
-            if (e.beforeSave != null) e.beforeSave.run(sector);
+        HumanPortraitBadgeController.beforeSave(sector);
+        try {
+            for (Entry e : ENTRIES) {
+                if (e.beforeSave != null) e.beforeSave.run(sector);
+            }
+        } finally {
+            // Other save hooks may replace or restore captains; leave every portrait unbadged.
+            HumanPortraitBadgeController.beforeSave(sector);
         }
     }
 
     /** Restores transient state after a save completes or fails. */
     public static void afterSaveAll() {
-        for (Entry e : ENTRIES) {
-            if (e.afterSave != null) e.afterSave.run();
+        try {
+            for (Entry e : ENTRIES) {
+                if (e.afterSave != null) e.afterSave.run();
+            }
+        } finally {
+            HumanPortraitBadgeController.afterSave();
         }
     }
 }

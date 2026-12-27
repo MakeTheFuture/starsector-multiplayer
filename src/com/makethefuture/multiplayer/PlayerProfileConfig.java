@@ -250,11 +250,11 @@ public final class PlayerProfileConfig {
     /** Saves only the two public profile fields. Returns the saved profile, or the previous one if writing fails. */
     public static synchronized Profile save(String displayName, String portraitPath) {
         Profile previous = get();
-        Profile next = new Profile(sanitizeDisplayName(displayName, localCaptainName(), null), safePortrait(portraitPath));
+        Profile next = new Profile(sanitizeDisplayName(displayName, localCaptainName(), null), safePortrait(HumanPortraitBadgeController.unwrapOriginalPath(portraitPath)));
         try {
             JSONObject o = new JSONObject();
             o.put("displayName", next.displayName);
-            o.put("portraitPath", next.portraitPath);
+            o.put("portraitPath", HumanPortraitBadgeController.unwrapOriginalPath(next.portraitPath));
             Global.getSettings().writeTextFileToCommon(FILE, o.toString(2));
             current = next;
             loaded = true;
@@ -274,7 +274,7 @@ public final class PlayerProfileConfig {
     public static MultiplayerMessage encode(String type, Profile p) {
         MultiplayerMessage m = new MultiplayerMessage(type);
         m.put("displayName", p.displayName);
-        m.put("portraitPath", p.portraitPath);
+        m.put("portraitPath", HumanPortraitBadgeController.unwrapOriginalPath(p.portraitPath));
         return m;
     }
 
@@ -295,7 +295,7 @@ public final class PlayerProfileConfig {
             String last = sp > 0 ? clean.substring(sp + 1) : "";
             person.setName(new FullName(first, last, gender));
         }
-        if (isAllowedPortrait(portrait) && !portrait.equals(person.getPortraitSprite())) {
+        if (isAllowedPortrait(portrait) && !portrait.equals(HumanPortraitBadgeController.originalPath(person))) {
             person.setPortraitSprite(portrait);
         }
     }
@@ -309,7 +309,7 @@ public final class PlayerProfileConfig {
         String name = cleanDisplayName(canonicalName);
         if (name.isEmpty()) name = p.displayName;
         CharacterDataAPI data = sector.getCharacterData();
-        if (data != null && !p.portraitPath.equals(person.getPortraitSprite())) {
+        if (data != null && !p.portraitPath.equals(HumanPortraitBadgeController.originalPath(person))) {
             data.setPortraitName(p.portraitPath);
         }
         applyToPerson(person, name, p.portraitPath);

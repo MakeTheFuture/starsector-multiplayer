@@ -234,7 +234,7 @@ public final class ContactsAndWorldManagersController {
             cp.rankId = p.getRankId() == null ? "" : p.getRankId();
             cp.postId = p.getPostId() == null ? "" : p.getPostId();
             cp.factionId = (p.getFaction() != null && p.getFaction().getId() != null) ? p.getFaction().getId() : "";
-            cp.portrait = p.getPortraitSprite() == null ? "" : p.getPortraitSprite();
+            cp.portrait = HumanPortraitBadgeController.originalPath(p) == null ? "" : HumanPortraitBadgeController.originalPath(p);
             cp.importance = p.getImportance() == null ? "" : p.getImportance().name();
             cp.hidden = entry.isHidden();
             cp.relToPlayer = p.getRelToPlayer() != null ? p.getRelToPlayer().getRel() : 0f;
@@ -292,7 +292,7 @@ public final class ContactsAndWorldManagersController {
                 if (!cp.rankId.isEmpty()) p.setRankId(cp.rankId);
                 if (!cp.postId.isEmpty()) p.setPostId(cp.postId);
                 if (!cp.factionId.isEmpty()) p.setFaction(cp.factionId);
-                if (!cp.portrait.isEmpty()) p.setPortraitSprite(cp.portrait);
+                if (!cp.portrait.isEmpty()) p.setPortraitSprite(HumanPortraitBadgeController.unwrapOriginalPath(cp.portrait));
                 if (!cp.importance.isEmpty()) {
                     try { p.setImportance(PersonImportance.valueOf(cp.importance)); } catch (RuntimeException ignored) {}
                 }
@@ -363,7 +363,7 @@ public final class ContactsAndWorldManagersController {
             rec.rankId = p.getRankId() == null ? "" : p.getRankId();
             rec.postId = p.getPostId() == null ? "" : p.getPostId();
             rec.factionId = (p.getFaction() != null && p.getFaction().getId() != null) ? p.getFaction().getId() : "";
-            rec.portrait = p.getPortraitSprite() == null ? "" : p.getPortraitSprite();
+            rec.portrait = HumanPortraitBadgeController.originalPath(p) == null ? "" : HumanPortraitBadgeController.originalPath(p);
             rec.importance = p.getImportance() == null ? "" : p.getImportance().name();
             rec.relToPlayer = p.getRelToPlayer() != null ? p.getRelToPlayer().getRel() : 0f;
             if (p.getTags() != null && !p.getTags().isEmpty()) {
@@ -472,7 +472,7 @@ public final class ContactsAndWorldManagersController {
         if (!rec.rankId.isEmpty()) p.setRankId(rec.rankId);
         if (!rec.postId.isEmpty()) p.setPostId(rec.postId);
         if (!rec.factionId.isEmpty()) p.setFaction(rec.factionId);
-        if (!rec.portrait.isEmpty()) p.setPortraitSprite(rec.portrait);
+        if (!rec.portrait.isEmpty()) p.setPortraitSprite(HumanPortraitBadgeController.unwrapOriginalPath(rec.portrait));
         if (!rec.importance.isEmpty()) {
             try { p.setImportance(PersonImportance.valueOf(rec.importance)); } catch (RuntimeException ignored) {}
         }

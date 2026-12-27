@@ -577,7 +577,7 @@ public final class WorldStateSyncController {
         String id = p.getId() == null ? "" : p.getId();
         String name = p.getNameString() == null ? "" : p.getNameString();
         String aiCore = p.getAICoreId() == null ? "" : p.getAICoreId();
-        String portrait = p.getPortraitSprite() == null ? "" : p.getPortraitSprite();
+        String portrait = HumanPortraitBadgeController.originalPath(p) == null ? "" : HumanPortraitBadgeController.originalPath(p);
         StringBuilder skills = new StringBuilder();
         try {
             MutableCharacterStatsAPI stats = p.getStats();
@@ -1117,7 +1117,7 @@ public final class WorldStateSyncController {
                     reuse.setName(new FullName(first, last, FullName.Gender.ANY));
                 }
                 if (!as.aiCoreId.isEmpty()) reuse.setAICoreId(as.aiCoreId);
-                if (!as.portrait.isEmpty()) reuse.setPortraitSprite(as.portrait);
+                if (!as.portrait.isEmpty()) reuse.setPortraitSprite(HumanPortraitBadgeController.unwrapOriginalPath(as.portrait));
                 if (m.getFactionId() != null) reuse.setFaction(m.getFactionId());
             }
             if (reuse != null) {

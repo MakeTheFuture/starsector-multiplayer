@@ -1119,7 +1119,7 @@ public final class NativeTradeSession {
         String sprite = null;
         try {
             PersonAPI c = partnerFleet == null ? null : partnerFleet.getCommander();
-            if (c != null) sprite = c.getPortraitSprite();
+            if (c != null) sprite = HumanPortraitBadgeController.originalPath(c);
         } catch (RuntimeException ignored) {}
         if (sprite == null || sprite.trim().isEmpty()) {
             try { sprite = Global.getSettings().getString("default_portrait"); } catch (RuntimeException ignored) {}

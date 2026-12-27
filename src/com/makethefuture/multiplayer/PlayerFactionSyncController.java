@@ -440,7 +440,7 @@ public final class PlayerFactionSyncController {
                 fa.firstName = p.getName().getFirst() == null ? "" : p.getName().getFirst();
                 fa.lastName = p.getName().getLast() == null ? "" : p.getName().getLast();
             }
-            fa.portrait = p.getPortraitSprite() == null ? "" : p.getPortraitSprite();
+            fa.portrait = HumanPortraitBadgeController.originalPath(p) == null ? "" : HumanPortraitBadgeController.originalPath(p);
             fa.marketId = (ad.getMarket() != null && ad.getMarket().getId() != null) ? ad.getMarket().getId() : "";
             if (p.getStats() != null && p.getStats().getSkillsCopy() != null) {
                 StringBuilder sk = new StringBuilder();
@@ -480,7 +480,7 @@ public final class PlayerFactionSyncController {
                 PersonAPI p = existing != null ? existing.getPerson() : Global.getFactory().createPerson();
                 if (existing == null) p.setId(fa.id);
                 p.setName(new FullName(fa.firstName, fa.lastName, FullName.Gender.ANY));
-                if (!fa.portrait.isEmpty()) p.setPortraitSprite(fa.portrait);
+                if (!fa.portrait.isEmpty()) p.setPortraitSprite(HumanPortraitBadgeController.unwrapOriginalPath(fa.portrait));
                 if (!fa.skills.isEmpty() && p.getStats() != null) {
                     for (String pair : fa.skills.split("~")) {
                         int eq = pair.indexOf('=');

@@ -164,6 +164,10 @@ public final class SharedFleetMirrorController {
     public synchronized boolean localHoldsLock() { return localHoldsLock; }
     public EditLock lock() { return lock; }
 
+    List<FleetMemberAPI> stashedMembersForPortraits() {
+        return new ArrayList<FleetMemberAPI>(stashedForBattle);
+    }
+
     public synchronized void reset() {
         lock.clear();
         lastHostSnapshot = null;
@@ -433,7 +437,7 @@ public final class SharedFleetMirrorController {
                 if (n.getGender() != null) o.gender = n.getGender().name();
             }
         } catch (RuntimeException ignored) {}
-        try { o.portrait = p.getPortraitSprite() == null ? "" : p.getPortraitSprite(); } catch (RuntimeException ignored) {}
+        try { o.portrait = HumanPortraitBadgeController.originalPath(p) == null ? "" : HumanPortraitBadgeController.originalPath(p); } catch (RuntimeException e) { log.debug("Multiplayer: could not read officer portrait", e); }
         try { if (p.getPersonalityAPI() != null) o.personality = p.getPersonalityAPI().getId(); } catch (RuntimeException ignored) {}
         try { o.rankId = p.getRankId() == null ? "" : p.getRankId(); } catch (RuntimeException ignored) {}
         // Never persist the local " (Player)" display label of a mirrored human player officer.
@@ -525,7 +529,7 @@ public final class SharedFleetMirrorController {
             FullName.Gender g = FullName.Gender.MALE;
             try { g = FullName.Gender.valueOf(o.gender); } catch (RuntimeException ignored) {}
             p.setName(new FullName(o.first, o.last, g));
-            if (!o.portrait.isEmpty()) p.setPortraitSprite(o.portrait);
+            if (!o.portrait.isEmpty()) HumanPortraitBadgeController.setPortrait(p, o.portrait);
             if (!o.personality.isEmpty()) p.setPersonality(o.personality);
             if (!o.rankId.isEmpty()) p.setRankId(o.rankId);
             if (!o.postId.isEmpty()) p.setPostId(o.postId);
@@ -552,7 +556,7 @@ public final class SharedFleetMirrorController {
             FullName.Gender g = FullName.Gender.MALE;
             try { g = FullName.Gender.valueOf(o.gender); } catch (RuntimeException ignored) {}
             p.setName(new FullName(o.first, o.last, g));
-            if (!o.portrait.isEmpty()) p.setPortraitSprite(o.portrait);
+            if (!o.portrait.isEmpty()) HumanPortraitBadgeController.setPortrait(p, o.portrait);
             if (!o.personality.isEmpty()) p.setPersonality(o.personality);
             if (!o.rankId.isEmpty()) p.setRankId(o.rankId);
             if (!o.postId.isEmpty()) p.setPostId(o.postId);
@@ -920,6 +924,7 @@ public final class SharedFleetMirrorController {
         // Mirrored other human players: "<Name> (Player)", no rank prefix.
         for (Map.Entry<String, PersonAPI> en : officers.entrySet()) {
             if (isMirroredHumanOfficerId(en.getKey(), riderLocal)) labelMirroredHumanOfficer(en.getValue());
+            HumanPortraitBadgeController.markMirrored(en.getKey(), en.getValue(), riderLocal);
         }
 
         // Captains.

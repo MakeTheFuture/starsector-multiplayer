@@ -2266,6 +2266,7 @@ public final class MultiplayerSession {
     }
 
     synchronized void shutdownAll(String byeReason) {
+        HumanPortraitBadgeController.disconnect();
         if (state == State.LINKED) linkEndSerial++;
         tradeQueue.clear();
         liveCombatQueue.clear();
