@@ -41,8 +41,9 @@ public final class RiderHostDisconnectController {
 
     public static final String MSG_LINK_LOST = "Disconnected from Host — paused while retrying...";
     public static final String MSG_TIMEOUT =
-            "Lost connection to Host after 30s — returned to single-player. You can keep playing or save your game.";
-    public static final String MSG_SESSION_ENDED = "The Host's session ended — returned to single-player.";
+            "Lost connection to Host after 30s — returned to single-player. A local backup save was created automatically when on the campaign map. You can keep playing, save manually, or re-host from that backup.";
+    public static final String MSG_SESSION_ENDED =
+            "The Host's session ended — returned to single-player. A local backup save was created automatically when on the campaign map. You can keep playing, save manually, or re-host from that backup.";
     public static final String MSG_RELEASE_FAILED =
             "The Host disconnected and your fleet could not be restored. Saving and returning to the main menu.";
     /** Status row shown in the top-right Player List during the grace window. */
@@ -321,6 +322,11 @@ public final class RiderHostDisconnectController {
         }
         synchronized (this) { phase = Phase.IDLE; }
         if (released) {
+            try {
+                RollingExitBackupController.get().triggerOnHostDisconnect(sector, sessionEnded);
+            } catch (RuntimeException e) {
+                log.warn("Multiplayer: host disconnect local backup error: " + e);
+            }
             log.info("Multiplayer: single-player recovery | result=ok role=" + (rider ? "rider" : "own-fleet")
                     + " fleet=" + (rider ? "released" : "unchanged") + " locks=cleared playerList=hidden");
             notify(sector, sessionEnded ? MSG_SESSION_ENDED : MSG_TIMEOUT);

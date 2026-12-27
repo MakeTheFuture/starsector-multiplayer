@@ -1138,6 +1138,7 @@ public final class MultiplayerMenuUI {
         if (MultiplayerInSessionView.BTN_LEAVE_CANCEL.equals(id)) { confirmLeave = false; buildOverlayContents(); return; }
         if (MultiplayerInSessionView.BTN_LEAVE_CONFIRM.equals(id)) {
             confirmLeave = false;
+            try { RollingExitBackupController.get().triggerOnGracefulExitIfNeeded(Global.getSector()); } catch (RuntimeException ignored) {}
             if (MultiplayerSession.get().isHostSide()) {
                 if (helper != null) helper.hostStop();
                 hostedRoomCode = "";
@@ -1161,6 +1162,7 @@ public final class MultiplayerMenuUI {
         }
         if (MultiplayerInSessionView.BTN_RETURN_TITLE.equals(id) || MultiplayerInSessionView.BTN_RETURN_TITLE_CONFIRM.equals(id)) {
             confirmReturnTitle = false;
+            try { RollingExitBackupController.get().triggerOnGracefulExitIfNeeded(Global.getSector()); } catch (RuntimeException ignored) {}
             if (helper != null) {
                 if (MultiplayerSession.get().isHostSide()) helper.hostStop();
                 else helper.leave();
@@ -1641,9 +1643,14 @@ public final class MultiplayerMenuUI {
     private static boolean online(MultiplayerHelperClient.Snapshot s) { return s != null && s.online; }
 
     private static boolean isPendingJoin(MultiplayerHelperClient.Snapshot s) {
-        if (s == null || s.status == null) return false;
+        if (s == null || s.status == null) {
+            MultiplayerSession.get().setSaveDownloadInProgress(false);
+            return false;
+        }
         String st = s.status.state;
-        return "joining".equals(st) || "downloading".equals(st) || "downloading_save".equals(st) || "connecting".equals(st) || "awaiting_rider_approval".equals(st);
+        boolean downloading = "downloading".equals(st) || "downloading_save".equals(st);
+        MultiplayerSession.get().setSaveDownloadInProgress(downloading);
+        return "joining".equals(st) || downloading || "connecting".equals(st) || "awaiting_rider_approval".equals(st);
     }
 
     static List<MultiplayerHelperClient.Save> selectableSaveList(List<MultiplayerHelperClient.Save> saves) {

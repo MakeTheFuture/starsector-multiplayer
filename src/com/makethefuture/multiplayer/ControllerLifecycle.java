@@ -85,6 +85,7 @@ public final class ControllerLifecycle {
             new Entry("PartnerTradeController", s -> PartnerTradeController.get().resetForTests(), null, null),
             new Entry("PlayerFactionSyncController", s -> PlayerFactionSyncController.get().resetAll(), null, null),
             new Entry("RiderHostDisconnectController", s -> RiderHostDisconnectController.get().reset(), null, null),
+            new Entry("RollingExitBackupController", s -> RollingExitBackupController.get().reset(), null, null),
             new Entry("RiderTradeLockController", s -> RiderTradeLockController.get().reset(), null, null),
             new Entry("SharedRadarController", s -> SharedRadarController.get().reset(), null, null),
             new Entry("SpaceEntitiesSyncController", s -> SpaceEntitiesSyncController.get().resetAll(), null, null),

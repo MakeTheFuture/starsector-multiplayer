@@ -936,9 +936,12 @@ public final class MultiplayerSession {
     // ------------------------------------------------------------------ control
 
     private volatile boolean inCampaignSession = false;
+    private volatile boolean saveDownloadInProgress = false;
 
     public boolean wasInCampaignSession() { return inCampaignSession; }
     public void markInCampaignActive() { inCampaignSession = true; }
+    public boolean isSaveDownloadInProgress() { return saveDownloadInProgress; }
+    public void setSaveDownloadInProgress(boolean inProgress) { saveDownloadInProgress = inProgress; }
 
     /**
      * Rider recovery: the Host is gone and this player continues alone. Stops retrying the old Host so
@@ -957,6 +960,13 @@ public final class MultiplayerSession {
     /** Called immediately when the player exits back to the main menu from a campaign. */
     public void leaveToMainMenu() {
         if (!inCampaignSession) return;
+        try {
+            com.fs.starfarer.api.campaign.SectorAPI sec = null;
+            try { sec = com.fs.starfarer.api.Global.getSector(); } catch (RuntimeException ignored) {}
+            RollingExitBackupController.get().triggerOnGracefulExitIfNeeded(sec);
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: graceful exit backup error: " + e);
+        }
         inCampaignSession = false;
         if (wanted || state != State.OFF) {
             wanted = false;
