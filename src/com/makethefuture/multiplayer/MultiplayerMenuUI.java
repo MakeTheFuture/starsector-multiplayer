@@ -1677,7 +1677,7 @@ public final class MultiplayerMenuUI {
             GL11.glVertex2f(0f, sh);
             GL11.glEnd();
             GL11.glEnable(GL11.GL_TEXTURE_2D);
-            MultiplayerPanelBackground.draw(pos, a);
+            MpUiPrimitives.drawVanillaWindowFrame(pos, a);
         }
 
         @Override public void buttonPressed(Object buttonId) {

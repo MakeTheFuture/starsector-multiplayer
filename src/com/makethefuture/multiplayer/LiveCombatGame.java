@@ -1004,7 +1004,7 @@ public final class LiveCombatGame {
                 }
                 if (m != null) {
                     if (m.isStation()) hasStationInRoster = true;
-                    MirrorShipFactory.prepareCombatReadyMember(m, 1, false, r.cr);
+                    MirrorShipSpawner.prepareCombatReadyMember(m, 1, false, r.cr);
                     f.getFleetData().addFleetMember(m);
                     if (!pvp && r.key != null && !r.key.isEmpty() && m.getId() != null) {
                         registerEnemyKeyMapping(m.getId(), r.key);
@@ -1016,7 +1016,7 @@ public final class LiveCombatGame {
             if (!pvp && !hasStationInRoster && localEnemy != null && localEnemy.isStationMode()) {
                 FleetMemberAPI stCopy = cloneStationMemberFromLocalEnemy(localEnemy, null);
                 if (stCopy != null) {
-                    MirrorShipFactory.prepareCombatReadyMember(stCopy, 1, false, 0.7f);
+                    MirrorShipSpawner.prepareCombatReadyMember(stCopy, 1, false, 0.7f);
                     f.getFleetData().addFleetMember(stCopy);
                 }
             }
@@ -1186,7 +1186,7 @@ public final class LiveCombatGame {
     }
 
     private static FleetMemberAPI buildShip(CombatProtocol.RosterShip r) {
-        FleetMemberAPI m = MirrorShipFactory.buildFleetMember(r);
+        FleetMemberAPI m = MirrorShipSpawner.buildFleetMember(r);
         if (m != null) {
             try {
                 m.getRepairTracker().setMothballed(false);

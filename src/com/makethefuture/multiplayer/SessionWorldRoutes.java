@@ -1,0 +1,201 @@
+package com.makethefuture.multiplayer;
+
+import com.makethefuture.multiplayer.net.ContactsAndWorldProtocol;
+import com.makethefuture.multiplayer.net.FactionRepProtocol;
+import com.makethefuture.multiplayer.net.HyperspaceProtocol;
+import com.makethefuture.multiplayer.net.MarketEconomyProtocol;
+import com.makethefuture.multiplayer.net.MultiplayerMessage;
+import com.makethefuture.multiplayer.net.MultiplayerProtocol;
+import com.makethefuture.multiplayer.net.NpcMirrorProtocol;
+import com.makethefuture.multiplayer.net.Phase2Protocol;
+import com.makethefuture.multiplayer.net.PlayerFactionProtocol;
+import com.makethefuture.multiplayer.net.RegionAuthorityModel;
+import com.makethefuture.multiplayer.net.SpaceEntitiesProtocol;
+import com.makethefuture.multiplayer.net.WorldProgressProtocol;
+import com.makethefuture.multiplayer.net.WorldStateProtocol;
+
+/** Routes campaign world, NPC, entity, economy, clock, orbit, region-table, and drift packets. */
+final class SessionWorldRoutes {
+    private final MultiplayerSession session;
+
+    SessionWorldRoutes(MultiplayerSession session) {
+        this.session = session;
+    }
+
+    /** Handles Host-side world/campaign sync packets using SessionAuthorityPolicy. Returns true if handled. */
+    boolean handleHost(MultiplayerSession.PeerConn from, MultiplayerMessage m, String type) {
+        if (NpcMirrorProtocol.NPC_DIALOG_HOLD.equals(type)) {
+            // Item 8: Any player opening a fleet dialogue must freeze the fleet regardless of region authority.
+            session.broadcast(m, from.id);
+            MultiplayerSession.enqueueBounded(session.npcQueue, m, 400);
+            return true;
+        } else if (NpcMirrorProtocol.NPC_SNAPSHOT.equals(type) || NpcMirrorProtocol.NPC_ROSTER.equals(type)
+                || NpcMirrorProtocol.NPC_CLEAR.equals(type)) {
+            if (session.isPeerAuthorizedForRegionMessage(from.id, m)) {
+                session.broadcast(m, from.id);
+                MultiplayerSession.enqueueBounded(session.npcQueue, m, 400);
+            }
+            return true;
+        } else if (Phase2Protocol.ENTITY_SNAPSHOT.equals(type) || Phase2Protocol.ENTITY_CLEAR.equals(type)
+                || Phase2Protocol.ENTITY_EVENT.equals(type)) {
+            if (Phase2Protocol.ENTITY_EVENT.equals(type) || session.isPeerAuthorizedForRegionMessage(from.id, m)) {
+                MultiplayerSession.enqueueBounded(session.entityQueue, m, 400);
+                session.broadcast(m, from.id);
+            }
+            return true;
+        } else if (Phase2Protocol.NPC_BATTLE_START.equals(type) || Phase2Protocol.NPC_BATTLE_RESULT.equals(type)
+                || Phase2Protocol.NPC_BATTLE_LOCK.equals(type)) {
+            MultiplayerSession.enqueueBounded(session.battleQueue, m, 400);
+            session.broadcast(m, from.id);
+            return true;
+        } else if (Phase2Protocol.QUEST_NPC_SNAPSHOT.equals(type) || Phase2Protocol.QUEST_NPC_ROSTER.equals(type)
+                || Phase2Protocol.QUEST_NPC_CLEAR.equals(type)) {
+            MultiplayerSession.enqueueBounded(session.questNpcQueue, m, 400);
+            session.broadcast(m, from.id);
+            return true;
+        } else if (HyperspaceProtocol.isHyperspaceMessage(type)) {
+            if (session.isPeerAuthorizedForRegionMessage(from.id, m)) {
+                MultiplayerSession.enqueueBounded(session.hyperspaceQueue, m, 400);
+                session.broadcast(m, from.id);
+            }
+            return true;
+        } else if (FactionRepProtocol.isFactionRepMessage(type)) {
+            if (!SessionAuthorityPolicy.canPeerSendCampaignMessage(type, from.id, session.worldAuthorityPeerId)) {
+                MultiplayerSession.log.warn("Multiplayer: dropped authority-only campaign message " + type + " from non-authority peer " + from.id);
+                return true;
+            }
+            MultiplayerSession.enqueueBounded(session.factionRepQueue, m, 400);
+            session.broadcast(m, from.id);
+            return true;
+        } else if (WorldStateProtocol.isWorldStateMessage(type)) {
+            if (!SessionAuthorityPolicy.canPeerSendCampaignMessage(type, from.id, session.worldAuthorityPeerId)) {
+                MultiplayerSession.log.warn("Multiplayer: dropped authority-only campaign message " + type + " from non-authority peer " + from.id);
+                return true;
+            }
+            MultiplayerSession.enqueueBounded(session.worldStateQueue, m, 400);
+            session.broadcast(m, from.id);
+            return true;
+        } else if (MarketEconomyProtocol.isMarketEconomyMessage(type)) {
+            MultiplayerSession.enqueueBounded(session.marketEconomyQueue, m, 400);
+            session.broadcast(m, from.id);
+            return true;
+        } else if (WorldProgressProtocol.isWorldProgressMessage(type)) {
+            MultiplayerSession.enqueueBounded(session.worldProgressQueue, m, 400);
+            session.broadcast(m, from.id);
+            return true;
+        } else if (CampaignSpeedAndPauseController.MSG_RESUME.equals(type)) {
+            MultiplayerSession.enqueueBounded(session.speedPauseQueue, m, 32);
+            session.broadcast(m, from.id);
+            return true;
+        } else if (PlayerFactionProtocol.isPlayerFactionMessage(type)) {
+            if (!SessionAuthorityPolicy.canPeerSendCampaignMessage(type, from.id, session.worldAuthorityPeerId)) {
+                MultiplayerSession.log.warn("Multiplayer: dropped authority-only campaign message " + type + " from non-authority peer " + from.id);
+                return true;
+            }
+            MultiplayerSession.enqueueBounded(session.playerFactionQueue, m, 200);
+            session.broadcast(m, from.id);
+            return true;
+        } else if (SpaceEntitiesProtocol.isSpaceEntityMessage(type)) {
+            MultiplayerSession.enqueueBounded(session.spaceEntityQueue, m, 400);
+            session.broadcast(m, from.id);
+            return true;
+        } else if (ContactsAndWorldProtocol.isContactsOrWorldMgrMessage(type)) {
+            if (!SessionAuthorityPolicy.canPeerSendCampaignMessage(type, from.id, session.worldAuthorityPeerId)) {
+                MultiplayerSession.log.warn("Multiplayer: dropped authority-only campaign message " + type + " from non-authority peer " + from.id);
+                return true;
+            }
+            MultiplayerSession.enqueueBounded(session.contactsWorldQueue, m, 400);
+            session.broadcast(m, from.id);
+            return true;
+        } else if (MultiplayerProtocol.CLOCK_SYNC.equals(type)) {
+            if (SessionAuthorityPolicy.isPeerClockAuthority(from.id, session.regionSnapshot, session.worldAuthorityPeerId)) {
+                MultiplayerSession.enqueueBounded(session.clockSyncQueue, m, 16);
+                session.broadcast(m, from.id);
+            }
+            return true;
+        } else if (MultiplayerProtocol.ORBIT_SYNC.equals(type)) {
+            if (session.isPeerAuthorizedForRegionMessage(from.id, m)) {
+                MultiplayerSession.enqueueBounded(session.orbitSyncQueue, m, 64);
+                session.broadcast(m, from.id);
+            }
+            return true;
+        } else if (WorldDriftChecksumController.WORLD_DRIFT.equals(type)) {
+            if (session.isPeerAuthorizedForRegionMessage(from.id, m)) {
+                MultiplayerSession.enqueueBounded(session.worldDriftQueue, m, 64);
+                session.broadcast(m, from.id);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /** Handles Joiner-side world/campaign sync packets. Returns true if handled. */
+    boolean handleJoiner(MultiplayerMessage m, String type) {
+        if (NpcMirrorProtocol.NPC_SNAPSHOT.equals(type) || NpcMirrorProtocol.NPC_ROSTER.equals(type)
+                || NpcMirrorProtocol.NPC_CLEAR.equals(type)
+                || NpcMirrorProtocol.NPC_DIALOG_HOLD.equals(type)) {
+            MultiplayerSession.enqueueBounded(session.npcQueue, m, 400);
+            return true;
+        } else if (Phase2Protocol.ENTITY_SNAPSHOT.equals(type) || Phase2Protocol.ENTITY_CLEAR.equals(type)
+                || Phase2Protocol.ENTITY_EVENT.equals(type)) {
+            MultiplayerSession.enqueueBounded(session.entityQueue, m, 400);
+            return true;
+        } else if (Phase2Protocol.NPC_BATTLE_START.equals(type) || Phase2Protocol.NPC_BATTLE_RESULT.equals(type)
+                || Phase2Protocol.NPC_BATTLE_LOCK.equals(type)) {
+            MultiplayerSession.enqueueBounded(session.battleQueue, m, 400);
+            return true;
+        } else if (Phase2Protocol.QUEST_NPC_SNAPSHOT.equals(type) || Phase2Protocol.QUEST_NPC_ROSTER.equals(type)
+                || Phase2Protocol.QUEST_NPC_CLEAR.equals(type)) {
+            MultiplayerSession.enqueueBounded(session.questNpcQueue, m, 400);
+            return true;
+        } else if (HyperspaceProtocol.isHyperspaceMessage(type)) {
+            MultiplayerSession.enqueueBounded(session.hyperspaceQueue, m, 400);
+            return true;
+        } else if (FactionRepProtocol.isFactionRepMessage(type)) {
+            MultiplayerSession.enqueueBounded(session.factionRepQueue, m, 400);
+            return true;
+        } else if (WorldStateProtocol.isWorldStateMessage(type)) {
+            MultiplayerSession.enqueueBounded(session.worldStateQueue, m, 400);
+            return true;
+        } else if (MarketEconomyProtocol.isMarketEconomyMessage(type)) {
+            MultiplayerSession.enqueueBounded(session.marketEconomyQueue, m, 400);
+            return true;
+        } else if (WorldProgressProtocol.isWorldProgressMessage(type)) {
+            MultiplayerSession.enqueueBounded(session.worldProgressQueue, m, 400);
+            return true;
+        } else if (CampaignSpeedAndPauseController.MSG_RESUME.equals(type)) {
+            MultiplayerSession.enqueueBounded(session.speedPauseQueue, m, 32);
+            return true;
+        } else if (PlayerFactionProtocol.isPlayerFactionMessage(type)) {
+            MultiplayerSession.enqueueBounded(session.playerFactionQueue, m, 200);
+            return true;
+        } else if (SpaceEntitiesProtocol.isSpaceEntityMessage(type)) {
+            MultiplayerSession.enqueueBounded(session.spaceEntityQueue, m, 400);
+            return true;
+        } else if (ContactsAndWorldProtocol.isContactsOrWorldMgrMessage(type)) {
+            MultiplayerSession.enqueueBounded(session.contactsWorldQueue, m, 400);
+            return true;
+        } else if (MultiplayerProtocol.CLOCK_SYNC.equals(type)) {
+            MultiplayerSession.enqueueBounded(session.clockSyncQueue, m, 16);
+            return true;
+        } else if (MultiplayerProtocol.ORBIT_SYNC.equals(type)) {
+            MultiplayerSession.enqueueBounded(session.orbitSyncQueue, m, 64);
+            return true;
+        } else if (WorldDriftChecksumController.WORLD_DRIFT.equals(type)) {
+            MultiplayerSession.enqueueBounded(session.worldDriftQueue, m, 64);
+            return true;
+        } else if (MultiplayerProtocol.REGION_TABLE.equals(type)) {
+            RegionAuthorityModel.Snapshot prevSnap = session.regionSnapshot;
+            RegionAuthorityModel.Snapshot nextSnap = RegionAuthorityModel.decodeRegions(
+                    m.get("clk", MultiplayerSession.HOST_PEER_ID), m.get("r", ""));
+            session.regionSnapshot = nextSnap;
+            session.worldAuthorityPeerId = nextSnap.clockAuthorityPeerId;
+            session.worldAuthSerial++;
+            if (session.logRegionAuthorityChanges(prevSnap, nextSnap)) {
+                WorldDriftChecksumController.get().noteGraceWindow("region-authority-handoff");
+            }
+            return true;
+        }
+        return false;
+    }
+}

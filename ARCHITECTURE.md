@@ -107,9 +107,15 @@ All mod classes live under `com.makethefuture.multiplayer` (protocol classes in 
 - **Player count:** 4 players by default, configurable from 2 to 8 (`max_players`). Every Guest, whether the first or a later one to join,
   uses the same sync path.
 - **Host side:** one `peers` map (`LinkedHashMap<String, PeerConn>`) keyed by stable peer ids (`peer_1`, `peer_2`, ...).
-  Every incoming message goes through the same per-peer handler, and every outgoing sync (fleet state, fleet roster,
-  NPC snapshots, world state, faction reputation, entities, hyperspace, chat, combat) is broadcast by iterating over
+  Every incoming message is dispatched by `SessionMessageRouter` across five focused route handlers
+  (`SessionHandshakeRoutes`, `SessionPresenceRoutes`, `SessionCombatTradeRoutes`, `SessionWorldRoutes`, and
+  `SessionPlayerInteractionRoutes`) under the centralized `SessionAuthorityPolicy` (guest authentication, mid-session
+  profile locking, ground-raid pre-stamp validation, Host-only guards, and world/region/clock/battle authority).
+  Every outgoing sync is encoded through the unified `WireCodec` escaping/formatting layer and broadcast by iterating over
   that map. One peer leaving only removes that peer; it never drops the others. The Host relays messages between Guests.
+- **Controller lifecycle (`ControllerLifecycle`):** ordered registries coordinate campaign save hooks (`beforeCampaignSave`
+  / `afterCampaignSave`, keeping `PartnerFleetRegistry` and `RollingExitBackupController` isolated) and campaign/session
+  disconnect cleanup across every sync controller.
 - **Guest side:** one `hostLink` to the Host plus a `joinerRemotePeers` map of the other players, filled from the
   Host's roster and relayed messages.
 - **Peer tagging:** the Host stamps relayed messages with the sender's peer id, and any sender can set `"to"` to a peer
@@ -325,9 +331,13 @@ combat dialog such as deployment is open) and holds combat speed at 1.0 under th
   before battle creation, so each player's native deployment picker shows only their own fleet. Mirrored teammate ships
   on the local side are never the local flagship and get `deployment_points_mod` multiplied by 0 under
   `mp_partner_dp_zero`, so teammates' ships never eat into the local DP budget.
-- **Mirrored ships (`MirrorShipFactory`):** built from the combat roster (ships, fits, CR, officers, weapon groups) with
-  `CR >= 0.25`, not mothballed, full crew, unlocked controls, and `RemoteMirrorShipAI` (a no-op `ShipAIPlugin`) so no
-  disconnected-AI icon appears. 3 to 8 players spawn in collision-free lanes (`CombatProtocol.computeSpawnPosition`).
+- **Mirrored ships (`MirrorShipFactory`, `MirrorShipCapture`, `MirrorShipSpawner`, `MirrorShipGameAdapter`, `MirrorShipConditionSync`, `MirrorShipWeaponsSync`):**
+  `MirrorShipCapture` captures rosters and live ship states; `MirrorShipSpawner` builds and spawns mirrored fleet members
+  with `CR >= 0.25`, not mothballed, full crew, unlocked controls, and `RemoteMirrorShipAI` (a no-op `ShipAIPlugin`) so
+  no disconnected-AI icon appears; `MirrorShipGameAdapter` bridges Starsector APIs to `MirrorShipFactory`'s pure appliers;
+  `MirrorShipConditionSync` owns directional armor grids, EMP non-permanent disable/repair, and the local hull-death guard;
+  and `MirrorShipWeaponsSync` preserves exact vanilla weapon cooldowns, turret slew, ammo, and carrier bay suppression.
+  3 to 8 players spawn in collision-free lanes (`CombatProtocol.computeSpawnPosition`).
 - **Ship state sync (`LiveCombatPlugin`, `CombatProtocol`):** position, facing, velocity, hull, armor, flux, shields and
   shield facing, phase cloak, overloads, venting, ship systems, weapon fire and weapon groups, fighters, missiles and
   retreats. Mid-battle reinforcements are deployed live.
@@ -479,12 +489,12 @@ sequenceDiagram
     A->>B: Co-op join request or PvP challenge
     B-->>A: Accept
     A->>B: Combat roster (ships, fits, CR, officers, weapon groups)
-    B->>B: MirrorShipFactory builds mirrored ships (CR, officers, weapon groups)
+    B->>B: MirrorShipSpawner + MirrorShipGameAdapter build mirrored ships (CR, officers, weapon groups)
     A->>A: Deployment picker shows only own fleet and DP (mirrored allies cost 0 DP)
     B->>B: Deployment picker shows only own fleet and DP (mirrored allies cost 0 DP)
     loop During battle
         A->>B: Ship states (position, hull, armor, flux, shields, phase cloak, fighters, missiles)
-        B->>B: MirrorShipFactory applies each ship state
+        B->>B: MirrorShipFactory + ConditionSync/WeaponsSync apply each ship state
         B->>A: Locally owned ship inputs / states
         A-->>B: Terminal state (destroyed / disabled / retreated) for a ship that left the battlefield
         B->>B: Apply terminal state, ignore stale packets for destroyed ships

@@ -232,15 +232,7 @@ public final class MpUiPrimitives {
         }
     }
 
-    /** Alias kept for HUD/chat callers; routes directly to the vanilla {@code ui_border1} window frame. */
-    public static void drawNineSlicePanel(PositionAPI pos, float alphaMult) {
-        drawVanillaWindowFrame(pos, alphaMult);
-    }
 
-    /** Alias kept for HUD/chat callers; routes directly to the vanilla {@code ui_border1} window frame. */
-    public static void drawNineSlicePanel(float x, float y, float w, float h, float alphaMult, Color tint) {
-        drawVanillaWindowFrame(x, y, w, h, alphaMult, tint);
-    }
 
     private static void renderSlice(SpriteAPI sp, float x, float y, float w, float h, float alpha, Color tint) {
         sp.setColor(tint);
@@ -345,33 +337,7 @@ public final class MpUiPrimitives {
         }
     }
 
-    /** Draws a subtle tactical header plate with left cyan bar and bottom divider. */
-    public static void drawHeaderPlate(float x, float y, float w, float h, float alpha) {
-        float a = alpha <= 0f ? 1f : Math.min(1f, alpha);
-        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
-        try {
-            GL11.glDisable(GL11.GL_TEXTURE_2D);
-            GL11.glEnable(GL11.GL_BLEND);
-            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-            GL11.glColor4f(0.05f, 0.12f, 0.18f, 0.72f * a);
-            GL11.glBegin(GL11.GL_QUADS);
-            GL11.glVertex2f(x, y); GL11.glVertex2f(x + w, y);
-            GL11.glVertex2f(x + w, y + h); GL11.glVertex2f(x, y + h);
-            GL11.glEnd();
-            GL11.glColor4f(0.32f, 0.88f, 0.96f, 0.95f * a);
-            GL11.glBegin(GL11.GL_QUADS);
-            GL11.glVertex2f(x, y); GL11.glVertex2f(x + 3f, y);
-            GL11.glVertex2f(x + 3f, y + h); GL11.glVertex2f(x, y + h);
-            GL11.glEnd();
-            GL11.glLineWidth(1.25f);
-            GL11.glColor4f(0.28f, 0.75f, 0.88f, 0.82f * a);
-            GL11.glBegin(GL11.GL_LINES);
-            GL11.glVertex2f(x, y); GL11.glVertex2f(x + w, y);
-            GL11.glEnd();
-        } finally {
-            GL11.glPopAttrib();
-        }
-    }
+
 
     /** Draws a vanilla-styled cyan progress bar (pct in 0..100). */
     public static void drawProgressBar(float x, float y, float w, float h, float pct, float alpha) {

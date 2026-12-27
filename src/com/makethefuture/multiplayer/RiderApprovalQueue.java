@@ -9,6 +9,9 @@ import java.util.Map;
 import java.util.Set;
 
 import org.apache.log4j.Logger;
+import com.fs.starfarer.api.campaign.CampaignUIAPI;
+import com.fs.starfarer.api.campaign.InteractionDialogAPI;
+import com.fs.starfarer.api.campaign.SectorAPI;
 import com.fs.starfarer.api.Global;
 import com.makethefuture.multiplayer.net.RiderProtocol;
 
@@ -25,10 +28,30 @@ final class RiderApprovalQueue {
     private final ArrayDeque<MultiplayerHelperClient.PendingRiderApproval> preDownloadQueue =
             new ArrayDeque<MultiplayerHelperClient.PendingRiderApproval>();
 
-    private String decidedPeer = "";
-    private boolean decidedApproved = false;
-    private String decidedApprovedShips = "";
-    private String decidedShip = "";
+    private final DecisionSlot campaignDecision = new DecisionSlot();
+    private final DecisionSlot preDownloadDecision = new DecisionSlot();
+
+    private static final class DecisionSlot {
+        String id = "";
+        boolean approved = false;
+        String chosenShip = "";
+        String approvedShips = "";
+
+        void record(String id, boolean approved, String chosenShip, String approvedShips) {
+            this.id = id == null ? "" : id;
+            this.approved = approved;
+            this.chosenShip = chosenShip == null ? "" : chosenShip.trim();
+            this.approvedShips = approvedShips == null ? "" : approvedShips;
+        }
+
+        Decision take() {
+            Decision d = new Decision(id, approved, chosenShip, approvedShips);
+            id = "";
+            chosenShip = "";
+            approvedShips = "";
+            return d;
+        }
+    }
 
     static final class Decision {
         final String peerId;
@@ -46,6 +69,25 @@ final class RiderApprovalQueue {
 
     RiderApprovalQueue(Object lock) {
         this.lock = lock;
+    }
+
+    /** True when the given approval dialog plugin is still the active interaction dialog. */
+    static boolean isDialogOpen(CampaignUIAPI ui, RiderHostApprovalDialogPlugin active) {
+        if (ui == null || active == null) return false;
+        InteractionDialogAPI cur = ui.getCurrentInteractionDialog();
+        return cur != null && cur.getPlugin() == active;
+    }
+
+    /**
+     * True when the campaign UI is free to open an approval interaction dialog.
+     * Vanilla help pop-ups set isShowingDialog() without an interaction dialog; only a real
+     * interaction dialog, a menu, or new-game advance holds the approval dialog back.
+     */
+    static boolean canShowDialog(SectorAPI sector, CampaignUIAPI ui) {
+        return sector != null && ui != null
+                && ui.getCurrentInteractionDialog() == null
+                && !ui.isShowingMenu()
+                && !sector.isInNewGameAdvance();
     }
 
     boolean isWaiting(String peerId) {
@@ -84,20 +126,25 @@ final class RiderApprovalQueue {
 
     void recordDecision(String peerId, boolean approved, String chosenShipId, String approvedShips) {
         synchronized (lock) {
-            decidedPeer = peerId == null ? "" : peerId;
-            decidedApproved = approved;
-            decidedShip = chosenShipId == null ? "" : chosenShipId.trim();
-            decidedApprovedShips = approvedShips == null ? "" : approvedShips;
+            campaignDecision.record(peerId, approved, chosenShipId, approvedShips);
         }
     }
 
     Decision takeDecision() {
         synchronized (lock) {
-            Decision d = new Decision(decidedPeer, decidedApproved, decidedShip, decidedApprovedShips);
-            decidedPeer = "";
-            decidedShip = "";
-            decidedApprovedShips = "";
-            return d;
+            return campaignDecision.take();
+        }
+    }
+
+    void recordPreDownloadDecision(String nodeId, boolean allow) {
+        synchronized (lock) {
+            preDownloadDecision.record(nodeId, allow, "", "");
+        }
+    }
+
+    Decision takePreDownloadDecision() {
+        synchronized (lock) {
+            return preDownloadDecision.take();
         }
     }
 

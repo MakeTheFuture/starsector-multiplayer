@@ -277,11 +277,7 @@ public final class RiderFleetController {
         pendingDisconnectPrompts.clear();
     }
 
-    public void beforeSave() {
-        // Host's real FleetMemberAPI keeps its "$mp_riderOwner=<ownerKey>" tag in the save.
-    }
 
-    public void afterSave() {}
 
     // ------------------------------------------------------------------ tagging helpers
 
@@ -2000,15 +1996,7 @@ public final class RiderFleetController {
         approvals.recordDecision(peerId, approved, chosenShipId, approvedShipsPayload);
     }
 
-    /** Compatibility overload for existing callers/tests (shelving is retired). */
-    public synchronized void onHostApprovalDecision(String peerId, boolean approved, List<String> ignoredShelvePicks) {
-        onHostApprovalDecision(peerId, approved, "", "");
-    }
 
-    /** Compatibility overload for existing callers/tests (shelving is retired). */
-    public synchronized void onHostApprovalDecision(String peerId, boolean approved, List<String> ignoredShelvePicks, String chosenShipId) {
-        onHostApprovalDecision(peerId, approved, chosenShipId, "");
-    }
 
     /** Host ships that may be shelved: not the flagship, not a fighter wing, not piloted or owned by a connected rider. */
     private List<FleetMemberAPI> shelvableHostShips(MultiplayerSession session, CampaignFleetAPI hostFleet) {
@@ -2144,12 +2132,11 @@ public final class RiderFleetController {
 
         if (activeApprovalDialog != null) {
             CampaignUIAPI ui = sector.getCampaignUI();
-            InteractionDialogAPI cur = ui == null ? null : ui.getCurrentInteractionDialog();
-            boolean stillOpen = cur != null && cur.getPlugin() == activeApprovalDialog;
+            boolean stillOpen = RiderApprovalQueue.isDialogOpen(ui, activeApprovalDialog);
             if (stillOpen && !live.contains(activeApprovalPeer)) {
                 // The rider left while the approval dialog was open; close the stale dialog so it cannot
                 // linger or block the next rider's approval request.
-                cur.dismiss();
+                ui.getCurrentInteractionDialog().dismiss();
                 activeApprovalDialog = null;
                 activeApprovalPeer = "";
                 return;
@@ -2171,9 +2158,7 @@ public final class RiderFleetController {
         String next = approvals.next();
         if (next == null) return;
         CampaignUIAPI ui = sector.getCampaignUI();
-        // Vanilla help pop-ups set isShowingDialog() without an interaction dialog; only a real
-        // interaction dialog, a menu, or new-game advance holds the approval dialog back.
-        if (ui == null || ui.getCurrentInteractionDialog() != null || ui.isShowingMenu() || sector.isInNewGameAdvance()) {
+        if (!RiderApprovalQueue.canShowDialog(sector, ui)) {
             approvals.requeueFirst(next);
             return;
         }
@@ -2517,8 +2502,6 @@ public final class RiderFleetController {
     private long preDownloadLastPollMs = 0L;
     private RiderHostApprovalDialogPlugin activePreDownloadDialog = null;
     private MultiplayerHelperClient.PendingRiderApproval activePreDownloadRequest = null;
-    private String decidedPreDownloadNode = "";
-    private boolean decidedPreDownloadAllow = false;
     static final long PRE_DOWNLOAD_POLL_INTERVAL_MS = 1000L;
 
     /** Pure: true when this rider nodeId was already approved before downloading the save and has not expired. */
@@ -2617,13 +2600,9 @@ public final class RiderFleetController {
             }
         }
 
-        String dNode;
-        boolean dAllow;
-        synchronized (this) {
-            dNode = decidedPreDownloadNode;
-            dAllow = decidedPreDownloadAllow;
-            decidedPreDownloadNode = "";
-        }
+        RiderApprovalQueue.Decision preDecision = approvals.takePreDownloadDecision();
+        String dNode = preDecision.peerId;
+        boolean dAllow = preDecision.approved;
         if (dNode != null && !dNode.isEmpty()) {
             if (dAllow) rememberPreApprovedRiderNode(dNode);
             MultiplayerHelperClient.sendRiderApprovalDecisionAsync(dNode, dAllow);
@@ -2634,8 +2613,7 @@ public final class RiderFleetController {
 
         CampaignUIAPI ui = sector.getCampaignUI();
         if (activePreDownloadDialog != null) {
-            InteractionDialogAPI cur = ui == null ? null : ui.getCurrentInteractionDialog();
-            if (cur == null || cur.getPlugin() != activePreDownloadDialog) {
+            if (!RiderApprovalQueue.isDialogOpen(ui, activePreDownloadDialog)) {
                 if (!activePreDownloadDialog.wasDecided() && activePreDownloadRequest != null) {
                     synchronized (this) { approvals.requeuePreDownload(activePreDownloadRequest); }
                 }
@@ -2648,7 +2626,7 @@ public final class RiderFleetController {
         MultiplayerHelperClient.PendingRiderApproval next;
         next = approvals.nextPreDownload();
         if (next == null) return;
-        if (ui == null || ui.getCurrentInteractionDialog() != null || ui.isShowingMenu() || sector.isInNewGameAdvance()) {
+        if (!RiderApprovalQueue.canShowDialog(sector, ui)) {
             approvals.requeuePreDownload(next);
             return;
         }
@@ -2670,7 +2648,6 @@ public final class RiderFleetController {
     static final String PRE_DOWNLOAD_PREFIX = "predownload:";
 
     synchronized void onPreDownloadApprovalDecision(String nodeId, boolean allow) {
-        decidedPreDownloadNode = nodeId == null ? "" : nodeId;
-        decidedPreDownloadAllow = allow;
+        approvals.recordPreDownloadDecision(nodeId, allow);
     }
 }

@@ -1,0 +1,175 @@
+package com.makethefuture.multiplayer;
+
+import com.makethefuture.multiplayer.net.ContactsAndWorldProtocol;
+import com.makethefuture.multiplayer.net.FactionRepProtocol;
+import com.makethefuture.multiplayer.net.MultiplayerMessage;
+import com.makethefuture.multiplayer.net.PlayerFactionProtocol;
+import com.makethefuture.multiplayer.net.RegionAuthorityModel;
+import com.makethefuture.multiplayer.net.RiderProtocol;
+import com.makethefuture.multiplayer.net.SharedFleetProtocol;
+import com.makethefuture.multiplayer.net.SharedLootProtocol;
+import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol;
+import com.makethefuture.multiplayer.net.WorldStateProtocol;
+
+/**
+ * Centralized, pure authority policy for Multiplayer session routing and combat/campaign ownership.
+ * Consolidates guest authentication, Host-only packet guards, world/region/clock authority,
+ * mid-session profile locking, ground-raid pre-stamp ordering, and battle authority checks.
+ */
+public final class SessionAuthorityPolicy {
+    private SessionAuthorityPolicy() {}
+
+    /** True only after a peer has completed HELLO authentication on the Host. */
+    public static boolean isAuthenticatedGuest(boolean greeted) {
+        return greeted;
+    }
+
+    /** True only when the joiner has completed HELLO_ACK and is actively linked. */
+    public static boolean isLinkedJoiner(MultiplayerSession.State state) {
+        return state == MultiplayerSession.State.LINKED;
+    }
+
+    /** Security: captain identity is locked on join/reconnect; reject mid-session PLAYER_PROFILE packets from either side. */
+    public static boolean isMidSessionProfileChangeRejected(String type) {
+        return PlayerProfileConfig.MESSAGE.equals(type);
+    }
+
+    /** Ground-raid packets must validate the supplied peer field before the generic router stamps peer=from.id. */
+    public static boolean isGroundRaidPreStampRequired(MultiplayerMessage m) {
+        return m != null && GroundRaidVfxSync.isRaid(m);
+    }
+
+    /** 1.1.0 security (CRITICAL #2): True for Rider/SharedFleet packets that ONLY the Host may send. */
+    public static boolean isHostOnlyRiderMessage(String type) {
+        return RiderProtocol.RIDER_ASSIGN.equals(type)
+                || RiderProtocol.RIDER_REJOIN_STATUS.equals(type)
+                || RiderProtocol.RIDER_JOIN_DECISION.equals(type)
+                || RiderProtocol.FLEET_WARNING_POPUP.equals(type)
+                || SharedFleetProtocol.SHARED_FLEET_SYNC.equals(type)
+                || SharedFleetProtocol.FLEET_EDIT_LOCK_GRANT.equals(type)
+                || SharedFleetProtocol.FLEET_EDIT_LOCK_DENY.equals(type);
+    }
+
+    /** 1.1.0 security (HIGH #8): True for authoritative world-snapshot packets that non-authority guests may not inject. */
+    public static boolean isHostOnlyCampaignMessage(String type) {
+        return FactionRepProtocol.REP_SNAPSHOT.equals(type)
+                || WorldStateProtocol.MARKET_STATE.equals(type)
+                || WorldStateProtocol.STOCK_SYNC.equals(type)
+                || WorldStateProtocol.CRISIS_SYNC.equals(type)
+                || ContactsAndWorldProtocol.COMM_DIR_SYNC.equals(type)
+                || ContactsAndWorldProtocol.WORLD_MGR_SYNC.equals(type)
+                || ContactsAndWorldProtocol.CRISIS_SYNC.equals(type)
+                || PlayerFactionProtocol.AI_REP_SYNC.equals(type)
+                || PlayerFactionProtocol.ADMIN_POOL_SYNC.equals(type);
+    }
+
+    /** True for SharedScreen packets that ONLY the Host may send. */
+    public static boolean isHostOnlySharedScreenMessage(String type) {
+        return SharedScreenSyncProtocol.isHostOnlySharedScreenMessage(type);
+    }
+
+    /** True for SharedLoot packets that ONLY the Host may send. */
+    public static boolean isHostOnlySharedLootMessage(String type) {
+        return SharedLootProtocol.isHostOnlyMessage(type);
+    }
+
+    /** True when the local player currently holds world/campaign broadcast authority. */
+    public static boolean isWorldAuthority(boolean isHostSide, String myPeerId, String worldAuthorityPeerId) {
+        if (isHostSide) {
+            return worldAuthorityPeerId == null || MultiplayerSession.HOST_PEER_ID.equals(worldAuthorityPeerId);
+        }
+        return myPeerId != null && !myPeerId.isEmpty() && myPeerId.equals(worldAuthorityPeerId);
+    }
+
+    /** True when peerId is the current world authority. */
+    public static boolean isPeerWorldAuthority(String peerId, String worldAuthorityPeerId) {
+        return peerId != null && !peerId.isEmpty() && peerId.equals(worldAuthorityPeerId);
+    }
+
+    /** True when peerId is allowed to send campaign message type (drops Host-only snapshots from non-authority peers). */
+    public static boolean canPeerSendCampaignMessage(String type, String peerId, String worldAuthorityPeerId) {
+        if (!isHostOnlyCampaignMessage(type)) return true;
+        return isPeerWorldAuthority(peerId, worldAuthorityPeerId);
+    }
+
+    /** True when peerId is allowed to send MISSION_OWNER_LEFT (world authority only). */
+    public static boolean canPeerSendMissionOwnerLeft(String peerId, String worldAuthorityPeerId) {
+        return isPeerWorldAuthority(peerId, worldAuthorityPeerId);
+    }
+
+    /** True when the local player is the global campaign clock authority. */
+    public static boolean isClockAuthority(RegionAuthorityModel.Snapshot snap, String me, boolean worldAuthority) {
+        if (snap == null || snap.regions.isEmpty()) return worldAuthority;
+        return me != null && !me.isEmpty() && me.equals(snap.clockAuthorityPeerId);
+    }
+
+    /** True when peerId is authorized to broadcast CLOCK_SYNC. */
+    public static boolean isPeerClockAuthority(String peerId, RegionAuthorityModel.Snapshot snap,
+                                               String worldAuthorityPeerId) {
+        if (peerId == null || peerId.isEmpty()) return false;
+        if (snap == null) return peerId.equals(worldAuthorityPeerId);
+        return peerId.equals(snap.clockAuthorityPeerId);
+    }
+
+    /** Pure: does locId name the location covered by region rs? */
+    public static boolean locationMatchesRegion(String locId, RegionAuthorityModel.RegionState rs) {
+        if (locId == null || rs == null) return false;
+        if (RegionAuthorityModel.HYPERSPACE_LOC.equals(locId)) {
+            return rs.regionId != null && rs.regionId.startsWith(RegionAuthorityModel.HYP_PREFIX);
+        }
+        return locId.equals(rs.locationId) || (RegionAuthorityModel.SYS_PREFIX + locId).equals(rs.regionId);
+    }
+
+    /** Pure: true when local peer {@code me} holds region/system authority for {@code locId}. */
+    public static boolean isRegionAuthorityForLocation(RegionAuthorityModel.Snapshot snap, String me, String locId,
+                                                       boolean worldAuthority) {
+        if (snap == null || snap.regions.isEmpty()) return worldAuthority;
+        if (me == null || me.isEmpty()) return false;
+        if (locId != null && !locId.isEmpty() && !RegionAuthorityModel.HYPERSPACE_LOC.equals(locId)) {
+            RegionAuthorityModel.RegionState rs = snap.regionForSystem(locId);
+            if (rs != null) return me.equals(rs.authorityPeerId);
+        }
+        RegionAuthorityModel.RegionState mine = snap.regionOfPeer(me);
+        // Never claim authority for a different location from our own region's authority.
+        if (locId == null || locId.isEmpty()) {
+            if (mine != null) return me.equals(mine.authorityPeerId);
+            return worldAuthority;
+        }
+        if (mine != null && locationMatchesRegion(locId, mine)) return me.equals(mine.authorityPeerId);
+        // Location not in the region table (nobody there): only the world authority owns it.
+        return worldAuthority;
+    }
+
+    /** Pure: true when peerId is authorized to broadcast region-scoped sync message m. */
+    public static boolean isPeerAuthorizedForRegionMessage(String peerId, MultiplayerMessage m,
+                                                           RegionAuthorityModel.Snapshot snap,
+                                                           String worldAuthorityPeerId) {
+        if (peerId == null || peerId.isEmpty()) return false;
+        if (snap == null || snap.regions.isEmpty()) return peerId.equals(worldAuthorityPeerId);
+        String reg = m == null ? "" : m.get("reg", "");
+        if (!reg.isEmpty()) {
+            RegionAuthorityModel.RegionState rs = snap.regions.get(reg);
+            if (rs != null) return peerId.equals(rs.authorityPeerId);
+        }
+        String loc = m == null ? "" : m.get("loc", "");
+        if (!loc.isEmpty() && !RegionAuthorityModel.HYPERSPACE_LOC.equals(loc)) {
+            RegionAuthorityModel.RegionState rs = snap.regionForSystem(loc);
+            if (rs != null) return peerId.equals(rs.authorityPeerId);
+        }
+        return snap.isPeerAnyRegionAuthority(peerId);
+    }
+
+    /** Pure: true when localPeerId is the active battle authority. */
+    public static boolean isBattleAuthority(String localPeerId, String battleAuthorityPeerId) {
+        return localPeerId != null && !localPeerId.isEmpty() && localPeerId.equals(battleAuthorityPeerId);
+    }
+
+    /** Pure: true only when a CB_SHIPS packet comes from the battle authority (never another non-authority joiner). */
+    public static boolean isAuthorityShipPacket(boolean localIsAuthority, String fromPeer, String authorityPeerId) {
+        if (localIsAuthority) return false;
+        if (authorityPeerId != null && !authorityPeerId.isEmpty()) {
+            return authorityPeerId.equals(fromPeer);
+        }
+        return fromPeer == null || fromPeer.isEmpty();
+    }
+}

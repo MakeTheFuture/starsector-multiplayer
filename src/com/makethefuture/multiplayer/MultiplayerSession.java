@@ -563,10 +563,7 @@ public final class MultiplayerSession {
 
     /** True when this game currently holds NPC/world broadcast authority (Host normally, or designated peer during Host combat). */
     public boolean isWorldAuthority() {
-        if (isHostSide()) {
-            return worldAuthorityPeerId == null || HOST_PEER_ID.equals(worldAuthorityPeerId);
-        }
-        return myPeerId != null && myPeerId.equals(worldAuthorityPeerId);
+        return SessionAuthorityPolicy.isWorldAuthority(isHostSide(), myPeerId, worldAuthorityPeerId);
     }
 
     /** True when the Host has temporarily delegated NPC/world authority to another player during Host combat. */
@@ -588,10 +585,7 @@ public final class MultiplayerSession {
 
     /** 0.7.3: True when this player is the global campaign clock leader. */
     public boolean isClockAuthority() {
-        RegionAuthorityModel.Snapshot snap = regionSnapshot;
-        if (snap == null || snap.regions.isEmpty()) return isWorldAuthority();
-        String me = getMyPeerId();
-        return me != null && me.equals(snap.clockAuthorityPeerId);
+        return SessionAuthorityPolicy.isClockAuthority(regionSnapshot, getMyPeerId(), isWorldAuthority());
     }
 
     /** 0.7.3: True when this player holds authority for the region covering locId (star system or own hyperspace cluster). */
@@ -602,30 +596,12 @@ public final class MultiplayerSession {
     /** Pure form of {@link #isRegionAuthorityForLocation(String)}. */
     public static boolean regionAuthorityForLocation(RegionAuthorityModel.Snapshot snap, String me, String locId,
                                                      boolean worldAuthority) {
-        if (snap == null || snap.regions.isEmpty()) return worldAuthority;
-        if (me == null || me.isEmpty()) return false;
-        if (locId != null && !locId.isEmpty() && !RegionAuthorityModel.HYPERSPACE_LOC.equals(locId)) {
-            RegionAuthorityModel.RegionState rs = snap.regionForSystem(locId);
-            if (rs != null) return me.equals(rs.authorityPeerId);
-        }
-        RegionAuthorityModel.RegionState mine = snap.regionOfPeer(me);
-        // Never claim authority for a different location from our own region's authority.
-        if (locId == null || locId.isEmpty()) {
-            if (mine != null) return me.equals(mine.authorityPeerId);
-            return worldAuthority;
-        }
-        if (mine != null && locationMatchesRegion(locId, mine)) return me.equals(mine.authorityPeerId);
-        // Location not in the region table (nobody there): only the world authority owns it.
-        return worldAuthority;
+        return SessionAuthorityPolicy.isRegionAuthorityForLocation(snap, me, locId, worldAuthority);
     }
 
     /** Pure: does locId name the location covered by region rs? */
     public static boolean locationMatchesRegion(String locId, RegionAuthorityModel.RegionState rs) {
-        if (locId == null || rs == null) return false;
-        if (RegionAuthorityModel.HYPERSPACE_LOC.equals(locId)) {
-            return rs.regionId != null && rs.regionId.startsWith(RegionAuthorityModel.HYP_PREFIX);
-        }
-        return locId.equals(rs.locationId) || (RegionAuthorityModel.SYS_PREFIX + locId).equals(rs.regionId);
+        return SessionAuthorityPolicy.locationMatchesRegion(locId, rs);
     }
 
     /** 0.7.3: Returns the active regionId for this player (or "sys:" + locId if known). */
@@ -1276,20 +1252,7 @@ public final class MultiplayerSession {
 
     /** 0.7.3: True if peerId is authorized to broadcast region-scoped sync messages for message m. */
     boolean isPeerAuthorizedForRegionMessage(String peerId, MultiplayerMessage m) {
-        if (peerId == null || peerId.isEmpty()) return false;
-        RegionAuthorityModel.Snapshot snap = regionSnapshot;
-        if (snap == null || snap.regions.isEmpty()) return peerId.equals(worldAuthorityPeerId);
-        String reg = m == null ? "" : m.get("reg", "");
-        if (!reg.isEmpty()) {
-            RegionAuthorityModel.RegionState rs = snap.regions.get(reg);
-            if (rs != null) return peerId.equals(rs.authorityPeerId);
-        }
-        String loc = m == null ? "" : m.get("loc", "");
-        if (!loc.isEmpty() && !RegionAuthorityModel.HYPERSPACE_LOC.equals(loc)) {
-            RegionAuthorityModel.RegionState rs = snap.regionForSystem(loc);
-            if (rs != null) return peerId.equals(rs.authorityPeerId);
-        }
-        return snap.isPeerAnyRegionAuthority(peerId);
+        return SessionAuthorityPolicy.isPeerAuthorizedForRegionMessage(peerId, m, regionSnapshot, worldAuthorityPeerId);
     }
 
     private void restart() {
@@ -1513,26 +1476,12 @@ public final class MultiplayerSession {
 
     /** 1.1.0 security (CRITICAL #2): True for Rider/SharedFleet packets that ONLY the Host may send. */
     public static boolean isHostOnlyRiderMessage(String type) {
-        return com.makethefuture.multiplayer.net.RiderProtocol.RIDER_ASSIGN.equals(type)
-                || com.makethefuture.multiplayer.net.RiderProtocol.RIDER_REJOIN_STATUS.equals(type)
-                || com.makethefuture.multiplayer.net.RiderProtocol.RIDER_JOIN_DECISION.equals(type)
-                || com.makethefuture.multiplayer.net.RiderProtocol.FLEET_WARNING_POPUP.equals(type)
-                || com.makethefuture.multiplayer.net.SharedFleetProtocol.SHARED_FLEET_SYNC.equals(type)
-                || com.makethefuture.multiplayer.net.SharedFleetProtocol.FLEET_EDIT_LOCK_GRANT.equals(type)
-                || com.makethefuture.multiplayer.net.SharedFleetProtocol.FLEET_EDIT_LOCK_DENY.equals(type);
+        return SessionAuthorityPolicy.isHostOnlyRiderMessage(type);
     }
 
     /** 1.1.0 security (HIGH #8): True for authoritative world-snapshot packets that non-authority guests may not inject. */
     public static boolean isHostOnlyCampaignMessage(String type) {
-        return FactionRepProtocol.REP_SNAPSHOT.equals(type)
-                || WorldStateProtocol.MARKET_STATE.equals(type)
-                || WorldStateProtocol.STOCK_SYNC.equals(type)
-                || WorldStateProtocol.CRISIS_SYNC.equals(type)
-                || ContactsAndWorldProtocol.COMM_DIR_SYNC.equals(type)
-                || ContactsAndWorldProtocol.WORLD_MGR_SYNC.equals(type)
-                || ContactsAndWorldProtocol.CRISIS_SYNC.equals(type)
-                || PlayerFactionProtocol.AI_REP_SYNC.equals(type)
-                || PlayerFactionProtocol.ADMIN_POOL_SYNC.equals(type);
+        return SessionAuthorityPolicy.isHostOnlyCampaignMessage(type);
     }
 
     /** 1.1.0 security: Strips control chars and bounds length on untrusted peer/host display strings. */

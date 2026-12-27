@@ -371,23 +371,7 @@ public final class MultiplayerMenuShared {
         return modMatchState(lobby, MultiplayerHelperClient.localModListHash(), localEnabledModIds());
     }
 
-    /**
-     * Compares local enabled mods against a lobby's advertised mod hash or mod list.
-     * Returns true when they match (or when the lobby did not advertise mod info yet).
-     */
-    static boolean modListMatchesHost(MultiplayerHelperClient.Lobby lobby) {
-        return modMatchState(lobby) != ModMatchState.MISMATCH;
-    }
 
-    /** Renders a vanilla icon with a hover tooltip inside a parent panel. */
-    static void addIconPanelWithTooltip(CustomPanelAPI parent, String spritePath, float x, float y, float size, String tooltip) {
-        addIconPanel(parent, spritePath, x, y, size);
-        if (tooltip != null && !tooltip.isEmpty()) {
-            TooltipMakerAPI tz = parent.createUIElement(size + 4f, size + 4f, false);
-            addHover(tz, tz, tooltip);
-            parent.addUIElement(tz).inTL(Math.max(0f, x - 2f), Math.max(0f, y - 2f));
-        }
-    }
 
     /** Builds plain-English mod diff rows (Mod, Yours, Host) for Compare Mods view. */
     static List<String[]> buildModDiffRows(MultiplayerHelperClient.Lobby lobby, MultiplayerSession.ModMismatchReport report) {

@@ -396,11 +396,7 @@ public final class LiveCombatController {
 
     /** Pure: true only when a CB_SHIPS packet comes from the battle authority (never another non-authority joiner). */
     public static boolean isAuthorityShipPacket(boolean localIsAuthority, String fromPeer, String authorityPeerId) {
-        if (localIsAuthority) return false;
-        if (authorityPeerId != null && !authorityPeerId.isEmpty()) {
-            return authorityPeerId.equals(fromPeer);
-        }
-        return fromPeer == null || fromPeer.isEmpty();
+        return SessionAuthorityPolicy.isAuthorityShipPacket(localIsAuthority, fromPeer, authorityPeerId);
     }
 
     /** 0.7.1: Either player concedes a PvP battle cleanly. */
@@ -1746,7 +1742,7 @@ public final class LiveCombatController {
                 battleAuthorityPeerId = next.peerId;
                 battleEpoch++;
                 claimAuthorityChanged();
-                authority = localPeerId.equals(battleAuthorityPeerId);
+                authority = SessionAuthorityPolicy.isBattleAuthority(localPeerId, battleAuthorityPeerId);
                 if (authority && out != null) {
                     out.send(CombatProtocol.authHandoffMessage(battleId, battleAuthorityPeerId, battleEpoch,
                             conceded ? "concede" : "leave"));

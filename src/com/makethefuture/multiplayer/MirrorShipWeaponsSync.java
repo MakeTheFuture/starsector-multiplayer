@@ -41,7 +41,7 @@ import com.fs.starfarer.api.loading.WeaponGroupSpec;
 import com.fs.starfarer.api.loading.WeaponGroupType;
 
 /** Weapon, ship-system, carrier, and child-module synchronization for mirrored ships. */
-final class MirrorShipWeaponsSync {
+public final class MirrorShipWeaponsSync {
     private static final Logger log = Global.getLogger(MirrorShipWeaponsSync.class);
     private MirrorShipWeaponsSync() {}
 
@@ -561,7 +561,7 @@ final class MirrorShipWeaponsSync {
                 }
             }
             if (target == null) return;
-            MirrorShipFactory.disableSpuriousMalfunctions(target);
+            MirrorShipConditionSync.disableSpuriousMalfunctions(target);
             boolean disabled = (mod.flags & CombatProtocol.F_DISABLED) != 0;
             boolean destroyed = (mod.flags & CombatProtocol.F_DESTROYED) != 0;
             if (disabled || destroyed) {

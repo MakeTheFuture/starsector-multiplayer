@@ -787,7 +787,7 @@ public final class MultiplayerChatUI {
         @Override
         public void renderBelow(float alphaMult) {
             PositionAPI p = pos != null ? pos : (bar == null ? null : bar.getPosition());
-            MultiplayerPanelBackground.draw(p, alphaMult);
+            MpUiPrimitives.drawVanillaWindowFrame(p, alphaMult);
             if (p == null) return;
             float x = p.getX(), y = p.getY(), w = p.getWidth(), h = p.getHeight();
             float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);

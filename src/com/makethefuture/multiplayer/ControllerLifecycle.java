@@ -144,7 +144,6 @@ public final class ControllerLifecycle {
             new CampaignStep("CampaignSpeedAndPauseController", (s, r) -> CampaignSpeedAndPauseController.get().beforeSave(s)),
             new CampaignStep("SharedMissionController", (s, r) -> SharedMissionController.get().beforeSave(s)),
             new CampaignStep("MapPingController", (s, r) -> MapPingController.get().beforeSave(s)),
-            new CampaignStep("RiderFleetController", (s, r) -> RiderFleetController.get().beforeSave()),
             new CampaignStep("FollowPartnerController", (s, r) -> FollowPartnerController.get().beforeSave()),
             new CampaignStep("MultiplayerHudPanel", (s, r) -> MultiplayerHudPanel.get().hide()),
             new CampaignStep("NativeTradeSession", (s, r) -> NativeTradeSession.cleanupAllLeaks(s)),
@@ -164,7 +163,6 @@ public final class ControllerLifecycle {
             new CampaignStep("PlayerFactionSyncController", (s, r) -> PlayerFactionSyncController.get().afterSave()),
             new CampaignStep("SpaceEntitiesSyncController", (s, r) -> SpaceEntitiesSyncController.get().afterSave()),
             new CampaignStep("ContactsAndWorldManagersController", (s, r) -> ContactsAndWorldManagersController.get().afterSave()),
-            new CampaignStep("RiderFleetController", (s, r) -> RiderFleetController.get().afterSave()),
             new CampaignStep("SharedMissionController", (s, r) -> SharedMissionController.get().afterSave())
     ));
 

@@ -1881,7 +1881,7 @@ public final class MultiplayerHudPanel {
             if (w <= 0f || h <= 0f) return;
             float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
 
-            MpUiPrimitives.drawNineSlicePanel(x, y, w, h, a, null);
+            MpUiPrimitives.drawVanillaWindowFrame(x, y, w, h, a, null);
 
             float cy = y + h - iconTopOffset;
             // Column header vanilla sprites: Distance, Ship count, Pause, Speed-Up
@@ -1984,7 +1984,7 @@ public final class MultiplayerHudPanel {
             if (pos == null) return;
             float x = pos.getX(), y = pos.getY(), w = pos.getWidth(), h = pos.getHeight();
             float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
-            MpUiPrimitives.drawNineSlicePanel(x, y, w, h, a, null);
+            MpUiPrimitives.drawVanillaWindowFrame(x, y, w, h, a, null);
             float mx = x + w - toggleButtonRightInset();
             float minCy = (y + h) - toggleButtonTopInset();
             MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_ARROW_DOWN, mx, minCy,

@@ -41,7 +41,30 @@ import com.fs.starfarer.api.loading.WeaponGroupSpec;
 import com.fs.starfarer.api.loading.WeaponGroupType;
 
 /** Exact hull, armor, bitset, and EMP state synchronization for mirrored ships. */
-final class MirrorShipConditionSync {
+public final class MirrorShipConditionSync {
+    public static final String MALFUNCTION_MOD_ID = "mp_mirror_sync";
+    public static final String MIRROR_HULL_GUARD_ID = "mp_mirror_no_local_death";
+
+    /** Pure: returns true when local hull damage would kill a mirrored ship before battle authority kills it. */
+    public static boolean shouldBlockLocalHullDeath(float currentHp, float incomingDamage) {
+        return incomingDamage > 0f && (currentHp - incomingDamage) < 1f;
+    }
+
+    /**
+     * Blocks only lethal local hull damage on mirrored ships/station modules without modifying
+     * {@code getHullDamageTakenMult()}. Modifying that stat to 0 makes {@code Ship.isHullDamageable()}
+     * and {@code Ship.isTargetable()} return false in Starsector, breaking R-targeting and AI engagement.
+     */
+    public static final class MirrorHullDeathGuard implements HullDamageAboutToBeTakenListener {
+        @Override
+        public boolean notifyAboutToTakeHullDamage(Object param, ShipAPI ship, Vector2f point, float damageAmount) {
+            if (ship == null) return false;
+            return shouldBlockLocalHullDeath(ship.getHitpoints(), damageAmount);
+        }
+    }
+
+    /** Pure action for syncing EMP weapon/engine disabled state without permanently disabling components. */
+    public enum DisabledAction { NONE, DISABLE_TEMP, REPAIR }
     private static final Logger log = Global.getLogger(MirrorShipConditionSync.class);
     private MirrorShipConditionSync() {}
 
@@ -51,20 +74,20 @@ final class MirrorShipConditionSync {
         if (s == null) return;
         try {
             if (s.getMutableStats() != null) {
-                s.getMutableStats().getHullDamageTakenMult().unmodify(MirrorShipFactory.MIRROR_HULL_GUARD_ID);
+                s.getMutableStats().getHullDamageTakenMult().unmodify(MIRROR_HULL_GUARD_ID);
             }
-            if (!s.hasListenerOfClass(MirrorShipFactory.MirrorHullDeathGuard.class)) {
-                s.addListener(new MirrorShipFactory.MirrorHullDeathGuard());
+            if (!s.hasListenerOfClass(MirrorHullDeathGuard.class)) {
+                s.addListener(new MirrorHullDeathGuard());
             }
             List<ShipAPI> children = s.getChildModulesCopy();
             if (children != null) {
                 for (ShipAPI ch : children) {
                     if (ch != null && ch.isAlive()) {
                         if (ch.getMutableStats() != null) {
-                            ch.getMutableStats().getHullDamageTakenMult().unmodify(MirrorShipFactory.MIRROR_HULL_GUARD_ID);
+                            ch.getMutableStats().getHullDamageTakenMult().unmodify(MIRROR_HULL_GUARD_ID);
                         }
-                        if (!ch.hasListenerOfClass(MirrorShipFactory.MirrorHullDeathGuard.class)) {
-                            ch.addListener(new MirrorShipFactory.MirrorHullDeathGuard());
+                        if (!ch.hasListenerOfClass(MirrorHullDeathGuard.class)) {
+                            ch.addListener(new MirrorHullDeathGuard());
                         }
                     }
                 }
@@ -76,17 +99,17 @@ final class MirrorShipConditionSync {
     public static void clearMirrorHullDeathGuard(ShipAPI s) {
         if (s == null) return;
         try {
-            s.removeListenerOfClass(MirrorShipFactory.MirrorHullDeathGuard.class);
+            s.removeListenerOfClass(MirrorHullDeathGuard.class);
             if (s.getMutableStats() != null) {
-                s.getMutableStats().getHullDamageTakenMult().unmodify(MirrorShipFactory.MIRROR_HULL_GUARD_ID);
+                s.getMutableStats().getHullDamageTakenMult().unmodify(MIRROR_HULL_GUARD_ID);
             }
             List<ShipAPI> children = s.getChildModulesCopy();
             if (children != null) {
                 for (ShipAPI ch : children) {
                     if (ch != null) {
-                        ch.removeListenerOfClass(MirrorShipFactory.MirrorHullDeathGuard.class);
+                        ch.removeListenerOfClass(MirrorHullDeathGuard.class);
                         if (ch.getMutableStats() != null) {
-                            ch.getMutableStats().getHullDamageTakenMult().unmodify(MirrorShipFactory.MIRROR_HULL_GUARD_ID);
+                            ch.getMutableStats().getHullDamageTakenMult().unmodify(MIRROR_HULL_GUARD_ID);
                         }
                     }
                 }
@@ -100,10 +123,10 @@ final class MirrorShipConditionSync {
         try {
             MutableShipStatsAPI st = s.getMutableStats();
             if (st == null) return;
-            st.getWeaponMalfunctionChance().modifyMult(MirrorShipFactory.MALFUNCTION_MOD_ID, 0f);
-            st.getEngineMalfunctionChance().modifyMult(MirrorShipFactory.MALFUNCTION_MOD_ID, 0f);
-            st.getCriticalMalfunctionChance().modifyMult(MirrorShipFactory.MALFUNCTION_MOD_ID, 0f);
-            st.getShieldMalfunctionChance().modifyMult(MirrorShipFactory.MALFUNCTION_MOD_ID, 0f);
+            st.getWeaponMalfunctionChance().modifyMult(MALFUNCTION_MOD_ID, 0f);
+            st.getEngineMalfunctionChance().modifyMult(MALFUNCTION_MOD_ID, 0f);
+            st.getCriticalMalfunctionChance().modifyMult(MALFUNCTION_MOD_ID, 0f);
+            st.getShieldMalfunctionChance().modifyMult(MALFUNCTION_MOD_ID, 0f);
         } catch (RuntimeException ignored) { log.debug("Multiplayer: ignored mirrored ship synchronization error in MirrorShipConditionSync"); }
     }
 
@@ -112,10 +135,10 @@ final class MirrorShipConditionSync {
         try {
             MutableShipStatsAPI st = s.getMutableStats();
             if (st == null) return;
-            st.getWeaponMalfunctionChance().unmodify(MirrorShipFactory.MALFUNCTION_MOD_ID);
-            st.getEngineMalfunctionChance().unmodify(MirrorShipFactory.MALFUNCTION_MOD_ID);
-            st.getCriticalMalfunctionChance().unmodify(MirrorShipFactory.MALFUNCTION_MOD_ID);
-            st.getShieldMalfunctionChance().unmodify(MirrorShipFactory.MALFUNCTION_MOD_ID);
+            st.getWeaponMalfunctionChance().unmodify(MALFUNCTION_MOD_ID);
+            st.getEngineMalfunctionChance().unmodify(MALFUNCTION_MOD_ID);
+            st.getCriticalMalfunctionChance().unmodify(MALFUNCTION_MOD_ID);
+            st.getShieldMalfunctionChance().unmodify(MALFUNCTION_MOD_ID);
         } catch (RuntimeException ignored) { log.debug("Multiplayer: ignored mirrored ship synchronization error in MirrorShipConditionSync"); }
     }
 
@@ -284,10 +307,10 @@ final class MirrorShipConditionSync {
     }
 
     /** Pure: maps authoritative disabled bit + local disabled state to a non-permanent EMP action. */
-    public static MirrorShipFactory.DisabledAction resolveDisabledAction(boolean wantDisabled, boolean currentlyDisabled, boolean permanentlyDisabled) {
-        if (wantDisabled && !currentlyDisabled) return MirrorShipFactory.DisabledAction.DISABLE_TEMP;
-        if (!wantDisabled && currentlyDisabled && !permanentlyDisabled) return MirrorShipFactory.DisabledAction.REPAIR;
-        return MirrorShipFactory.DisabledAction.NONE;
+    public static DisabledAction resolveDisabledAction(boolean wantDisabled, boolean currentlyDisabled, boolean permanentlyDisabled) {
+        if (wantDisabled && !currentlyDisabled) return DisabledAction.DISABLE_TEMP;
+        if (!wantDisabled && currentlyDisabled && !permanentlyDisabled) return DisabledAction.REPAIR;
+        return DisabledAction.NONE;
     }
 
     static String captureDisabledWeaponBits(ShipAPI s) {
@@ -330,9 +353,9 @@ final class MirrorShipConditionSync {
                 WeaponAPI w = ws.get(i);
                 if (w == null) continue;
                 boolean want = bitAt(bits, i);
-                MirrorShipFactory.DisabledAction act = resolveDisabledAction(want, w.isDisabled() || w.isPermanentlyDisabled(), w.isPermanentlyDisabled());
-                if (act == MirrorShipFactory.DisabledAction.DISABLE_TEMP) w.disable(false);
-                else if (act == MirrorShipFactory.DisabledAction.REPAIR) w.repair();
+                DisabledAction act = resolveDisabledAction(want, w.isDisabled() || w.isPermanentlyDisabled(), w.isPermanentlyDisabled());
+                if (act == DisabledAction.DISABLE_TEMP) w.disable(false);
+                else if (act == DisabledAction.REPAIR) w.repair();
             }
         } catch (RuntimeException ignored) { log.debug("Multiplayer: ignored mirrored ship synchronization error in MirrorShipConditionSync"); }
     }
@@ -347,9 +370,9 @@ final class MirrorShipConditionSync {
                 ShipEngineAPI e = es.get(i);
                 if (e == null) continue;
                 boolean want = bitAt(bits, i);
-                MirrorShipFactory.DisabledAction act = resolveDisabledAction(want, e.isDisabled() || e.isPermanentlyDisabled(), e.isPermanentlyDisabled());
-                if (act == MirrorShipFactory.DisabledAction.DISABLE_TEMP) e.disable(false);
-                else if (act == MirrorShipFactory.DisabledAction.REPAIR) e.repair();
+                DisabledAction act = resolveDisabledAction(want, e.isDisabled() || e.isPermanentlyDisabled(), e.isPermanentlyDisabled());
+                if (act == DisabledAction.DISABLE_TEMP) e.disable(false);
+                else if (act == DisabledAction.REPAIR) e.repair();
             }
         } catch (RuntimeException ignored) { log.debug("Multiplayer: ignored mirrored ship synchronization error in MirrorShipConditionSync"); }
     }
