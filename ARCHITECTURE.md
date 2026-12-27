@@ -332,7 +332,7 @@ combat dialog such as deployment is open) and holds combat speed at 1.0 under th
   out-of-order packet revive a destroyed ship, so ships disappear for everyone at the same time.
 - **Local ship control and shuttle pods:** the local player (especially a late co-op joiner) always keeps control of one
   of their own ships, preferring their flagship and otherwise their highest-DP own ship. Control is never reassigned
-  while the deployment dialog is open or during a vanilla Tab -> T shuttle pod transfer, and mirrored ships never
+  while the deployment dialog is open or during a vanilla Tab -> click ship -> X shuttle pod transfer, and mirrored ships never
   overwrite the local player's own ship or shuttle transfer target.
 - **PvP:** each game sees itself at the bottom of the map, so the opponent's ships, velocities, facing, shield facing
   and weapon aim are mirrored across the map center (`CombatProtocol.mirrorPvpState`). Auto-deployed opponent reserves

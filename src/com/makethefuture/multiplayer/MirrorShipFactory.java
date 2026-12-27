@@ -1244,7 +1244,7 @@ public final class MirrorShipFactory {
                     WeaponAPI w = ws.get(weaponIndex);
                     if (w != null && !w.isDecorative()) {
                         w.setSuspendAutomaticTurning(true);
-                        w.setCurrAngle(angle);
+                        w.setCurrAngle(smoothMirroredWeaponAngle(w.getCurrAngle(), angle));
                     }
                 } catch (RuntimeException ignored) {}
             }
@@ -1655,6 +1655,27 @@ public final class MirrorShipFactory {
         return cooldownRemaining <= cap;
     }
 
+    /**
+     * Pure: beam weapons (continuous and burst beams) must NEVER have their cooldown cleared on mirrored
+     * ships, because restarting a beam between 20 Hz ticks causes vanilla's beam extension animation to
+     * repeatedly re-ignite from the barrel. Holding setForceFireOneFrame(true) keeps beams vanilla-smooth.
+     */
+    public static boolean shouldClearMirrorCooldownForWeapon(boolean isBeam, float cooldownRemaining, float cooldownTotal) {
+        if (isBeam) return false;
+        return shouldClearMirrorCooldown(cooldownRemaining, cooldownTotal);
+    }
+
+    /**
+     * Pure: smoothly slews a mirrored turret toward its latest 20 Hz synced angle across 60 Hz frames
+     * using shortest-arc interpolation so sweeping laser beams glide smoothly instead of stepping.
+     */
+    public static float smoothMirroredWeaponAngle(float currentAngle, float targetAngle) {
+        if (!Float.isFinite(currentAngle) || !Float.isFinite(targetAngle)) return targetAngle;
+        float diff = ((targetAngle - currentAngle) % 360f + 540f) % 360f - 180f;
+        if (Math.abs(diff) <= 0.15f || Math.abs(diff) >= 90f) return targetAngle;
+        return ((currentAngle + diff * 0.45f) % 360f + 360f) % 360f;
+    }
+
     /** Forces a mirrored weapon to visibly fire this frame without being suppressed by cooldown jitter, 0-ammo, or flux cap. */
     static void forceFireMirroredWeapon(ShipAPI s, WeaponAPI w) {
         if (s == null || w == null) return;
@@ -1674,7 +1695,7 @@ public final class MirrorShipFactory {
                     s.getFluxTracker().setCurrFlux(targetCurr);
                 }
             }
-            if (shouldClearMirrorCooldown(w.getCooldownRemaining(), w.getCooldown())) {
+            if (shouldClearMirrorCooldownForWeapon(w.isBeam(), w.getCooldownRemaining(), w.getCooldown())) {
                 w.setRemainingCooldownTo(0f);
             }
             w.setForceFireOneFrame(true);

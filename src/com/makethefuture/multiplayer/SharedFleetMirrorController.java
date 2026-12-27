@@ -411,6 +411,9 @@ public final class SharedFleetMirrorController {
                     r.captainId = CAPTAIN_PLAYER;
                 } else if (!riderLocal && (cap.isPlayer() || (player != null && cap == player))) {
                     r.captainId = CAPTAIN_PLAYER;
+                } else if (riderLocal && (cap.isPlayer() || (player != null && cap == player))) {
+                    String myOff = localRiderOfficerId();
+                    r.captainId = myOff.isEmpty() ? (cap.getId() == null ? "" : cap.getId()) : myOff;
                 } else if (cap.getId() != null) {
                     r.captainId = cap.getId();
                 }
@@ -468,6 +471,7 @@ public final class SharedFleetMirrorController {
     static void labelMirroredHumanOfficer(PersonAPI p) {
         if (p == null) return;
         try { p.setRankId(null); } catch (RuntimeException ignored) {}
+        try { p.setPostId(null); } catch (RuntimeException ignored) {}
         try {
             FullName n = p.getName();
             if (n == null) return;
@@ -477,6 +481,25 @@ public final class SharedFleetMirrorController {
             else last = last + PLAYER_LABEL_SUFFIX;
             p.setName(new FullName(first, last, n.getGender() == null ? FullName.Gender.MALE : n.getGender()));
         } catch (RuntimeException ignored) {}
+    }
+
+    /** Canonical rider officer PersonAPI id for the local player when riding, or "" if unknown. */
+    static String localRiderOfficerId() {
+        try {
+            MultiplayerSession sess = MultiplayerSession.get();
+            String peer = sess == null ? "" : sess.getMyPeerId();
+            String localKey = RiderProtocol.ownerKeyFor(MultiplayerHelperClient.getLocalNodeId(), peer);
+            if (localKey == null || localKey.isEmpty()) return "";
+            return RiderProtocol.riderOfficerPersonId(localKey);
+        } catch (RuntimeException ignored) {
+            return "";
+        }
+    }
+
+    private static boolean isLocalRiderOfficerId(String id) {
+        if (id == null || id.isEmpty() || !RiderProtocol.isRiderOfficerIdentity(id, null)) return false;
+        String mine = localRiderOfficerId();
+        return !mine.isEmpty() && id.equals(mine);
     }
 
     private static boolean isMirroredHumanOfficerId(String id, boolean riderLocal) {
@@ -915,9 +938,16 @@ public final class SharedFleetMirrorController {
                             if (cap != null && cap.isPlayer()) m.setCaptain(null);
                         }
                     }
+                } else if (riderLocal && isLocalRiderOfficerId(r.captainId) && player != null) {
+                    m.setCaptain(player);
                 } else if (r.captainId.isEmpty()) {
-                    PersonAPI cap = m.getCaptain();
-                    if (cap != null && !cap.isDefault()) m.setCaptain(null);
+                    String assignedNow = riderLocal ? RiderFleetController.get().getLocalRiderShipId() : "";
+                    if (riderLocal && !assignedNow.isEmpty() && assignedNow.equals(r.shipId) && player != null) {
+                        m.setCaptain(player);
+                    } else {
+                        PersonAPI cap = m.getCaptain();
+                        if (cap != null && !cap.isDefault()) m.setCaptain(null);
+                    }
                 } else {
                     PersonAPI p = officers.get(r.captainId);
                     if (p != null) m.setCaptain(p);
@@ -1362,7 +1392,9 @@ public final class SharedFleetMirrorController {
                 String switchShipId = enforceRiderHumanShipGuardrails(sector, session, sector.getPlayerFleet(), s, baseSnap, true, from);
                 apply(sector.getPlayerFleet(), s, false);
                 if (!switchShipId.isEmpty()) {
-                    RiderFleetController.get().reassignRiderShipOnHost(sector, session, sector.getPlayerFleet(), from, switchShipId);
+                    if (RiderFleetController.get().reassignRiderShipOnHost(sector, session, sector.getPlayerFleet(), from, switchShipId)) {
+                        RiderOfficerController.get().syncHostRiderOfficerNow(session, sector.getPlayerFleet(), from, switchShipId);
+                    }
                 }
                 // Shelved Host ships are never part of a rider's edit: put back any that the edit removed or moved.
                 RiderFleetController.get().protectShelvedShipsOnHost(sector.getPlayerFleet());

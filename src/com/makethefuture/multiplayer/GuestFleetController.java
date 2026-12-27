@@ -640,6 +640,9 @@ public final class GuestFleetController {
                 me.setContainingLocation(target);
             }
             me.setLocation(x, y);
+            me.clearAssignments();
+            me.setVelocity(0f, 0f);
+            me.setMoveDestination(x, y);
             snapToHostPending = false;
             log.info("Multiplayer: placed the newly joined Guest next to the Host in " + target.getId());
         } catch (RuntimeException e) {

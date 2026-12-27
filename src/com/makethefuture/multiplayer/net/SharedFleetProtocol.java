@@ -342,7 +342,11 @@ public final class SharedFleetProtocol {
                 if (RiderProtocol.isRiderOfficerIdentity(bc, null)) expectedRiderOff = bc;
             }
             if (expectedRiderOff != null && !expectedRiderOff.isEmpty()) {
-                if (switching && r.shipId.equals(oldShip)) continue;
+                if (switching && r.shipId.equals(oldShip)) {
+                    // Rider switched away from oldShip: clear any stale copy of their own rider officer on oldShip.
+                    if (expectedRiderOff.equals(r.captainId)) r.captainId = "";
+                    continue;
+                }
                 if (!expectedRiderOff.equals(r.captainId)) {
                     r.captainId = expectedRiderOff;
                     protectedIds.add(r.shipId);

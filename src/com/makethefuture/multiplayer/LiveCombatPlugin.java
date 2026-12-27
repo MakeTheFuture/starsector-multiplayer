@@ -251,7 +251,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 syncHostCommanderPortrait(s, pilot, c, parity);
             }
             if (!pilot.isEmpty() && !pilot.equals(me)) {
-                // Another player pilots this ship: follow that player's ship states and block Tab -> T shuttle transfer.
+                // Another player pilots this ship: follow that player's ship states and block Tab -> click ship -> X shuttle transfer.
                 try { s.setInvalidTransferCommandTarget(true); } catch (RuntimeException ignored) {}
                 if (!remoteControlled.contains(s)) {
                     remoteControlled.add(s);
@@ -512,6 +512,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             LiveCombatGame.ensureCoopBattleAnnouncedInCombat(session, c, engine);
             stripPartnerMirrorReserves();
             suppressHostRiderShips(session);
+            broadcastHostDeployLineIfNeeded(c, session);
             suppressSyncedSideDeploymentMessages(c, session);
             boolean live = c.isInLiveBattle() || c.getPhase() == LiveCombatController.Phase.ENDED;
             if (!live && !announced) return; // partner has not joined this battle (yet)
@@ -722,6 +723,11 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 if (s == null || remoteControlled.contains(s) || s.getOwner() != 0) continue;
                 FleetMemberAPI m = s.getFleetMember();
                 if (m != null && m.getId() != null && suppressed.contains(m.getId())) {
+                    if (s.getLocation() != null && !sentHostRiderSpawnIds.contains(m.getId())) {
+                        sentHostRiderSpawnIds.add(m.getId());
+                        RiderCombatParity.get().sendHostRiderSpawn(LiveCombatController.get(), session,
+                                m.getId(), s.getLocation().x, s.getLocation().y, s.getFacing());
+                    }
                     if (fm != null) fm.removeDeployed(s, false);
                     engine.removeEntity(s);
                 }
@@ -905,7 +911,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     /**
      * 1.1.0: ally flag for a mirrored ship. Side-0 mirrors are allies, except on a rider client where the
      * Host's shared-fleet ships are the rider's own fleet: those spawn with ally=false (green, orderable on
-     * the Tab map, valid Tab -> T shuttle targets). Separate Own-Fleet co-op partners stay ally=true.
+     * the Tab map, valid Tab -> click ship -> X shuttle targets). Separate Own-Fleet co-op partners stay ally=true.
      */
     // ------------------------------------------------------------------ 1.1.0 rider bottom-edge spawn & G reinforcements
 
@@ -913,6 +919,8 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     private float riderBattleSeconds = 0f;
     private long lastRiderReinforceNoticeMs = 0L;
     private String riderReinforcementBattleId = "";
+    private final Set<String> sentHostRiderSpawnIds = new HashSet<String>();
+    private boolean hostDeployLineSent = false;
 
     private void resetRiderReinforcementStateIfNewBattle(LiveCombatController c) {
         String id = c == null || c.getBattleId() == null ? "" : c.getBattleId();
@@ -920,41 +928,107 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             riderReinforcementBattleId = id;
             riderSpawnPlaced = false;
             riderBattleSeconds = 0f;
+            sentHostRiderSpawnIds.clear();
+            hostDeployLineSent = false;
         }
     }
 
-    /** Rider: place the rider's own ship at the bottom deployment edge instead of on the Host's position. */
+    /** Host side: broadcasts the Host's side-0 deployment line once the first Host ship spawns after deploy. */
+    private void broadcastHostDeployLineIfNeeded(LiveCombatController c, MultiplayerSession session) {
+        if (engine == null || c == null || c.isPvp() || !c.isInLiveBattle()) return;
+        if (session == null || !session.isLinked() || !session.isHostSide()) return;
+        resetRiderReinforcementStateIfNewBattle(c);
+        if (hostDeployLineSent) return;
+        try {
+            if (engine.getCombatUI() != null && engine.getCombatUI().isShowingDeploymentDialog()) return;
+            ShipAPI anchor = engine.getPlayerShip();
+            if (anchor == null || !anchor.isAlive() || anchor.isHulk() || anchor.isShuttlePod() || anchor.getLocation() == null) {
+                anchor = null;
+                for (ShipAPI s : engine.getShips()) {
+                    if (s == null || s.getOwner() != 0 || s.isFighter() || s.isShuttlePod()
+                            || !s.isAlive() || s.isHulk() || s.getLocation() == null) continue;
+                    if (remoteControlled.contains(s)) continue;
+                    anchor = s;
+                    break;
+                }
+            }
+            if (anchor == null) return;
+            hostDeployLineSent = true;
+            RiderCombatParity.get().sendHostRiderSpawn(c, session, RiderCombatParity.HOST_DEPLOY_LINE_KEY,
+                    anchor.getLocation().x, anchor.getLocation().y, anchor.getFacing());
+        } catch (RuntimeException ignored) {}
+    }
+
+    /**
+     * Rider: place the rider's own ship at the exact position where the Host's deploy screen spawns ships
+     * (exact Host-deployed memberId coordinates if available, else the Host's side-0 deploy line, falling back
+     * to the vanilla bottom deployment edge only if Host coordinates have not arrived).
+     */
     private void placeRiderAtBottomEdge(LiveCombatController c, float amount) {
         if (engine == null || c == null || c.isPvp() || !RiderCombatParity.localIsRider()) return;
         resetRiderReinforcementStateIfNewBattle(c);
         if (riderSpawnPlaced) return;
-        riderBattleSeconds += Math.max(0f, amount);
         try {
+            // Do NOT tick riderBattleSeconds while the deployment dialog is open!
             if (engine.getCombatUI() != null && engine.getCombatUI().isShowingDeploymentDialog()) return;
             ShipAPI ps = engine.getPlayerShip();
             if (ps == null || !ps.isAlive() || ps.isHulk() || ps.isShuttlePod() || ps.getLocation() == null) return;
-            float targetY = RiderCombatParity.riderBottomEdgeY(engine.getMapHeight(), ps.getCollisionRadius());
-            float targetX = 0f;
-            for (ShipAPI ally : engine.getShips()) {
-                if (ally == null || ally == ps || ally.getOwner() != 0 || ally.isFighter() || ally.isShuttlePod()
-                        || !ally.isAlive() || ally.isHulk() || ally.getLocation() == null) continue;
-                if (ally.getLocation().y <= targetY + 1200f && Math.abs(ally.getLocation().x - targetX) < 280f) {
-                    targetX = ally.getLocation().x + 320f;
+            riderBattleSeconds += Math.max(0f, amount);
+            if (riderBattleSeconds > 6f) { riderSpawnPlaced = true; return; }
+
+            String myMemberId = "";
+            try {
+                FleetMemberAPI fm = ps.getFleetMember();
+                if (fm != null && fm.getId() != null) myMemberId = fm.getId();
+            } catch (RuntimeException ignored) {}
+
+            float[] exactHost = RiderCombatParity.get().getHostRiderSpawn(c.getBattleId(), myMemberId);
+            float[] hostLine = exactHost != null ? null : RiderCombatParity.get().getHostDeployLine(c.getBattleId());
+
+            float targetX;
+            float targetY;
+            float targetFacing;
+            String source;
+            if (exactHost != null) {
+                targetX = exactHost[0];
+                targetY = exactHost[1];
+                targetFacing = exactHost[2];
+                source = "host_exact";
+            } else if (hostLine != null) {
+                targetX = hostLine[0] + 320f;
+                targetY = hostLine[1];
+                targetFacing = hostLine[2];
+                source = "host_deploy_line";
+            } else {
+                // Wait briefly (0.4s) for the Host's deploy-screen coordinates before falling back to bottom edge.
+                if (riderBattleSeconds < 0.4f) return;
+                targetX = 0f;
+                targetY = RiderCombatParity.riderBottomEdgeY(engine.getMapHeight(), ps.getCollisionRadius());
+                targetFacing = 90f;
+                source = "bottom_edge_fallback";
+            }
+
+            if (!"host_exact".equals(source)) {
+                for (ShipAPI ally : engine.getShips()) {
+                    if (ally == null || ally == ps || ally.getOwner() != 0 || ally.isFighter() || ally.isShuttlePod()
+                            || !ally.isAlive() || ally.isHulk() || ally.getLocation() == null) continue;
+                    if (Math.abs(ally.getLocation().y - targetY) <= 600f && Math.abs(ally.getLocation().x - targetX) < 280f) {
+                        targetX = ally.getLocation().x + 320f;
+                    }
                 }
             }
-            Vector2f v = ps.getVelocity();
-            float speed = v == null ? 0f : (float) Math.sqrt(v.x * v.x + v.y * v.y);
-            if (riderBattleSeconds > 6f) { riderSpawnPlaced = true; return; }
-            if (!RiderCombatParity.shouldMoveRiderToBottomEdge(true, false, riderBattleSeconds, ps.getLocation().y, targetY, speed)) {
-                if (ps.getLocation().y <= targetY + 900f) riderSpawnPlaced = true;
-                return;
+
+            if (RiderCombatParity.shouldPlaceRiderAtHostSpawn(true, false, riderBattleSeconds,
+                    ps.getLocation().x, ps.getLocation().y, targetX, targetY)) {
+                ps.getLocation().set(targetX, targetY);
+                Vector2f v = ps.getVelocity();
+                if (v != null) v.set(0f, 0f);
+                ps.setFacing(targetFacing);
+                log.info("Multiplayer: combat rider_spawn | battleId=" + c.getBattleId()
+                        + " source=" + source + " x=" + Math.round(targetX) + " y=" + Math.round(targetY)
+                        + " facing=" + Math.round(targetFacing));
             }
-            ps.getLocation().set(targetX, targetY);
-            if (v != null) v.set(0f, 0f);
-            ps.setFacing(90f);
             riderSpawnPlaced = true;
-            log.info("Multiplayer: combat rider_spawn | battleId=" + c.getBattleId() + " placed rider ship at bottom edge x="
-                    + Math.round(targetX) + " y=" + Math.round(targetY));
         } catch (RuntimeException ignored) {}
     }
 
@@ -1777,7 +1851,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
 
     /**
      * Pure decision: returns true only when we should bind local player control to an own ship.
-     * Always returns false while the deployment dialog is open or a vanilla Tab -> T shuttle pod transfer is in progress.
+     * Always returns false while the deployment dialog is open or a vanilla Tab -> click ship -> X shuttle pod transfer is in progress.
      */
     public static boolean shouldEnsurePlayerControl(boolean showingDeploymentDialog, boolean shuttleTransferActive,
                                                     boolean playerShipMissingOrDead, boolean playerShipIsRemoteMirror) {
@@ -1788,7 +1862,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     /**
      * Ensures the local player (especially Player 2 joining an active co-op battle) always has control of their
      * own ship and never loses control to a mirrored ship, while staying completely out of the way of vanilla
-     * Tab -> T shuttle pod ship transfers.
+     * Tab -> click ship -> X shuttle pod ship transfers.
      */
     private void ensureLocalPlayerShipControl(LiveCombatController c) {
         if (engine == null) return;
@@ -1837,7 +1911,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             }
             boolean missingOrDead = (curr == null || !curr.isAlive() || curr.isHulk());
             if (curr != null && localPlayerControlledRealShip && (!curr.isAlive() || curr.isHulk())) {
-                // Vanilla: when your piloted ship is destroyed you stay on the hulk until you press Tab -> T
+                // Vanilla: when your piloted ship is destroyed you stay on the hulk until you press Tab -> click ship -> X
                 // to launch a Command Shuttle. Never auto-transfer to another ship.
                 missingOrDead = false;
             }

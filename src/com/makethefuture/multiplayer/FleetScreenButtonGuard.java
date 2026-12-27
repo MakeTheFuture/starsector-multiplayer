@@ -4,6 +4,7 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -21,22 +22,27 @@ import com.fs.starfarer.api.ui.ButtonAPI;
 import com.fs.starfarer.api.ui.UIPanelAPI;
 import com.makethefuture.multiplayer.net.RiderProtocol;
 import com.makethefuture.multiplayer.net.SharedFleetProtocol;
-import com.makethefuture.multiplayer.net.SharedFleetProtocol.Snapshot;
 
 /**
- * Fix 8: on a rider's Fleet screen, gray out the Mothball and Scuttle buttons up front while a
- * human-piloted ship (the Host flagship, the rider's own ship, or another rider's ship) is selected,
+ * On a rider's Fleet screen, grays out the Mothball and Scuttle buttons up front on every
+ * human-piloted ship row (the Host flagship, the rider's own ship, or another rider's ship),
  * instead of letting the click happen and reverting it afterwards. The server-side guardrails in
  * {@link SharedFleetMirrorController} stay unchanged as the authority.
  *
- * <p>Vanilla Fleet-screen rows are {@code com.fs.starfarer.coreui.E}; each row owns a button bar
- * {@code E$o} whose icon buttons use renderer {@code E$Oo} with {@code getAction()} returning the
- * {@code E$oo} enum (MOTHBALL, SCUTTLE, ...). All vanilla access uses {@link MethodHandles} only.
+ * <p>Vanilla Fleet-screen rows are public {@code com.fs.starfarer.coreui.E}; each row owns a button
+ * bar {@code E$o} whose {@link ButtonAPI} children are added in fixed order:
+ * {@code [0]=REFIT, [1]=SUSPEND_REPAIRS, [2]=MOTHBALL, [3]=SCUTTLE, [4]=MORE_INFO} (plus an optional
+ * {@code [5]=GIVE/SELL} in market/storage mode; buy/take rows have only 2 buttons).
+ * Calling public {@link ButtonAPI#setEnabled(boolean)} drives vanilla {@code E$Oo.renderImpl}'s
+ * native disabled dimming without ever touching package-private {@code E$Oo} or forbidden reflection.
  */
 final class FleetScreenButtonGuard {
     private static final String ROW_CLASS = "com.fs.starfarer.coreui.E";
-    private static final String RENDERER_CLASS = "com.fs.starfarer.coreui.E$Oo";
-    private static final String ACTION_ENUM = "com.fs.starfarer.coreui.E$oo";
+    static final String ACTION_MOTHBALL = "MOTHBALL";
+    static final String ACTION_SCUTTLE = "SCUTTLE";
+    static final int MOTHBALL_BUTTON_INDEX = 2;
+    static final int SCUTTLE_BUTTON_INDEX = 3;
+    static final int MIN_FLEET_ROW_BUTTONS = 5;
 
     private static final FleetScreenButtonGuard INSTANCE = new FleetScreenButtonGuard();
     static FleetScreenButtonGuard get() { return INSTANCE; }
@@ -100,12 +106,6 @@ final class FleetScreenButtonGuard {
     }
 
     private void applyToRow(Object row, String hostFlagId, Set<String> riderShips) throws Throwable {
-        boolean selected = false;
-        try {
-            Object sel = MethodHandles.publicLookup().findVirtual(row.getClass(), "isSelected",
-                    MethodType.methodType(boolean.class)).invoke(row);
-            selected = Boolean.TRUE.equals(sel);
-        } catch (Throwable ignored) {}
         FleetMemberAPI member = null;
         try {
             Class<?> memberType = Class.forName("com.fs.starfarer.campaign.fleet.FleetMember", false,
@@ -115,7 +115,7 @@ final class FleetScreenButtonGuard {
             if (m instanceof FleetMemberAPI) member = (FleetMemberAPI) m;
         } catch (Throwable ignored) {}
 
-        boolean protect = selected && member != null && isProtected(member, hostFlagId, riderShips);
+        boolean protect = member != null && isProtected(member, hostFlagId, riderShips);
         if (protect) {
             setMothballScuttle(row, false);
             disabledRows.put(row, Boolean.TRUE);
@@ -142,46 +142,35 @@ final class FleetScreenButtonGuard {
         return false;
     }
 
+    /** Pure helper: disables or enables Mothball (index 2) and Scuttle (index 3) in a Fleet-row button list. */
+    static int applyEnabledToButtonBar(List<ButtonAPI> buttons, boolean enabled) {
+        if (buttons == null || buttons.size() < MIN_FLEET_ROW_BUTTONS) return 0;
+        int changed = 0;
+        ButtonAPI mothball = buttons.get(MOTHBALL_BUTTON_INDEX);
+        if (mothball != null && mothball.isEnabled() != enabled) {
+            mothball.setEnabled(enabled);
+            changed++;
+        }
+        ButtonAPI scuttle = buttons.get(SCUTTLE_BUTTON_INDEX);
+        if (scuttle != null && scuttle.isEnabled() != enabled) {
+            scuttle.setEnabled(enabled);
+            changed++;
+        }
+        return changed;
+    }
+
     private void setMothballScuttle(Object row, boolean enabled) {
         List<?> rowKids = children(row);
         if (rowKids == null) return;
         for (Object bar : rowKids) {
             if (bar == null || !bar.getClass().getName().startsWith(ROW_CLASS + "$")) continue;
-            List<?> btns = children(bar);
-            if (btns == null) continue;
-            for (Object b : btns) {
-                if (!(b instanceof ButtonAPI)) continue;
-                String action = actionName(b);
-                if ("MOTHBALL".equals(action) || "SCUTTLE".equals(action)) {
-                    ButtonAPI btn = (ButtonAPI) b;
-                    if (!enabled || btn.isEnabled()) btn.setEnabled(enabled);
-                }
+            List<?> raw = children(bar);
+            if (raw == null || raw.size() < MIN_FLEET_ROW_BUTTONS) continue;
+            List<ButtonAPI> buttons = new ArrayList<ButtonAPI>(raw.size());
+            for (Object b : raw) {
+                if (b instanceof ButtonAPI) buttons.add((ButtonAPI) b);
             }
-        }
-    }
-
-    private String actionName(Object button) {
-        try {
-            MethodHandles.Lookup l = MethodHandles.publicLookup();
-            ClassLoader cl = button.getClass().getClassLoader();
-            Class<?> rendererType = Class.forName("com.fs.starfarer.ui.n$Oo", false, cl);
-            Object renderer = l.findVirtual(button.getClass(), "getRenderer", MethodType.methodType(rendererType)).invoke(button);
-            if (renderer == null) return "";
-            if (!RENDERER_CLASS.equals(renderer.getClass().getName())) {
-                // Icon buttons wrap the action renderer: Stringnew.private.super() returns the inner renderer.
-                try {
-                    Class<?> innerType = Class.forName("com.fs.starfarer.ui.Stringnew$o", false, cl);
-                    renderer = l.findVirtual(renderer.getClass(), "private.super", MethodType.methodType(innerType)).invoke(renderer);
-                } catch (Throwable t) {
-                    return "";
-                }
-            }
-            if (renderer == null || !RENDERER_CLASS.equals(renderer.getClass().getName())) return "";
-            Class<?> actionEnum = Class.forName(ACTION_ENUM, false, cl);
-            Object action = l.findVirtual(renderer.getClass(), "getAction", MethodType.methodType(actionEnum)).invoke(renderer);
-            return action instanceof Enum ? ((Enum<?>) action).name() : "";
-        } catch (Throwable t) {
-            return "";
+            applyEnabledToButtonBar(buttons, enabled);
         }
     }
 
@@ -196,27 +185,22 @@ final class FleetScreenButtonGuard {
         disabledRows.clear();
     }
 
-    private List<?> children(Object panel) {
-        if (!(panel instanceof UIPanelAPI)) return null;
-        Class<?> cls = panel.getClass();
+    private List<?> children(Object comp) {
+        Class<?> cls = comp.getClass();
         MethodHandle mh = childrenCache.get(cls);
         if (mh == null && !childrenCache.containsKey(cls)) {
             try {
                 mh = MethodHandles.publicLookup().findVirtual(cls, "getChildrenCopy", MethodType.methodType(List.class));
-            } catch (Throwable t) {
-                try {
-                    mh = MethodHandles.publicLookup().findVirtual(cls, "getChildrenCopy2", MethodType.methodType(List.class));
-                } catch (Throwable ignored) {
-                    mh = null;
-                }
+            } catch (Throwable ignored) {
+                mh = null;
             }
             childrenCache.put(cls, mh);
         }
         if (mh == null) return null;
         try {
-            Object res = mh.invoke(panel);
-            return res instanceof List ? (List<?>) res : null;
-        } catch (Throwable t) {
+            Object r = mh.invoke(comp);
+            return (r instanceof List) ? (List<?>) r : null;
+        } catch (Throwable ignored) {
             return null;
         }
     }

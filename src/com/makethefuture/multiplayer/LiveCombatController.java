@@ -1018,8 +1018,10 @@ public final class LiveCombatController {
     public synchronized void onLinkEnded() {
         if (phase == Phase.IDLE) return;
         if (phase == Phase.IN_BATTLE) {
-            partnerLeft = true;
-            note("The Multiplayer connection ended during the battle. Your ships are back under your command.");
+            if (!partnerLeft) {
+                partnerLeft = true;
+                note("The Multiplayer connection ended during the battle. Your ships are back under your command.");
+            }
             return;
         }
         reset("");

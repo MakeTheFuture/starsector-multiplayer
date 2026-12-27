@@ -29,7 +29,7 @@ import com.makethefuture.multiplayer.net.RiderProtocol;
 /**
  * Rider Combat Parity (Ride in Host's Fleet, design Section 4 and Section 13).
  *
- *  - Mid-battle Tab -&gt; T shuttle-pod command transfer: a rider may take command of any surviving ship of the
+ *  - Mid-battle Tab -&gt; click ship -&gt; X shuttle-pod command transfer: a rider may take command of any surviving ship of the
  *    Host's fleet (the Host's own ships and other riders' ships) that no other player is currently piloting.
  *    Piloting ownership is replicated through CB_PILOT claims; the Host validates claims and broadcasts the
  *    authoritative piloting map, so the previously piloted ship returns to AI / its owner and the new ship
@@ -88,6 +88,7 @@ public final class RiderCombatParity {
         ordersInbox.clear();
         reinforcementInbox.clear();
         seenReinforcementRequests.clear();
+        hostRiderSpawns.clear();
         announcedPilots.clear();
         defaultPilotByShip.clear();
         riderOrderSeqSeen.clear();
@@ -168,6 +169,11 @@ public final class RiderCombatParity {
     }
 
     public static final String CB_REINF_REQ = "CB_REINF_REQ";
+    public static final String CB_RIDER_SPAWN = "CB_RIDER_SPAWN";
+    /** Special memberId key representing the Host's authoritative side-0 deploy line. */
+    public static final String HOST_DEPLOY_LINE_KEY = "*";
+    /** memberId (or "*") -> {x, y, facing} synced from Host's deploy screen for the current battle. */
+    private final Map<String, float[]> hostRiderSpawns = new LinkedHashMap<String, float[]>();
 
     /**
      * Pure: true when a rider's own ship should be moved to the bottom deployment edge. Only during the
@@ -187,6 +193,53 @@ public final class RiderCombatParity {
         return -halfH + margin;
     }
 
+    /** Records a Host-authoritative deploy position for a Rider ship (or "*" for Host deploy line). */
+    public synchronized void recordHostRiderSpawn(String bId, String memberId, float x, float y, float facing) {
+        if (memberId == null || memberId.isEmpty()) return;
+        if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(facing)) return;
+        if (bId != null && !bId.isEmpty() && !bId.equals(battleId)) resetForBattle(bId);
+        hostRiderSpawns.put(memberId, new float[]{x, y, facing});
+    }
+
+    /** Host side: broadcasts the exact deploy-screen spawn coordinate for a Rider ship or Host deploy line. */
+    public void sendHostRiderSpawn(LiveCombatController c, MultiplayerSession session,
+                                   String memberId, float x, float y, float facing) {
+        if (c == null || session == null || !session.isLinked() || !session.isHostSide()) return;
+        if (memberId == null || memberId.isEmpty()) return;
+        if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(facing)) return;
+        recordHostRiderSpawn(c.getBattleId(), memberId, x, y, facing);
+        session.send(CombatProtocol.msg(CB_RIDER_SPAWN, c.getBattleId())
+                .put("from", session.getLocalPeerId())
+                .put("mid", memberId)
+                .put("x", x)
+                .put("y", y)
+                .put("f", facing));
+    }
+
+    /** Rider side: returns the Host-synced {x, y, facing} for this ship memberId, or null if not received. */
+    public synchronized float[] getHostRiderSpawn(String bId, String memberId) {
+        if (memberId == null || memberId.isEmpty()) return null;
+        if (bId != null && !bId.isEmpty() && !battleId.isEmpty() && !bId.equals(battleId)) return null;
+        float[] v = hostRiderSpawns.get(memberId);
+        return v == null ? null : new float[]{v[0], v[1], v[2]};
+    }
+
+    /** Rider side: returns the Host-synced side-0 deploy line {x, y, facing}, or null if not received. */
+    public synchronized float[] getHostDeployLine(String bId) {
+        return getHostRiderSpawn(bId, HOST_DEPLOY_LINE_KEY);
+    }
+
+    /** Pure: true when a Rider ship should be snapped to the Host's deploy-screen position. */
+    public static boolean shouldPlaceRiderAtHostSpawn(boolean localIsRider, boolean alreadyPlaced,
+                                                      float liveBattleSeconds, float shipX, float shipY,
+                                                      float targetX, float targetY) {
+        if (!localIsRider || alreadyPlaced) return false;
+        if (liveBattleSeconds < 0f || liveBattleSeconds > 6f) return false;
+        float dx = shipX - targetX;
+        float dy = shipY - targetY;
+        return (dx * dx + dy * dy) > (120f * 120f);
+    }
+
     public static boolean shouldMoveRiderToBottomEdge(boolean localIsRider, boolean alreadyPlaced, float battleSeconds,
                                                       float shipY, float bottomEdgeY, float shipSpeed) {
         if (!localIsRider || alreadyPlaced) return false;
@@ -196,7 +249,7 @@ public final class RiderCombatParity {
         return shipY > bottomEdgeY + 900f;
     }
 
-    /** Pure: player-facing notice when Tab -> T command transfer targets a ship piloted by another human. */
+    /** Pure: player-facing notice when Tab -> click ship -> X command transfer targets a ship piloted by another human. */
     public static String pilotedByOtherNotice(String pilotName) {
         String who = (pilotName == null || pilotName.trim().isEmpty()) ? "another player" : pilotName.trim();
         return "That ship is already piloted by " + who + ".";
@@ -292,7 +345,7 @@ public final class RiderCombatParity {
     // ------------------------------------------------------------------ network inbox
 
     public static boolean isParityMessage(String type) {
-        return CB_PILOT.equals(type) || CB_ORDERS.equals(type) || CB_REINF_REQ.equals(type);
+        return CB_PILOT.equals(type) || CB_ORDERS.equals(type) || CB_REINF_REQ.equals(type) || CB_RIDER_SPAWN.equals(type);
     }
 
     public synchronized void onMessage(MultiplayerMessage m) {
@@ -301,6 +354,16 @@ public final class RiderCombatParity {
         if (!battleId.isEmpty() && !id.isEmpty() && !id.equals(battleId)) return;
         if (CB_REINF_REQ.equals(m.type)) {
             if (reinforcementInbox.size() < 32) reinforcementInbox.add(m);
+            return;
+        }
+        if (CB_RIDER_SPAWN.equals(m.type)) {
+            String mid = m.get("mid", "");
+            float x = m.getFloat("x", Float.NaN);
+            float y = m.getFloat("y", Float.NaN);
+            float f = m.getFloat("f", 90f);
+            if (!mid.isEmpty() && Float.isFinite(x) && Float.isFinite(y) && Float.isFinite(f)) {
+                hostRiderSpawns.put(mid, new float[]{x, y, f});
+            }
             return;
         }
         if (CB_PILOT.equals(m.type)) pilotInbox.add(m); else if (CB_ORDERS.equals(m.type)) ordersInbox.add(m);

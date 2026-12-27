@@ -233,6 +233,43 @@ public final class RiderOfficerController {
         }
     }
 
+    /**
+     * Host side: immediately moves a rider's officer onto {@code shipId} (and restores/clears the
+     * previous ship's captain) so the next SHARED_FLEET_SYNC reflects the switch without a 1-tick lag.
+     */
+    public void syncHostRiderOfficerNow(MultiplayerSession session, CampaignFleetAPI hostFleet,
+                                        String peer, String shipId) {
+        if (session == null || hostFleet == null || peer == null || shipId == null || shipId.isEmpty()) return;
+        FleetMemberAPI member = RiderFleetController.findRiderMember(hostFleet, shipId, "");
+        if (member == null || member.isFlagship()) return;
+        RiderOfficerSync sync;
+        synchronized (this) { sync = hostSyncByPeer.get(peer); }
+        if (sync != null) {
+            applyOfficerToShip(session, hostFleet, peer, member, sync);
+            return;
+        }
+        // Even if the rider's skill sync hasn't arrived yet, move any existing rider officer immediately.
+        String ownerKey = RiderProtocol.ownerKeyFor(session.getPeerNodeId(peer), peer);
+        PersonAPI officer;
+        String prevShip;
+        synchronized (this) {
+            officer = hostOfficerByPeer.get(peer);
+            prevShip = hostOfficerShipByPeer.get(peer);
+        }
+        if (officer == null) officer = findExistingOfficer(hostFleet, ownerKey);
+        if (prevShip != null && !prevShip.equals(member.getId())) {
+            FleetMemberAPI old = RiderFleetController.findRiderMember(hostFleet, prevShip, "");
+            if (old != null && (old.getCaptain() == officer || isRiderOfficer(old.getCaptain()))) {
+                restorePreviousCaptain(hostFleet, peer, old);
+            }
+        }
+        if (officer != null) {
+            synchronized (this) { hostOfficerShipByPeer.put(peer, member.getId()); }
+            if (member.getCaptain() != officer) member.setCaptain(officer);
+            removeFromOfficerPool(hostFleet.getFleetData(), officer);
+        }
+    }
+
     private void applyOfficerToShip(MultiplayerSession session, CampaignFleetAPI hostFleet, String peer,
                                     FleetMemberAPI member, RiderOfficerSync sync) {
         try {

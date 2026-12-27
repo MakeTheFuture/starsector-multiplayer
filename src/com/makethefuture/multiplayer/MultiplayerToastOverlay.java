@@ -85,7 +85,7 @@ public final class MultiplayerToastOverlay {
      * of the top-right Player List, so it never sits under vanilla's "Game paused" banner.
      */
     /** 1.1.0: bottom-center clearance above Starsector's ability bar / action buttons at 100%/125%/150% UI scaling. */
-    public static final float BOTTOM_CENTER_Y = 116f;
+    public static final float BOTTOM_CENTER_Y = 146f;
 
     /** Pure: left edge for the bottom-center Multiplayer status banner (centered horizontally on screen). */
     public static float bannerBottomCenterLeft(float screenW, float bannerW) {

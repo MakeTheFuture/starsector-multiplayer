@@ -1377,6 +1377,29 @@ public final class RiderFleetController {
         return assigned.equals(m.getId());
     }
 
+    /**
+     * Negative extended-detected-at-range offset applied to the Rider's hidden local playerFleet.
+     * In vanilla BaseCampaignEntity.getVisibilityLevelTo(other), maxLocRange = maxSensorRange + getExtendedDetectedAtRange();
+     * when dist (>= 0) > maxLocRange, getVisibilityLevelTo returns VisibilityLevel.NONE immediately — before
+     * MinVisualDetectionRange is ever applied, and before SensorContactIndicatorManager can construct any
+     * noticed_player or lost_sight_of_player PingScript. Does not affect playerFleet's own sensorStrength.
+     */
+    public static final float RIDER_SUPPRESS_DETECTED_RANGE = -1_000_000f;
+
+    /** Applies source-level sensor visibility suppression to the Rider's hidden local fleet. */
+    public static void applyRiderSensorVisibilitySuppression(CampaignFleetAPI pf) {
+        if (pf == null) return;
+        pf.setExtendedDetectedAtRange(Float.valueOf(RIDER_SUPPRESS_DETECTED_RANGE));
+        pf.setSensorProfile(Float.valueOf(0f));
+    }
+
+    /** Restores vanilla sensor visibility on the local fleet when leaving Ride-Along. */
+    public static void clearRiderSensorVisibilitySuppression(CampaignFleetAPI pf) {
+        if (pf == null) return;
+        pf.setExtendedDetectedAtRange(null);
+        pf.setSensorProfile(null);
+    }
+
     private void applyLocalRiderModifiers(CampaignFleetAPI pf) {
         refreshRiderNoEngaging(pf);
         try {
@@ -1385,9 +1408,9 @@ public final class RiderFleetController {
                 riderTransponderSaved = true;
             }
             pf.setHidden(true);
-            // Flat sensor profile 0 (not just a multiplier) so the hidden rider shell never triggers
-            // vanilla noticed/lost-sight/new-contact sensor pings against mirrored fleets.
-            pf.setSensorProfile(Float.valueOf(0f));
+            // Block BaseCampaignEntity.getVisibilityLevelTo at the source (before MinVisualDetectionRange)
+            // so SensorContactIndicatorManager never constructs noticed_player / lost_sight_of_player PingScripts.
+            applyRiderSensorVisibilitySuppression(pf);
             pf.setTransponderOn(false);
             pf.setNoAutoDespawn(true);
             if (pf.getMemoryWithoutUpdate() != null) {
@@ -1532,6 +1555,7 @@ public final class RiderFleetController {
             CampaignFleetAPI pf = sector == null ? null : sector.getPlayerFleet();
             if (pf == null) return;
             pf.setHidden(false);
+            clearRiderSensorVisibilitySuppression(pf);
             pf.setSensorProfile(null);
             if (riderTransponderSaved) {
                 if (riderTransponderWasOn) pf.setTransponderOn(true);
