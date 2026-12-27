@@ -16,6 +16,7 @@ public final class SpaceEntitiesProtocol {
     public static final String ENT_LOCK = "ENT_LOCK";
 
     public static final String VFX_BOMBARD = "bombard";
+    public static final String VFX_RAID = "raid";
 
     private SpaceEntitiesProtocol() {}
 
