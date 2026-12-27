@@ -112,8 +112,8 @@ public final class Phase2Protocol {
             n++;
             sb.append(esc(s.id)).append(',').append(esc(s.kind)).append(',').append(esc(s.type)).append(',')
               .append(esc(s.name)).append(',').append(esc(s.faction)).append(',')
-              .append(NpcMirrorProtocol.fmt(s.x)).append(',').append(NpcMirrorProtocol.fmt(s.y)).append(',')
-              .append(NpcMirrorProtocol.fmt(s.facing)).append(',').append(NpcMirrorProtocol.fmt(s.radius)).append(',')
+              .append(WireCodec.fixedTenths(s.x)).append(',').append(WireCodec.fixedTenths(s.y)).append(',')
+              .append(WireCodec.fixedTenths(s.facing)).append(',').append(WireCodec.fixedTenths(s.radius)).append(',')
               .append(esc(s.extra)).append(',').append(s.flag ? '1' : '0');
         }
         return sb.toString();
@@ -134,10 +134,10 @@ public final class Phase2Protocol {
             s.name = NpcMirrorProtocol.unescapeField(p.get(3));
             s.faction = NpcMirrorProtocol.unescapeField(p.get(4));
             try {
-                s.x = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(5));
-                s.y = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(6));
-                s.facing = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(7));
-                s.radius = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(8));
+                s.x = WireCodec.parseFiniteFloat(p.get(5));
+                s.y = WireCodec.parseFiniteFloat(p.get(6));
+                s.facing = WireCodec.parseFiniteFloat(p.get(7));
+                s.radius = WireCodec.parseFiniteFloat(p.get(8));
             } catch (NumberFormatException ex) {
                 continue;
             }
@@ -343,7 +343,7 @@ public final class Phase2Protocol {
     public static float parseRepDelta(String s) {
         if (s == null || s.trim().isEmpty()) return 0f;
         try {
-            return clampRepDelta(com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(s.trim()));
+            return clampRepDelta(WireCodec.parseFiniteFloat(s.trim()));
         } catch (NumberFormatException e) {
             return 0f;
         }
@@ -481,5 +481,29 @@ public final class Phase2Protocol {
             sb.append(c);
         }
         return sb.toString();
+    }
+
+    // ------------------------------------------------------------------ custom entity debris & orbit wire helpers
+
+    /** "d2;band;density;middle;minSize;maxSize;source;radius;focus;orbitRadius;orbitAngle;orbitDays" */
+    public static String encodeDebris(float band, float density, float middle, float minSize, float maxSize,
+                                      String source, float entityRadius, String[] orbit) {
+        String[] o = orbit == null ? new String[] {"", "0", "0", "0"} : orbit;
+        return "d2;" + WireCodec.fixed2(band, "0.50") + ";" + WireCodec.fixed2(density, "0.50") + ";"
+                + WireCodec.fixed2(middle, "0.50") + ";" + WireCodec.fixed2(minSize, "0.50") + ";"
+                + WireCodec.fixed2(maxSize, "0.50") + ";" + (source == null ? "" : source) + ";"
+                + WireCodec.fixed2(entityRadius, "0.50") + ";"
+                + o[0] + ";" + o[1] + ";" + o[2] + ";" + o[3];
+    }
+
+    /** Encodes an orbit suffix "o;focus;radius;angle;days;mode;spin". */
+    public static String encodeOrbitFields(String focus, String radius, String angle, String days, String mode, float spin) {
+        if (focus == null || focus.isEmpty()) return "";
+        return "o;" + focus + ";" + radius + ";" + angle + ";" + days + ";" + mode + ";" + WireCodec.fixed2(spin, "0.50");
+    }
+
+    /** Splits a delimited debris/orbit payload, preserving trailing empty fields. */
+    public static List<String> splitExtraFields(String extra, char sep) {
+        return WireCodec.splitChar(extra, sep);
     }
 }

@@ -261,13 +261,70 @@ public final class ContactsAndWorldProtocol {
     }
 
     private static String esc(String s) {
-        if (s == null) return "";
-        return s.replace("%", "%25").replace(",", "%2C").replace(";", "%3B").replace("|", "%7C");
+        return WireCodec.escapePercent(s, ",;|");
     }
 
     private static String unesc(String s) {
-        if (s == null) return "";
-        return s.replace("%7C", "|").replace("%3B", ";").replace("%2C", ",").replace("%25", "%");
+        return WireCodec.unescapePercent(s, ",;|");
+    }
+
+    /** Encodes '~'-delimited tag lists for comm directory people and contacts. */
+    public static String encodeTags(java.util.List<String> tags) {
+        if (tags == null || tags.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < tags.size(); i++) {
+            String t = tags.get(i);
+            if (t == null || t.isEmpty()) continue;
+            if (sb.length() > 0) sb.append('~');
+            sb.append(t);
+        }
+        return sb.toString();
+    }
+
+    /** Decodes '~'-delimited non-empty tags. */
+    public static java.util.List<String> decodeTags(String raw) {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        if (raw == null || raw.isEmpty()) return out;
+        for (String t : WireCodec.splitChar(raw, '~')) {
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out;
+    }
+
+    /** Encodes '~'-delimited skill=level pairs for comm directory people. */
+    public static String encodeSkills(java.util.Map<String, Integer> skills) {
+        if (skills == null || skills.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, Integer> e : skills.entrySet()) {
+            if (e.getKey() == null || e.getKey().isEmpty() || e.getValue() == null || e.getValue().intValue() <= 0) continue;
+            if (sb.length() > 0) sb.append('~');
+            sb.append(e.getKey()).append('=').append(e.getValue().intValue());
+        }
+        return sb.toString();
+    }
+
+    /** Decodes '~'-delimited skill=level pairs (positive finite levels only). */
+    public static java.util.Map<String, Float> decodeSkills(String raw) {
+        java.util.Map<String, Float> out = new java.util.LinkedHashMap<String, Float>();
+        if (raw == null || raw.isEmpty()) return out;
+        for (String pair : WireCodec.splitChar(raw, '~')) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String sk = pair.substring(0, eq);
+            float lvl = WireCodec.parseFloat(pair.substring(eq + 1), 0f);
+            if (!sk.isEmpty() && lvl > 0f) out.put(sk, Float.valueOf(lvl));
+        }
+        return out;
+    }
+
+    /** Encodes a world-manager tracking signature preserving all 5 pipe-separated fields. */
+    public static String encodeWorldMgrSig(String kind, String locId, int tier, long payout, boolean active) {
+        return (kind == null ? "" : kind) + "|" + (locId == null ? "" : locId) + "|" + tier + "|" + payout + "|" + (active ? "1" : "0");
+    }
+
+    /** Splits a pipe-separated world-manager signature preserving trailing empty fields. */
+    public static java.util.List<String> decodeWorldMgrSig(String sig) {
+        return WireCodec.splitChar(sig, '|');
     }
 
 }

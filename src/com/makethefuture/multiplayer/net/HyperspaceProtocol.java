@@ -70,15 +70,15 @@ public final class HyperspaceProtocol {
         public String signature() {
             StringBuilder sb = new StringBuilder();
             sb.append(id).append('|').append(name).append('|')
-              .append(burnLevel).append('|').append(fmt(baseWidth)).append('|')
-              .append(fmt(widthForMaxSpeed)).append('|').append(fmt(accelerationMult)).append('|')
+              .append(burnLevel).append('|').append(WireCodec.fixedTenths(baseWidth)).append('|')
+              .append(WireCodec.fixedTenths(widthForMaxSpeed)).append('|').append(WireCodec.fixedTenths(accelerationMult)).append('|')
               .append(slowDown ? '1' : '0').append('|').append(despawning ? '1' : '0').append('|')
               .append(segments.size());
             if (!segments.isEmpty()) {
                 SlipSegment first = segments.get(0);
                 SlipSegment last = segments.get(segments.size() - 1);
-                sb.append('|').append(fmt(first.x)).append(',').append(fmt(first.y))
-                  .append('|').append(fmt(last.x)).append(',').append(fmt(last.y));
+                sb.append('|').append(WireCodec.fixedTenths(first.x)).append(',').append(WireCodec.fixedTenths(first.y))
+                  .append('|').append(WireCodec.fixedTenths(last.x)).append(',').append(WireCodec.fixedTenths(last.y));
             }
             return sb.toString();
         }
@@ -128,9 +128,9 @@ public final class HyperspaceProtocol {
             sb.append(escape(sp.id)).append(',')
               .append(escape(sp.name == null ? "" : sp.name)).append(',')
               .append(sp.burnLevel).append(',')
-              .append(fmt(sp.baseWidth)).append(',')
-              .append(fmt(sp.widthForMaxSpeed)).append(',')
-              .append(fmt(sp.accelerationMult)).append(',')
+              .append(WireCodec.fixedTenths(sp.baseWidth)).append(',')
+              .append(WireCodec.fixedTenths(sp.widthForMaxSpeed)).append(',')
+              .append(WireCodec.fixedTenths(sp.accelerationMult)).append(',')
               .append(sp.slowDown ? '1' : '0').append(',')
               .append(sp.despawning ? '1' : '0').append(',');
             List<SlipSegment> segs = downsampleSegments(sp.segments, MAX_SEGMENTS_PER_STREAM);
@@ -138,10 +138,10 @@ public final class HyperspaceProtocol {
                 SlipSegment seg = segs.get(i);
                 if (seg == null) continue;
                 if (i > 0) sb.append('|');
-                sb.append(fmt(seg.x)).append(':')
-                  .append(fmt(seg.y)).append(':')
-                  .append(fmt(seg.width)).append(':')
-                  .append(fmt(seg.bMult));
+                sb.append(WireCodec.fixedTenths(seg.x)).append(':')
+                  .append(WireCodec.fixedTenths(seg.y)).append(':')
+                  .append(WireCodec.fixedTenths(seg.width)).append(':')
+                  .append(WireCodec.fixedTenths(seg.bMult));
             }
         }
         return sb.toString();
@@ -161,9 +161,9 @@ public final class HyperspaceProtocol {
                 sp.id = id;
                 sp.name = unescapeField(f.get(1));
                 sp.burnLevel = Integer.parseInt(f.get(2));
-                sp.baseWidth = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(3));
-                sp.widthForMaxSpeed = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(4));
-                sp.accelerationMult = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(5));
+                sp.baseWidth = WireCodec.parseFiniteFloat(f.get(3));
+                sp.widthForMaxSpeed = WireCodec.parseFiniteFloat(f.get(4));
+                sp.accelerationMult = WireCodec.parseFiniteFloat(f.get(5));
                 sp.slowDown = "1".equals(f.get(6));
                 sp.despawning = "1".equals(f.get(7));
                 String segBlob = f.get(8);
@@ -173,10 +173,10 @@ public final class HyperspaceProtocol {
                         List<String> p = split(segRec, ':');
                         if (p.size() < 4) continue;
                         sp.segments.add(new SlipSegment(
-                                com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(0)),
-                                com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(1)),
-                                com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(2)),
-                                com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(3))));
+                                WireCodec.parseFiniteFloat(p.get(0)),
+                                WireCodec.parseFiniteFloat(p.get(1)),
+                                WireCodec.parseFiniteFloat(p.get(2)),
+                                WireCodec.parseFiniteFloat(p.get(3))));
                     }
                 }
                 out.add(sp);
@@ -247,9 +247,9 @@ public final class HyperspaceProtocol {
             sb.append(c.i).append(',')
               .append(c.j).append(',')
               .append(clampCellState(c.state)).append(',')
-              .append(fmt(c.wait)).append(',')
-              .append(fmt(c.signal)).append(',')
-              .append(fmt(c.wane));
+              .append(WireCodec.fixedTenths(c.wait)).append(',')
+              .append(WireCodec.fixedTenths(c.signal)).append(',')
+              .append(WireCodec.fixedTenths(c.wane));
         }
         return sb.toString();
     }
@@ -266,9 +266,9 @@ public final class HyperspaceProtocol {
                         Integer.parseInt(f.get(0)),
                         Integer.parseInt(f.get(1)),
                         Integer.parseInt(f.get(2)),
-                        com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(3)),
-                        com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(4)),
-                        com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(5))));
+                        WireCodec.parseFiniteFloat(f.get(3)),
+                        WireCodec.parseFiniteFloat(f.get(4)),
+                        WireCodec.parseFiniteFloat(f.get(5))));
             } catch (NumberFormatException e) {
                 // Skip malformed record.
             }
@@ -337,8 +337,8 @@ public final class HyperspaceProtocol {
         public String signature() {
             // Orbiting jump points are smoothly synced by OrbitAndClockSyncController; omit live (x, y)
             // so their orbital motion does not trigger a HYPER_JUMP_SNAPSHOT every 2.5 seconds.
-            String pos = orbiting ? "orbit" : (fmt(x) + "," + fmt(y));
-            return id + "|" + name + "|" + pos + "," + fmt(radius)
+            String pos = orbiting ? "orbit" : (WireCodec.fixedTenths(x) + "," + WireCodec.fixedTenths(y));
+            return id + "|" + name + "|" + pos + "," + WireCodec.fixedTenths(radius)
                     + "|" + (starAnchor ? '1' : '0') + (gasGiantAnchor ? '1' : '0')
                     + "|" + destLocId + "|" + destEntityId + "|" + destLabel;
         }
@@ -363,9 +363,9 @@ public final class HyperspaceProtocol {
             count++;
             sb.append(escape(jp.id)).append(',')
               .append(escape(jp.name == null ? "" : jp.name)).append(',')
-              .append(fmt(jp.x)).append(',')
-              .append(fmt(jp.y)).append(',')
-              .append(fmt(jp.radius)).append(',')
+              .append(WireCodec.fixedTenths(jp.x)).append(',')
+              .append(WireCodec.fixedTenths(jp.y)).append(',')
+              .append(WireCodec.fixedTenths(jp.radius)).append(',')
               .append(jp.starAnchor ? '1' : '0').append(',')
               .append(jp.gasGiantAnchor ? '1' : '0').append(',')
               .append(escape(jp.destLocId == null ? "" : jp.destLocId)).append(',')
@@ -388,9 +388,9 @@ public final class HyperspaceProtocol {
                 JumpPointSpec jp = new JumpPointSpec();
                 jp.id = id;
                 jp.name = unescapeField(f.get(1));
-                jp.x = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(2));
-                jp.y = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(3));
-                jp.radius = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(4));
+                jp.x = WireCodec.parseFiniteFloat(f.get(2));
+                jp.y = WireCodec.parseFiniteFloat(f.get(3));
+                jp.radius = WireCodec.parseFiniteFloat(f.get(4));
                 jp.starAnchor = "1".equals(f.get(5));
                 jp.gasGiantAnchor = "1".equals(f.get(6));
                 jp.destLocId = unescapeField(f.get(7));
@@ -421,57 +421,15 @@ public final class HyperspaceProtocol {
 
     // ------------------------------------------------------------------ formatting & escaping
 
-    static String fmt(float v) {
-        return WireCodec.fixedTenths(v);
-    }
-
     static String escape(String s) {
-        StringBuilder sb = new StringBuilder(s.length() + 2);
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '\\' || c == ',' || c == ';' || c == '|' || c == ':') sb.append('\\');
-            sb.append(c);
-        }
-        return sb.toString();
+        return WireCodec.escapeBackslash(s, ",;|:");
     }
 
     static List<String> split(String s, char sep) {
-        List<String> out = new ArrayList<String>();
-        StringBuilder cur = new StringBuilder();
-        boolean esc = false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (esc) {
-                cur.append('\\').append(c);
-                esc = false;
-            } else if (c == '\\') {
-                esc = true;
-            } else if (c == sep) {
-                out.add(cur.toString());
-                cur.setLength(0);
-            } else {
-                cur.append(c);
-            }
-        }
-        if (esc) cur.append('\\');
-        out.add(cur.toString());
-        return out;
+        return WireCodec.splitBackslashRaw(s, sep);
     }
 
     static String unescapeField(String s) {
-        StringBuilder sb = new StringBuilder(s.length());
-        boolean esc = false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (esc) {
-                sb.append(c);
-                esc = false;
-            } else if (c == '\\') {
-                esc = true;
-            } else {
-                sb.append(c);
-            }
-        }
-        return sb.toString();
+        return WireCodec.unescapeBackslashField(s);
     }
 }

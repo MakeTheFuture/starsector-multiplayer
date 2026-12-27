@@ -443,14 +443,13 @@ public final class PlayerFactionSyncController {
             fa.portrait = HumanPortraitBadgeController.originalPath(p) == null ? "" : HumanPortraitBadgeController.originalPath(p);
             fa.marketId = (ad.getMarket() != null && ad.getMarket().getId() != null) ? ad.getMarket().getId() : "";
             if (p.getStats() != null && p.getStats().getSkillsCopy() != null) {
-                StringBuilder sk = new StringBuilder();
+                Map<String, Integer> skillsMap = new LinkedHashMap<String, Integer>();
                 for (MutableCharacterStatsAPI.SkillLevelAPI sl : p.getStats().getSkillsCopy()) {
                     if (sl != null && sl.getSkill() != null && sl.getLevel() > 0f) {
-                        if (sk.length() > 0) sk.append('~');
-                        sk.append(sl.getSkill().getId()).append('=').append((int) sl.getLevel());
+                        skillsMap.put(sl.getSkill().getId(), Integer.valueOf((int) sl.getLevel()));
                     }
                 }
-                fa.skills = sk.toString();
+                fa.skills = PlayerFactionProtocol.encodeAdminSkills(skillsMap);
             }
             out.add(fa);
         }
@@ -482,13 +481,8 @@ public final class PlayerFactionSyncController {
                 p.setName(new FullName(fa.firstName, fa.lastName, FullName.Gender.ANY));
                 if (!fa.portrait.isEmpty()) p.setPortraitSprite(HumanPortraitBadgeController.unwrapOriginalPath(fa.portrait));
                 if (!fa.skills.isEmpty() && p.getStats() != null) {
-                    for (String pair : fa.skills.split("~")) {
-                        int eq = pair.indexOf('=');
-                        if (eq <= 0) continue;
-                        String sk = pair.substring(0, eq).trim();
-                        float lvl = 0f;
-                        try { lvl = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(pair.substring(eq + 1).trim()); } catch (NumberFormatException ignored) {}
-                        if (!sk.isEmpty() && lvl > 0f) p.getStats().setSkillLevel(sk, lvl);
+                    for (Map.Entry<String, Float> sk : PlayerFactionProtocol.decodeAdminSkills(fa.skills).entrySet()) {
+                        p.getStats().setSkillLevel(sk.getKey(), sk.getValue().floatValue());
                     }
                 }
                 if (existing == null) {

@@ -663,58 +663,18 @@ public final class WorldProgressProtocol {
     }
 
     private static String fmtFloat(float v) {
-        if (Float.isNaN(v) || Float.isInfinite(v)) return "0";
-        if (Math.abs(v - Math.round(v)) < 0.01f) return Integer.toString(Math.round(v));
-        return WireCodec.fixed(v, 1);
+        return WireCodec.compactFixed1(v);
     }
 
     static String escape(String s) {
-        if (s == null || s.isEmpty()) return "";
-        StringBuilder sb = new StringBuilder(s.length() + 4);
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '%') sb.append("%25");
-            else if (c == ';') sb.append("%3B");
-            else if (c == ',') sb.append("%2C");
-            else if (c == '|') sb.append("%7C");
-            else if (c == '=') sb.append("%3D");
-            else if (c == '\n') sb.append("%0A");
-            else if (c == '\r') sb.append("%0D");
-            else sb.append(c);
-        }
-        return sb.toString();
+        return WireCodec.escapePercent(s, ";,|=\n\r");
     }
 
     static String unescape(String s) {
-        if (s == null || s.indexOf('%') < 0) return s == null ? "" : s;
-        StringBuilder sb = new StringBuilder(s.length());
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '%' && i + 2 < s.length()) {
-                String hex = s.substring(i + 1, i + 3).toUpperCase(Locale.ROOT);
-                if ("25".equals(hex)) { sb.append('%'); i += 2; continue; }
-                if ("3B".equals(hex)) { sb.append(';'); i += 2; continue; }
-                if ("2C".equals(hex)) { sb.append(','); i += 2; continue; }
-                if ("7C".equals(hex)) { sb.append('|'); i += 2; continue; }
-                if ("3D".equals(hex)) { sb.append('='); i += 2; continue; }
-                if ("0A".equals(hex)) { sb.append('\n'); i += 2; continue; }
-                if ("0D".equals(hex)) { sb.append('\r'); i += 2; continue; }
-            }
-            sb.append(c);
-        }
-        return sb.toString();
+        return WireCodec.unescapePercent(s, ";,|=\n\r");
     }
 
     private static List<String> split(String s, char sep) {
-        List<String> out = new ArrayList<String>();
-        int start = 0;
-        for (int i = 0; i < s.length(); i++) {
-            if (s.charAt(i) == sep) {
-                out.add(s.substring(start, i));
-                start = i + 1;
-            }
-        }
-        out.add(s.substring(start));
-        return out;
+        return WireCodec.splitChar(s, sep);
     }
 }

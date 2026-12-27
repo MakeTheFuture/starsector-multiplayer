@@ -92,7 +92,7 @@ public final class FactionRepProtocol {
             String id = unescapeField(f.get(0));
             if (id.isEmpty()) continue;
             try {
-                out.add(new FactionStanding(id, com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(1))));
+                out.add(new FactionStanding(id, WireCodec.parseFiniteFloat(f.get(1))));
             } catch (NumberFormatException e) {
                 // Skip malformed entry.
             }
@@ -135,8 +135,8 @@ public final class FactionRepProtocol {
             try {
                 out.add(new FactionDelta(
                         id,
-                        com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(1)),
-                        com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(2))));
+                        WireCodec.parseFiniteFloat(f.get(1)),
+                        WireCodec.parseFiniteFloat(f.get(2))));
             } catch (NumberFormatException e) {
                 // Skip malformed entry.
             }
@@ -276,69 +276,18 @@ public final class FactionRepProtocol {
     // ------------------------------------------------------------------ formatting & escaping
 
     static String fmt4(float v) {
-        if (Float.isNaN(v) || Float.isInfinite(v)) v = 0f;
-        long t = Math.round(v * 10000.0);
-        boolean neg = t < 0;
-        if (neg) t = -t;
-        long whole = t / 10000;
-        long frac = t % 10000;
-        StringBuilder sb = new StringBuilder();
-        if (neg && t != 0) sb.append('-');
-        sb.append(whole).append('.');
-        if (frac < 1000) sb.append('0');
-        if (frac < 100) sb.append('0');
-        if (frac < 10) sb.append('0');
-        sb.append(frac);
-        return sb.toString();
+        return WireCodec.reputation(v);
     }
 
     static String escape(String s) {
-        StringBuilder sb = new StringBuilder(s.length() + 2);
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '\\' || c == ',' || c == ';') sb.append('\\');
-            sb.append(c);
-        }
-        return sb.toString();
+        return WireCodec.escapeBackslash(s, ",;");
     }
 
     static List<String> split(String s, char sep) {
-        List<String> out = new ArrayList<String>();
-        StringBuilder cur = new StringBuilder();
-        boolean esc = false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (esc) {
-                cur.append('\\').append(c);
-                esc = false;
-            } else if (c == '\\') {
-                esc = true;
-            } else if (c == sep) {
-                out.add(cur.toString());
-                cur.setLength(0);
-            } else {
-                cur.append(c);
-            }
-        }
-        if (esc) cur.append('\\');
-        out.add(cur.toString());
-        return out;
+        return WireCodec.splitBackslashRaw(s, sep);
     }
 
     static String unescapeField(String s) {
-        StringBuilder sb = new StringBuilder(s.length());
-        boolean esc = false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (esc) {
-                sb.append(c);
-                esc = false;
-            } else if (c == '\\') {
-                esc = true;
-            } else {
-                sb.append(c);
-            }
-        }
-        return sb.toString();
+        return WireCodec.unescapeBackslashField(s);
     }
 }

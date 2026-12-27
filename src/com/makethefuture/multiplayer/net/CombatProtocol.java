@@ -131,8 +131,8 @@ public final class CombatProtocol {
             if (s == null) continue;
             if (sb.length() > 0) sb.append(';');
             sb.append(esc(s.key)).append(',').append(esc(s.hull)).append(',').append(esc(s.variant)).append(',')
-              .append(esc(s.name)).append(',').append(ratio(s.cr)).append(',').append(s.flagship ? '1' : '0')
-              .append(',').append(ratio(s.hullFraction))
+              .append(esc(s.name)).append(',').append(WireCodec.ratio(s.cr)).append(',').append(s.flagship ? '1' : '0')
+              .append(',').append(WireCodec.ratio(s.hullFraction))
               .append(',').append(esc(s.officerName))
               .append(',').append(esc(s.officerPortrait))
               .append(',').append(Math.max(0, s.officerLevel))
@@ -239,26 +239,26 @@ public final class CombatProtocol {
 
     private static void appendOneShip(StringBuilder sb, ShipState s) {
         sb.append(esc(s.key)).append(',').append(s.side)
-          .append(',').append(coord(s.x)).append(',').append(coord(s.y)).append(',').append(coord(s.facing))
-          .append(',').append(coord(s.vx)).append(',').append(coord(s.vy)).append(',').append(coord(s.angVel))
-          .append(',').append(ratio(s.hull)).append(',').append(ratio(s.armor))
-          .append(',').append(ratio(s.hardFlux)).append(',').append(ratio(s.softFlux))
+          .append(',').append(WireCodec.coord(s.x)).append(',').append(WireCodec.coord(s.y)).append(',').append(WireCodec.coord(s.facing))
+          .append(',').append(WireCodec.coord(s.vx)).append(',').append(WireCodec.coord(s.vy)).append(',').append(WireCodec.coord(s.angVel))
+          .append(',').append(WireCodec.ratio(s.hull)).append(',').append(WireCodec.ratio(s.armor))
+          .append(',').append(WireCodec.ratio(s.hardFlux)).append(',').append(WireCodec.ratio(s.softFlux))
           .append(',').append(s.flags).append(',').append(s.firing)
-          .append(',').append(coord(s.aimX)).append(',').append(coord(s.aimY))
-          .append(',').append(coord(s.shieldFacing)).append(',').append(s.firingGroups)
-          .append(',').append(ratio(s.cr))
+          .append(',').append(WireCodec.coord(s.aimX)).append(',').append(WireCodec.coord(s.aimY))
+          .append(',').append(WireCodec.coord(s.shieldFacing)).append(',').append(s.firingGroups)
+          .append(',').append(WireCodec.ratio(s.cr))
           .append(',').append(esc(s.ammo))
           .append(',').append(esc(s.hullOrWing))
           .append(',').append(esc(s.modules))
-          .append(',').append(coord(s.peakTime))
+          .append(',').append(WireCodec.coord(s.peakTime))
           .append(',').append(esc(s.weaponAngles))
           .append(',').append(esc(s.armorGrid))
           .append(',').append(esc(s.firingBits))
           .append(',').append(esc(s.disabledWeapons))
           .append(',').append(esc(s.disabledEngines))
           .append(',').append(s.systemAmmo)
-          .append(',').append(coord(s.systemCooldown))
-          .append(',').append(ratio(s.systemReload))
+          .append(',').append(WireCodec.coord(s.systemCooldown))
+          .append(',').append(WireCodec.ratio(s.systemReload))
           .append(',').append(esc(s.targetKey));
     }
 
@@ -607,68 +607,44 @@ public final class CombatProtocol {
         return remoteTeamSide == myTeamSide ? 0 : 1;
     }
 
-    /**
-     * 0.0-1.0 unit ratios (hard/soft flux, hull, armor, CR, roster hull fraction, system reload progress):
-     * full finite float precision with no quantization, because 2-decimal rounding meant 1% steps.
-     * "0" for NaN/Infinite, an integer string for exact integers within 1e9 (so the -1 "unknown"
-     * sentinel is kept), otherwise Float.toString(f), which round-trips to the identical float.
-     */
-    static String ratio(float f) {
-        return WireCodec.ratio(f);
-    }
 
-    /**
-     * World coordinates, angles, velocities and second-based timers (peak time, system cooldown):
-     * rounded to 2 decimals, where 0.01 px / degree / second is imperceptible.
-     */
-    static String coord(float f) {
-        return WireCodec.coord(f);
-    }
 
     static float flt(String s, float def) {
-        try {
-            float v = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(s.trim());
-            return Float.isNaN(v) || Float.isInfinite(v) ? def : v;
-        } catch (RuntimeException e) {
-            return def;
-        }
+        return WireCodec.parseFloat(s, def);
     }
 
     static String esc(String s) {
-        if (s == null) return "";
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '\\' || c == '|' || c == ';' || c == ',') sb.append('\\');
-            if (c == '\n' || c == '\r') { sb.append(' '); continue; }
-            sb.append(c);
-        }
-        return sb.toString();
+        return WireCodec.escapeBackslash(s, "|;,", true);
     }
 
     static String un(String s) {
+        return WireCodec.unescapeBackslash(s);
+    }
+
+    static List<String> split(String s, char sep) {
+        return WireCodec.splitBackslashRaw(s, sep);
+    }
+
+    /** Encodes combat order/pilot key=value maps separated by ';'. */
+    public static String encodeOrders(java.util.Map<String, String> orders) {
+        if (orders == null || orders.isEmpty()) return "";
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '\\' && i + 1 < s.length()) { sb.append(s.charAt(++i)); continue; }
-            sb.append(c);
+        for (java.util.Map.Entry<String, String> e : orders.entrySet()) {
+            if (sb.length() > 0) sb.append(';');
+            sb.append(e.getKey().replace(';', '_').replace('=', '_')).append('=').append(e.getValue());
         }
         return sb.toString();
     }
 
-    static List<String> split(String s, char sep) {
-        List<String> out = new ArrayList<String>();
-        StringBuilder cur = new StringBuilder();
-        boolean esc = false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (esc) { cur.append('\\').append(c); esc = false; continue; }
-            if (c == '\\') { esc = true; continue; }
-            if (c == sep) { out.add(cur.toString()); cur.setLength(0); continue; }
-            cur.append(c);
+    /** Decodes combat order/pilot key=value maps separated by ';'. */
+    public static java.util.Map<String, String> decodeOrders(String s) {
+        java.util.Map<String, String> out = new java.util.LinkedHashMap<String, String>();
+        if (s == null || s.isEmpty()) return out;
+        for (String part : WireCodec.splitChar(s, ';')) {
+            int eq = part.indexOf('=');
+            if (eq <= 0) continue;
+            out.put(part.substring(0, eq), part.substring(eq + 1));
         }
-        if (esc) cur.append('\\');
-        out.add(cur.toString());
         return out;
     }
 
@@ -707,8 +683,8 @@ public final class CombatProtocol {
         for (ShipOutcome o : list) {
             if (o == null) continue;
             if (sb.length() > 0) sb.append(';');
-            sb.append(esc(o.key)).append(',').append(ratio(o.hull)).append(',')
-              .append(ratio(o.cr)).append(',').append(o.lost ? '1' : '0');
+            sb.append(esc(o.key)).append(',').append(WireCodec.ratio(o.hull)).append(',')
+              .append(WireCodec.ratio(o.cr)).append(',').append(o.lost ? '1' : '0');
         }
         return sb.toString();
     }
@@ -834,7 +810,7 @@ public final class CombatProtocol {
                 int parsed = Integer.parseInt(cp);
                 if (parsed >= 0) {
                     String raw = m.get("enemyCommandPointValue");
-                    float v = raw == null ? (float) parsed : MultiplayerMessage.parseFiniteFloat(raw, Float.NaN);
+                    float v = raw == null ? (float) parsed : WireCodec.parseFloat(raw, Float.NaN);
                     if (Float.isFinite(v)) {
                         points = parsed;
                         value = v;
@@ -942,7 +918,7 @@ public final class CombatProtocol {
             String idx = entry.substring(0, sep).trim();
             if (idx.isEmpty()) continue;
             try {
-                float deg = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(entry.substring(sep + 1).trim());
+                float deg = WireCodec.parseFiniteFloat(entry.substring(sep + 1).trim());
                 int rotated = Math.round(normalizeAngle(deg + 180f)) % 360;
                 if (sb.length() > 0) sb.append('~');
                 sb.append(idx).append(':').append(rotated);
@@ -987,7 +963,7 @@ public final class CombatProtocol {
                     String idx = entry.substring(0, sep).trim();
                     if (idx.isEmpty()) continue;
                     try {
-                        float deg = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(entry.substring(sep + 1).trim());
+                        float deg = WireCodec.parseFiniteFloat(entry.substring(sep + 1).trim());
                         int rotated = Math.round(normalizeAngle(deg + 180f)) % 360;
                         if (rot.length() > 0) rot.append('/');
                         rot.append(idx).append('@').append(rotated);
@@ -1060,7 +1036,7 @@ public final class CombatProtocol {
             if (o == null || o.type == null || o.type.isEmpty()) continue;
             if (sb.length() > 0) sb.append(';');
             sb.append(esc(o.type)).append(',').append(esc(o.importance))
-              .append(',').append(coord(o.x)).append(',').append(coord(o.y))
+              .append(',').append(WireCodec.coord(o.x)).append(',').append(WireCodec.coord(o.y))
               .append(',').append(o.owner);
         }
         return sb.toString();

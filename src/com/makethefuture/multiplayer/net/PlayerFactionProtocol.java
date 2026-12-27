@@ -277,13 +277,37 @@ public final class PlayerFactionProtocol {
     }
 
     private static String esc(String s) {
-        if (s == null) return "";
-        return s.replace("%", "%25").replace(",", "%2C").replace(";", "%3B");
+        return WireCodec.escapePercent(s, ",;");
     }
 
     private static String unesc(String s) {
-        if (s == null) return "";
-        return s.replace("%3B", ";").replace("%2C", ",").replace("%25", "%");
+        return WireCodec.unescapePercent(s, ",;");
+    }
+
+    /** Encodes freelance admin '~'-delimited skill=level pairs. */
+    public static String encodeAdminSkills(java.util.Map<String, Integer> skills) {
+        if (skills == null || skills.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, Integer> e : skills.entrySet()) {
+            if (e.getKey() == null || e.getKey().isEmpty() || e.getValue() == null || e.getValue().intValue() <= 0) continue;
+            if (sb.length() > 0) sb.append('~');
+            sb.append(e.getKey()).append('=').append(e.getValue().intValue());
+        }
+        return sb.toString();
+    }
+
+    /** Decodes freelance admin '~'-delimited skill=level pairs. */
+    public static java.util.Map<String, Float> decodeAdminSkills(String raw) {
+        java.util.Map<String, Float> out = new java.util.LinkedHashMap<String, Float>();
+        if (raw == null || raw.isEmpty()) return out;
+        for (String pair : WireCodec.splitChar(raw, '~')) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String sk = pair.substring(0, eq).trim();
+            float lvl = WireCodec.parseFloat(pair.substring(eq + 1), 0f);
+            if (!sk.isEmpty() && lvl > 0f) out.put(sk, Float.valueOf(lvl));
+        }
+        return out;
     }
 
     private static String encodeProd(List<ProdItem> list) {

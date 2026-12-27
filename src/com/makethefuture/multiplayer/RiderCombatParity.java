@@ -393,24 +393,11 @@ public final class RiderCombatParity {
     // ------------------------------------------------------------------ order encoding
 
     public static String encodeOrders(Map<String, String> orders) {
-        if (orders == null || orders.isEmpty()) return "";
-        StringBuilder sb = new StringBuilder();
-        for (Map.Entry<String, String> e : orders.entrySet()) {
-            if (sb.length() > 0) sb.append(';');
-            sb.append(e.getKey().replace(';', '_').replace('=', '_')).append('=').append(e.getValue());
-        }
-        return sb.toString();
+        return CombatProtocol.encodeOrders(orders);
     }
 
     public static Map<String, String> decodeOrders(String s) {
-        Map<String, String> out = new LinkedHashMap<String, String>();
-        if (s == null || s.isEmpty()) return out;
-        for (String part : s.split(";")) {
-            int eq = part.indexOf('=');
-            if (eq <= 0) continue;
-            out.put(part.substring(0, eq), part.substring(eq + 1));
-        }
-        return out;
+        return CombatProtocol.decodeOrders(s);
     }
 
     /** Pure: keys whose order differs between two snapshots. */
@@ -906,7 +893,7 @@ public final class RiderCombatParity {
             String[] xy = sig.substring(3).split(",");
             if (xy.length != 2) return null;
             try {
-                Vector2f at = new Vector2f(com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(xy[0]), com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(xy[1]));
+                Vector2f at = new Vector2f(com.makethefuture.multiplayer.net.WireCodec.parseFiniteFloat(xy[0]), com.makethefuture.multiplayer.net.WireCodec.parseFiniteFloat(xy[1]));
                 for (AssignmentInfo ai : tm.getAllAssignments()) {
                     if (ai != null && ai.getTarget() != null && !(ai.getTarget() instanceof DeployedFleetMemberAPI)
                             && !(ai.getTarget() instanceof BattleObjectiveAPI) && ai.getTarget().getLocation() != null

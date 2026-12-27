@@ -179,16 +179,14 @@ public final class SpaceEntitiesProtocol {
     }
 
     private static String esc(String s) {
-        if (s == null) return "";
-        return s.replace("%", "%25").replace(",", "%2C").replace(";", "%3B");
+        return WireCodec.escapePercent(s, ",;");
     }
 
     private static String unesc(String s) {
-        if (s == null) return "";
-        return s.replace("%3B", ";").replace("%2C", ",").replace("%25", "%");
+        return WireCodec.unescapePercent(s, ",;");
     }
 
     private static float parseFloat(String s) {
-        try { return com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(s.trim()); } catch (NumberFormatException e) { return 0f; }
+        return WireCodec.parseFloat(s, 0f);
     }
 }

@@ -747,13 +747,7 @@ public final class PartnerTradeController {
     }
 
     private static Set<String> splitKeys(String csv) {
-        Set<String> out = new LinkedHashSet<String>();
-        if (csv == null || csv.isEmpty()) return out;
-        for (String k : csv.split(",")) {
-            String t = k.trim();
-            if (!t.isEmpty()) out.add(t);
-        }
-        return out;
+        return TradeProtocol.decodeKeyCsv(csv);
     }
 
     /** Compares trade numbers "t<time>_<counter>" by time, then counter. */
@@ -924,8 +918,7 @@ public final class PartnerTradeController {
     }
 
     static String numText(double d) {
-        if (d == Math.floor(d) && Math.abs(d) < 1e15) return Long.toString((long) d);
-        return Double.toString(d);
+        return com.makethefuture.multiplayer.net.WireCodec.quantity(d);
     }
 
     private static boolean isLocalPlayerBusyForTrade() {

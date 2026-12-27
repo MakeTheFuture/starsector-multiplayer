@@ -298,7 +298,7 @@ public final class TradeProtocol {
                 return parseIntSafe(t, defPermille) / 1000f;
             }
             try {
-                return com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(t);
+                return WireCodec.parseFiniteFloat(t);
             } catch (NumberFormatException e) {
                 return defPermille / 1000f;
             }
@@ -387,7 +387,7 @@ public final class TradeProtocol {
                     long c = Long.parseLong(un(f.get(1)).trim());
                     if (c > 0) b.entries.add(Entry.credits(c));
                 } else if ("i".equals(k) && f.size() >= 5) {
-                    double n = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteDouble(un(f.get(4)).trim());
+                    double n = WireCodec.parseFiniteDouble(un(f.get(4)).trim());
                     if (n > 0 && !Double.isInfinite(n)) b.entries.add(Entry.item(un(f.get(1)), un(f.get(2)), un(f.get(3)), n));
                 } else if ("s".equals(k) && f.size() >= 4) {
                     String v = un(f.get(1));
@@ -441,45 +441,41 @@ public final class TradeProtocol {
     // ------------------------------------------------------------------ escaping
 
     static String num(double d) {
-        if (d == Math.floor(d) && Math.abs(d) < 1e15) return Long.toString((long) d);
-        return Double.toString(d);
+        return WireCodec.quantity(d);
     }
 
     static String esc(String s) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '\\' || c == '|' || c == ';') sb.append('\\');
-            if (c == '\n' || c == '\r') { sb.append(' '); continue; }
-            sb.append(c);
-        }
-        return sb.toString();
+        return WireCodec.escapeBackslash(s, "|;", true);
     }
 
     static String un(String s) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '\\' && i + 1 < s.length()) { sb.append(s.charAt(++i)); continue; }
-            sb.append(c);
-        }
-        return sb.toString();
+        return WireCodec.unescapeBackslash(s);
     }
 
     static List<String> split(String s, char sep) {
-        List<String> out = new ArrayList<String>();
-        StringBuilder cur = new StringBuilder();
-        boolean esc = false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (esc) { cur.append('\\').append(c); esc = false; continue; }
-            if (c == '\\') { esc = true; continue; }
-            if (c == sep) { out.add(cur.toString()); cur.setLength(0); continue; }
-            cur.append(c);
+        return WireCodec.splitBackslashRaw(s, sep);
+    }
+
+    /** Decodes a comma-separated list of non-empty trimmed keys. */
+    public static java.util.Set<String> decodeKeyCsv(String csv) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<String>();
+        if (csv == null || csv.isEmpty()) return out;
+        for (String k : WireCodec.splitChar(csv, ',')) {
+            String t = k.trim();
+            if (!t.isEmpty()) out.add(t);
         }
-        if (esc) cur.append('\\');
-        out.add(cur.toString());
         return out;
+    }
+
+    /** Splits a legacy {@code fit:<slots>/<hullmods>/<wings>/<vents>/<caps>} payload, preserving trailing empty fields. */
+    public static List<String> decodeLegacyDesignParts(String designPayload) {
+        if (designPayload == null) return new ArrayList<String>();
+        return WireCodec.splitChar(designPayload, '/');
+    }
+
+    /** Splits a pipe-delimited guest fleet record line, preserving trailing empty fields. */
+    public static List<String> splitGuestFleetLine(String line) {
+        return WireCodec.splitChar(line, '|');
     }
 
     public static MultiplayerMessage invite(String id, String fromPeerId, String fromName) {

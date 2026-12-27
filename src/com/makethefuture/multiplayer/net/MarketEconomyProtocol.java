@@ -583,79 +583,48 @@ public final class MarketEconomyProtocol {
     }
 
     private static String fmtFloat(float v) {
-        if (Float.isNaN(v) || Float.isInfinite(v)) return "0";
-        if (Math.abs(v - Math.round(v)) < 0.001f) return Integer.toString(Math.round(v));
-        return WireCodec.fixed(v, 2);
+        return WireCodec.compactFixed2(v);
     }
 
     static String escape(String s) {
-        if (s == null || s.isEmpty()) return "";
-        StringBuilder sb = new StringBuilder(s.length() + 4);
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '%') sb.append("%25");
-            else if (c == ';') sb.append("%3B");
-            else if (c == ',') sb.append("%2C");
-            else if (c == '|') sb.append("%7C");
-            else if (c == '=') sb.append("%3D");
-            else if (c == '\n') sb.append("%0A");
-            else if (c == '\r') sb.append("%0D");
-            else sb.append(c);
-        }
-        return sb.toString();
+        return WireCodec.escapePercent(s, ";,|=\n\r");
     }
 
     private static String escapeInd(String s) {
-        if (s == null || s.isEmpty()) return "";
-        StringBuilder sb = new StringBuilder(s.length() + 4);
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '%') sb.append("%25");
-            else if (c == ';') sb.append("%3B");
-            else if (c == ',') sb.append("%2C");
-            else if (c == '~') sb.append("%7E");
-            else if (c == ':') sb.append("%3A");
-            else if (c == '|') sb.append("%7C");
-            else if (c == '=') sb.append("%3D");
-            else if (c == '\n') sb.append("%0A");
-            else if (c == '\r') sb.append("%0D");
-            else sb.append(c);
-        }
-        return sb.toString();
+        return WireCodec.escapePercent(s, ";,~:|=\n\r");
     }
 
     static String unescape(String s) {
-        if (s == null || s.indexOf('%') < 0) return s == null ? "" : s;
-        StringBuilder sb = new StringBuilder(s.length());
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '%' && i + 2 < s.length()) {
-                String hex = s.substring(i + 1, i + 3).toUpperCase(Locale.ROOT);
-                if ("25".equals(hex)) { sb.append('%'); i += 2; continue; }
-                if ("3B".equals(hex)) { sb.append(';'); i += 2; continue; }
-                if ("2C".equals(hex)) { sb.append(','); i += 2; continue; }
-                if ("7E".equals(hex)) { sb.append('~'); i += 2; continue; }
-                if ("3A".equals(hex)) { sb.append(':'); i += 2; continue; }
-                if ("7C".equals(hex)) { sb.append('|'); i += 2; continue; }
-                if ("3D".equals(hex)) { sb.append('='); i += 2; continue; }
-                if ("0A".equals(hex)) { sb.append('\n'); i += 2; continue; }
-                if ("0D".equals(hex)) { sb.append('\r'); i += 2; continue; }
-            }
-            sb.append(c);
+        return WireCodec.unescapePercent(s, ";,~:|=\n\r");
+    }
+
+    private static List<String> split(String s, char sep) {
+        return WireCodec.splitChar(s, sep);
+    }
+
+    /** Encodes colony admin skill=level pairs separated by ';'. */
+    public static String encodeAdminSkills(java.util.Map<String, Integer> skills) {
+        if (skills == null || skills.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, Integer> e : skills.entrySet()) {
+            if (e.getKey() == null || e.getKey().isEmpty() || e.getValue() == null || e.getValue().intValue() <= 0) continue;
+            if (sb.length() > 0) sb.append(';');
+            sb.append(e.getKey()).append('=').append(e.getValue().intValue());
         }
         return sb.toString();
     }
 
-    private static List<String> split(String s, char sep) {
-        List<String> out = new ArrayList<String>();
-        int start = 0;
-        for (int i = 0; i < s.length(); i++) {
-            if (s.charAt(i) == sep) {
-                out.add(s.substring(start, i));
-                start = i + 1;
-            }
+    /** Decodes colony admin skill=level pairs separated by ';'. */
+    public static java.util.Map<String, Float> decodeAdminSkills(String raw) {
+        java.util.Map<String, Float> out = new java.util.LinkedHashMap<String, Float>();
+        if (raw == null || raw.isEmpty()) return out;
+        for (String pair : WireCodec.splitChar(raw, ';')) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String sk = pair.substring(0, eq).trim();
+            float lvl = WireCodec.parseFloat(pair.substring(eq + 1), 0f);
+            if (!sk.isEmpty() && lvl > 0f) out.put(sk, Float.valueOf(lvl));
         }
-        out.add(s.substring(start));
         return out;
     }
 }

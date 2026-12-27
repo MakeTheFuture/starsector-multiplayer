@@ -530,8 +530,7 @@ public final class OrbitAndClockSyncController {
     }
 
     private static String fmt(float v) {
-        if (Float.isNaN(v) || Float.isInfinite(v)) return "0";
-        return String.format(java.util.Locale.ROOT, "%.2f", v);
+        return com.makethefuture.multiplayer.net.WireCodec.fixed2(v, "0");
     }
 
     private static String orbitType(SectorEntityToken e) {

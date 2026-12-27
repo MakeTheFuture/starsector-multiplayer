@@ -495,18 +495,7 @@ public final class SharedFleetProtocol {
     }
 
     private static List<String> splitRaw(String s, char sep) {
-        List<String> out = new ArrayList<String>();
-        StringBuilder cur = new StringBuilder();
-        boolean esc = false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (esc) { cur.append(c); esc = false; continue; }
-            if (c == '\\') { cur.append(c); esc = true; continue; }
-            if (c == sep) { out.add(cur.toString()); cur.setLength(0); continue; }
-            cur.append(c);
-        }
-        out.add(cur.toString());
-        return out;
+        return WireCodec.splitBackslashRaw(s, sep);
     }
 
     private static void ship(StringBuilder sb, ShipRec s) {
@@ -544,7 +533,7 @@ public final class SharedFleetProtocol {
     }
 
     private static String at(List<String> f, int i) { return i < f.size() ? d(f.get(i)) : ""; }
-    private static float pf(String s) { try { return com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(s.trim()); } catch (RuntimeException e) { return 0f; } }
+    private static float pf(String s) { try { return WireCodec.parseFiniteFloat(s.trim()); } catch (RuntimeException e) { return 0f; } }
     private static long pl(String s) { try { return Long.parseLong(s.trim()); } catch (RuntimeException e) { return 0L; } }
     private static int pi(String s) { try { return Integer.parseInt(s.trim()); } catch (RuntimeException e) { return 0; } }
 

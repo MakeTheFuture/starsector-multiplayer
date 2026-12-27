@@ -337,11 +337,11 @@ public final class PlayerGoods implements PartnerTradeController.FleetAccess {
                 return createShipFromDesign(d);
             }
             if (variantId != null && variantId.startsWith(DESIGN_PREFIX)) {
-                String[] parts = variantId.substring(DESIGN_PREFIX.length()).split("/", -1);
-                return createShipWithDesign(hullId, "", false, name, parts.length > 0 ? parts[0] : "",
-                        parts.length > 1 ? parts[1] : "", parts.length > 2 ? parts[2] : "",
-                        parts.length > 3 ? parseIntSafe(parts[3]) : 0,
-                        parts.length > 4 ? parseIntSafe(parts[4]) : 0);
+                List<String> parts = TradeProtocol.decodeLegacyDesignParts(variantId.substring(DESIGN_PREFIX.length()));
+                return createShipWithDesign(hullId, "", false, name, parts.size() > 0 ? parts.get(0) : "",
+                        parts.size() > 1 ? parts.get(1) : "", parts.size() > 2 ? parts.get(2) : "",
+                        parts.size() > 3 ? parseIntSafe(parts.get(3)) : 0,
+                        parts.size() > 4 ? parseIntSafe(parts.get(4)) : 0);
             }
             FleetMemberAPI m = null;
             if (variantId != null && !variantId.isEmpty() && Global.getSettings().doesVariantExist(variantId)) {

@@ -112,31 +112,31 @@ public final class GuestFleetController {
             if (line.isEmpty()) continue;
             try {
                 if (line.startsWith("credits=")) {
-                    double c = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteDouble(line.substring("credits=".length()).trim());
+                    double c = com.makethefuture.multiplayer.net.WireCodec.parseFiniteDouble(line.substring("credits=".length()).trim());
                     if (!Double.isNaN(c) && c >= 0) {
                         r.credits = (long) Math.floor(c);
                         r.hasCredits = true;
                     }
                 } else if (line.startsWith("ship|")) {
-                    String[] p = line.split("\\|", -1);
-                    if (p.length < 3 || p[1].trim().isEmpty()) continue;
+                    List<String> p = com.makethefuture.multiplayer.net.TradeProtocol.splitGuestFleetLine(line);
+                    if (p.size() < 3 || p.get(1).trim().isEmpty()) continue;
                     ShipRecord s = new ShipRecord();
-                    s.hull = p[1].trim();
-                    s.variant = p[2].trim();
-                    s.stock = p.length > 3 && "1".equals(p[3].trim());
-                    s.name = p.length > 4 ? p[4].trim() : "";
-                    s.slots = p.length > 5 ? p[5].trim() : "";
-                    s.hullmods = p.length > 6 ? p[6].trim() : "";
-                    s.wings = p.length > 7 ? p[7].trim() : "";
-                    s.vents = p.length > 8 ? PlayerGoods.parseIntSafe(p[8]) : 0;
-                    s.caps = p.length > 9 ? PlayerGoods.parseIntSafe(p[9]) : 0;
+                    s.hull = p.get(1).trim();
+                    s.variant = p.get(2).trim();
+                    s.stock = p.size() > 3 && "1".equals(p.get(3).trim());
+                    s.name = p.size() > 4 ? p.get(4).trim() : "";
+                    s.slots = p.size() > 5 ? p.get(5).trim() : "";
+                    s.hullmods = p.size() > 6 ? p.get(6).trim() : "";
+                    s.wings = p.size() > 7 ? p.get(7).trim() : "";
+                    s.vents = p.size() > 8 ? PlayerGoods.parseIntSafe(p.get(8)) : 0;
+                    s.caps = p.size() > 9 ? PlayerGoods.parseIntSafe(p.get(9)) : 0;
                     r.ships.add(s);
                 } else if (line.startsWith("item|")) {
-                    String[] p = line.split("\\|", -1);
-                    if (p.length < 4) continue;
-                    String type = p[1].trim();
-                    String id = p[2].trim();
-                    double count = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteDouble(p[3].trim());
+                    List<String> p = com.makethefuture.multiplayer.net.TradeProtocol.splitGuestFleetLine(line);
+                    if (p.size() < 4) continue;
+                    String type = p.get(1).trim();
+                    String id = p.get(2).trim();
+                    double count = com.makethefuture.multiplayer.net.WireCodec.parseFiniteDouble(p.get(3).trim());
                     if (type.isEmpty() || id.isEmpty() || !(count > 0) || Double.isInfinite(count)) continue;
                     String data = "";
                     if ("SPECIAL".equals(type)) {
@@ -207,12 +207,12 @@ public final class GuestFleetController {
                     stock = v.isStockVariant() && Global.getSettings().doesVariantExist(v.getHullVariantId());
                     variant = clean(v.getHullVariantId());
                     String design = PlayerGoods.encodeDesign(v);
-                    String[] parts = design.substring(PlayerGoods.DESIGN_PREFIX.length()).split("/", -1);
-                    slots = parts.length > 0 ? parts[0] : "";
-                    mods = parts.length > 1 ? parts[1] : "";
-                    wings = parts.length > 2 ? parts[2] : "";
-                    vents = parts.length > 3 ? PlayerGoods.parseIntSafe(parts[3]) : 0;
-                    caps = parts.length > 4 ? PlayerGoods.parseIntSafe(parts[4]) : 0;
+                    List<String> parts = com.makethefuture.multiplayer.net.TradeProtocol.decodeLegacyDesignParts(design.substring(PlayerGoods.DESIGN_PREFIX.length()));
+                    slots = parts.size() > 0 ? parts.get(0) : "";
+                    mods = parts.size() > 1 ? parts.get(1) : "";
+                    wings = parts.size() > 2 ? parts.get(2) : "";
+                    vents = parts.size() > 3 ? PlayerGoods.parseIntSafe(parts.get(3)) : 0;
+                    caps = parts.size() > 4 ? PlayerGoods.parseIntSafe(parts.get(4)) : 0;
                 }
                 sb.append("ship|").append(hull).append('|').append(variant).append('|').append(stock ? 1 : 0).append('|')
                         .append(clean(m.getShipName())).append('|').append(slots).append('|').append(mods).append('|')
@@ -226,7 +226,7 @@ public final class GuestFleetController {
             String id = e.id == null ? "" : e.id;
             if ("SPECIAL".equals(e.type) && e.data != null && !e.data.isEmpty()) id = id + ":" + e.data;
             sb.append("item|").append(clean(e.type)).append('|').append(clean(id)).append('|')
-                    .append(PartnerTradeController.numText(e.count)).append('\n');
+                    .append(com.makethefuture.multiplayer.net.WireCodec.quantity(e.count)).append('\n');
         }
         return sb.toString();
     }

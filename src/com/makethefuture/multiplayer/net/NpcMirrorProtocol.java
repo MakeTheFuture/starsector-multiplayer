@@ -114,11 +114,11 @@ public final class NpcMirrorProtocol {
             if (!first) sb.append(';');
             first = false;
             sb.append(escape(s.id)).append(',')
-              .append(fmt(s.x)).append(',')
-              .append(fmt(s.y)).append(',')
-              .append(fmt(s.vx)).append(',')
-              .append(fmt(s.vy)).append(',')
-              .append(fmt(s.facing)).append(',')
+              .append(WireCodec.fixedTenths(s.x)).append(',')
+              .append(WireCodec.fixedTenths(s.y)).append(',')
+              .append(WireCodec.fixedTenths(s.vx)).append(',')
+              .append(WireCodec.fixedTenths(s.vy)).append(',')
+              .append(WireCodec.fixedTenths(s.facing)).append(',')
               .append(s.transponder ? '1' : '0').append(',')
               .append(s.posture);
         }
@@ -136,8 +136,8 @@ public final class NpcMirrorProtocol {
             if (id.isEmpty()) continue;
             try {
                 int posture = p.size() >= 8 ? Integer.parseInt(p.get(7)) : 0;
-                NpcState s = new NpcState(id, com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(1)), com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(2)),
-                        com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(3)), com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(4)), com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.get(5)),
+                NpcState s = new NpcState(id, WireCodec.parseFiniteFloat(p.get(1)), WireCodec.parseFiniteFloat(p.get(2)),
+                        WireCodec.parseFiniteFloat(p.get(3)), WireCodec.parseFiniteFloat(p.get(4)), WireCodec.parseFiniteFloat(p.get(5)),
                         !"0".equals(p.get(6)), posture);
                 out.add(s);
             } catch (NumberFormatException e) {
@@ -216,56 +216,17 @@ public final class NpcMirrorProtocol {
 
     // ------------------------------------------------------------------ helpers
 
-    /** One decimal place, no locale surprises, no "-0.0". */
-    static String fmt(float v) {
-        return WireCodec.fixedTenths(v);
-    }
-
     static String escape(String s) {
-        StringBuilder sb = new StringBuilder(s.length() + 2);
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '\\' || c == ',' || c == ';') sb.append('\\');
-            sb.append(c);
-        }
-        return sb.toString();
+        return WireCodec.escapeBackslash(s, ",;");
     }
 
     static List<String> split(String s, char sep) {
-        List<String> out = new ArrayList<String>();
-        StringBuilder cur = new StringBuilder();
-        boolean esc = false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (esc) {
-                // Keep the escape for now; it is removed by unescape() after the last split.
-                cur.append('\\').append(c);
-                esc = false;
-            } else if (c == '\\') {
-                esc = true;
-            } else if (c == sep) {
-                out.add(cur.toString());
-                cur.setLength(0);
-            } else {
-                cur.append(c);
-            }
-        }
-        if (esc) cur.append('\\');
-        out.add(cur.toString());
-        return out;
+        return WireCodec.splitBackslashRaw(s, sep);
     }
 
     /** Removes escape backslashes from one field after splitting. */
     static String unescapeField(String s) {
-        StringBuilder sb = new StringBuilder(s.length());
-        boolean esc = false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (esc) { sb.append(c); esc = false; }
-            else if (c == '\\') esc = true;
-            else sb.append(c);
-        }
-        return sb.toString();
+        return WireCodec.unescapeBackslashField(s);
     }
 
     /**

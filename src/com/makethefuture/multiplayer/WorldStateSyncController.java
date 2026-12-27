@@ -578,18 +578,17 @@ public final class WorldStateSyncController {
         String name = p.getNameString() == null ? "" : p.getNameString();
         String aiCore = p.getAICoreId() == null ? "" : p.getAICoreId();
         String portrait = HumanPortraitBadgeController.originalPath(p) == null ? "" : HumanPortraitBadgeController.originalPath(p);
-        StringBuilder skills = new StringBuilder();
+        Map<String, Float> skillsMap = new LinkedHashMap<String, Float>();
         try {
             MutableCharacterStatsAPI stats = p.getStats();
             if (stats != null && stats.getSkillsCopy() != null) {
                 for (MutableCharacterStatsAPI.SkillLevelAPI sl : stats.getSkillsCopy()) {
                     if (sl == null || sl.getSkill() == null || sl.getLevel() <= 0f) continue;
-                    if (skills.length() > 0) skills.append('~');
-                    skills.append(sl.getSkill().getId()).append('=').append(Math.round(sl.getLevel()));
+                    skillsMap.put(sl.getSkill().getId(), Float.valueOf(sl.getLevel()));
                 }
             }
         } catch (RuntimeException ignored) {}
-        return new AdminState(id, name, aiCore, portrait, skills.toString(), p.isPlayer(), p.isDefault());
+        return new AdminState(id, name, aiCore, portrait, WorldStateProtocol.encodeAdminSkills(skillsMap), p.isPlayer(), p.isDefault());
     }
 
     private MarketAPI findOrFoundColonyMarket(SectorAPI sector, EconomyAPI econ, MarketState ms) {
@@ -1035,7 +1034,7 @@ public final class WorldStateSyncController {
                 } else if (e.type == 'i') {
                     mem.set(e.key, Long.valueOf(Long.parseLong(e.value)));
                 } else if (e.type == 'f') {
-                    mem.set(e.key, Float.valueOf(com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(e.value)));
+                    mem.set(e.key, Float.valueOf(com.makethefuture.multiplayer.net.WireCodec.parseFiniteFloat(e.value)));
                 } else if (e.type == 's') {
                     mem.set(e.key, e.value);
                 }
@@ -1131,17 +1130,12 @@ public final class WorldStateSyncController {
         if (p == null || as == null || as.skills.isEmpty()) return;
         MutableCharacterStatsAPI stats = p.getStats();
         if (stats == null) return;
-        String[] parts = as.skills.split("~");
-        for (String part : parts) {
-            int eq = part.indexOf('=');
-            if (eq <= 0 || eq >= part.length() - 1) continue;
-            String skillId = part.substring(0, eq);
-            try {
-                float lvl = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(part.substring(eq + 1));
-                if (Math.abs(stats.getSkillLevel(skillId) - lvl) > 0.1f) {
-                    stats.setSkillLevel(skillId, lvl);
-                }
-            } catch (RuntimeException ignored) {}
+        for (Map.Entry<String, Float> e : WorldStateProtocol.decodeAdminSkills(as.skills).entrySet()) {
+            String skillId = e.getKey();
+            float lvl = e.getValue().floatValue();
+            if (Math.abs(stats.getSkillLevel(skillId) - lvl) > 0.1f) {
+                stats.setSkillLevel(skillId, lvl);
+            }
         }
     }
 

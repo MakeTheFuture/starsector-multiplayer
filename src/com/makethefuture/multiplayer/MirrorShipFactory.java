@@ -211,7 +211,7 @@ public final class MirrorShipFactory {
             String id = entry.substring(0, eq).trim();
             if (id.isEmpty()) continue;
             try {
-                float lvl = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(entry.substring(eq + 1).trim());
+                float lvl = com.makethefuture.multiplayer.net.WireCodec.parseFiniteFloat(entry.substring(eq + 1).trim());
                 if (!Float.isNaN(lvl) && !Float.isInfinite(lvl) && lvl > 0f) {
                     out.put(id, Float.valueOf(lvl));
                 }
@@ -1270,9 +1270,6 @@ public final class MirrorShipFactory {
 
     /** Full finite float precision for child-module 0..1 ratios (hull, armor, hard/soft flux; already clamped), matching parent-ship ratios. */
     static String fullRatio(float v) {
-        if (Float.isNaN(v) || Float.isInfinite(v)) return "0";
-        float c = clamp01(v);
-        if (c == Math.floor(c)) return Integer.toString((int) c);
-        return Float.toString(c);
+        return com.makethefuture.multiplayer.net.WireCodec.clampedRatio(v);
     }
 }

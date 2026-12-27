@@ -453,30 +453,11 @@ public final class MultiplayerProtocol {
     }
 
     private static String escRoster(String s) {
-        if (s == null) return "";
-        StringBuilder sb = new StringBuilder(s.length());
-        for (int i = 0; i < s.length(); i++) {
-            char ch = s.charAt(i);
-            if (ch == '\\' || ch == ',' || ch == ';') sb.append('\\');
-            sb.append(ch);
-        }
-        return sb.toString();
+        return WireCodec.escapeBackslash(s, ",;");
     }
 
     private static List<String> splitEsc(String s, char sep) {
-        List<String> out = new ArrayList<String>();
-        if (s == null || s.isEmpty()) return out;
-        StringBuilder cur = new StringBuilder();
-        boolean esc = false;
-        for (int i = 0; i < s.length(); i++) {
-            char ch = s.charAt(i);
-            if (esc) { cur.append(ch); esc = false; }
-            else if (ch == '\\') esc = true;
-            else if (ch == sep) { out.add(cur.toString()); cur.setLength(0); }
-            else cur.append(ch);
-        }
-        out.add(cur.toString());
-        return out;
+        return WireCodec.splitBackslashUnescape(s, sep);
     }
 
     public static String encodePeerRoster(List<PeerSummary> peers) {
@@ -526,7 +507,7 @@ public final class MultiplayerProtocol {
                 int pct = Integer.parseInt(t);
                 return pct < 0 ? -1f : Math.min(1f, pct / 100f);
             }
-            float v = MultiplayerMessage.parseFiniteFloat(t);
+            float v = WireCodec.parseFiniteFloat(t);
             return v < 0f ? -1f : Math.min(1f, v);
         } catch (NumberFormatException e) {
             return def;
@@ -536,7 +517,7 @@ public final class MultiplayerProtocol {
     public static List<PeerSummary> decodePeerRoster(String raw) {
         List<PeerSummary> out = new ArrayList<PeerSummary>();
         if (raw == null || raw.isEmpty()) return out;
-        for (String item : splitEsc(raw, ';')) {
+        for (String item : WireCodec.splitBackslashRaw(raw, ';')) {
             if (item.isEmpty()) continue;
             List<String> f = splitEsc(item, ',');
             if (f.size() < 4) continue;
@@ -549,8 +530,8 @@ public final class MultiplayerProtocol {
             if (f.size() > 5) try { p.ships = Integer.parseInt(f.get(5)); } catch (NumberFormatException ignored) {}
             if (f.size() > 6) try { p.colonies = Integer.parseInt(f.get(6)); } catch (NumberFormatException ignored) {}
             if (f.size() > 7) p.loc = f.get(7);
-            if (f.size() > 8) try { p.x = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(8)); } catch (NumberFormatException ignored) {}
-            if (f.size() > 9) try { p.y = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(f.get(9)); } catch (NumberFormatException ignored) {}
+            if (f.size() > 8) p.x = WireCodec.parseFloat(f.get(8), p.x);
+            if (f.size() > 9) p.y = WireCodec.parseFloat(f.get(9), p.y);
             if (f.size() > 10) p.fuelRatio = parseRosterRatio(f.get(10), p.fuelRatio);
             if (f.size() > 11) p.supplyRatio = parseRosterRatio(f.get(11), p.supplyRatio);
             if (f.size() > 12) p.distress = "1".equals(f.get(12)) || "true".equalsIgnoreCase(f.get(12));
@@ -607,7 +588,7 @@ public final class MultiplayerProtocol {
             if (k == null || k.isEmpty() || v == null || Float.isNaN(v) || Float.isInfinite(v)) continue;
             if (sb.length() > 0) sb.append(';');
             sb.append(k.replace(';', '_').replace('|', '_')).append('|')
-              .append(String.format(java.util.Locale.US, "%.2f", v.floatValue()));
+              .append(WireCodec.fixed(v.floatValue(), 2));
         }
         return sb.toString();
     }
@@ -622,7 +603,7 @@ public final class MultiplayerProtocol {
             if (bar <= 0 || bar + 1 >= p.length()) continue;
             String id = p.substring(0, bar);
             try {
-                float ang = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p.substring(bar + 1));
+                float ang = WireCodec.parseFiniteFloat(p.substring(bar + 1));
                 if (!Float.isNaN(ang) && !Float.isInfinite(ang)) out.put(id, ang);
             } catch (NumberFormatException ignored) {}
         }

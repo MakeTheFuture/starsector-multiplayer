@@ -455,12 +455,11 @@ public final class CustomEntitySyncController {
     }
 
     private static String trim(float f) {
-        return Integer.toString(Math.round(f));
+        return com.makethefuture.multiplayer.net.WireCodec.roundedInt(f);
     }
 
     private static String trimDec(float f) {
-        if (Float.isNaN(f) || Float.isInfinite(f)) return "0.50";
-        return String.format(java.util.Locale.US, "%.2f", f);
+        return com.makethefuture.multiplayer.net.WireCodec.fixed2(f, "0.50");
     }
 
     static SectorEntityToken find(LocationAPI loc, String id) {
@@ -1236,19 +1235,11 @@ public final class CustomEntitySyncController {
     /** "d2;band;density;middle;minSize;maxSize;source;radius;focus;orbitRadius;orbitAngle;orbitDays" */
     public static String encodeDebris(float band, float density, float middle, float minSize, float maxSize, String source,
                                float entityRadius, String[] orbit) {
-        String[] o = orbit == null ? new String[] {"", "0", "0", "0"} : orbit;
-        return "d2;" + trimDec(band) + ";" + trimDec(density) + ";" + trimDec(middle) + ";" + trimDec(minSize) + ";"
-                + trimDec(maxSize) + ";" + (source == null ? "" : source) + ";" + trimDec(entityRadius) + ";"
-                + o[0] + ";" + o[1] + ";" + o[2] + ";" + o[3];
+        return Phase2Protocol.encodeDebris(band, density, middle, minSize, maxSize, source, entityRadius, orbit);
     }
 
     static float pf(String s, float def) {
-        try {
-            float v = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(s);
-            return Float.isNaN(v) || Float.isInfinite(v) ? def : v;
-        } catch (RuntimeException e) {
-            return def;
-        }
+        return com.makethefuture.multiplayer.net.WireCodec.parseFloat(s, def);
     }
 
     /** Reads debris details, including the older "band/density" form from 0.4 and 0.5. */
@@ -1256,22 +1247,22 @@ public final class CustomEntitySyncController {
         DebrisInfo d = new DebrisInfo();
         if (fallbackRadius > 0f) d.band = fallbackRadius;
         if (extra != null && extra.startsWith("d2;")) {
-            String[] p = extra.split(";", -1);
-            if (p.length > 1) d.band = pf(p[1], d.band);
-            if (p.length > 2) d.density = pf(p[2], d.density);
-            if (p.length > 3) d.middle = pf(p[3], 0f);
-            if (p.length > 4) d.minSize = pf(p[4], 0f);
-            if (p.length > 5) d.maxSize = pf(p[5], 0f);
-            if (p.length > 6) d.source = p[6];
-            if (p.length > 7) d.entityRadius = pf(p[7], 0f);
-            if (p.length > 8) d.focus = p[8];
-            if (p.length > 9) d.orbitRadius = pf(p[9], 0f);
-            if (p.length > 10) d.orbitAngle = pf(p[10], 0f);
-            if (p.length > 11) d.orbitDays = pf(p[11], 0f);
+            List<String> p = Phase2Protocol.splitExtraFields(extra, ';');
+            if (p.size() > 1) d.band = pf(p.get(1), d.band);
+            if (p.size() > 2) d.density = pf(p.get(2), d.density);
+            if (p.size() > 3) d.middle = pf(p.get(3), 0f);
+            if (p.size() > 4) d.minSize = pf(p.get(4), 0f);
+            if (p.size() > 5) d.maxSize = pf(p.get(5), 0f);
+            if (p.size() > 6) d.source = p.get(6);
+            if (p.size() > 7) d.entityRadius = pf(p.get(7), 0f);
+            if (p.size() > 8) d.focus = p.get(8);
+            if (p.size() > 9) d.orbitRadius = pf(p.get(9), 0f);
+            if (p.size() > 10) d.orbitAngle = pf(p.get(10), 0f);
+            if (p.size() > 11) d.orbitDays = pf(p.get(11), 0f);
         } else if (extra != null && !extra.isEmpty()) {
-            String[] p = extra.split("/");
-            if (p.length > 0) d.band = pf(p[0], d.band);
-            if (p.length > 1) d.density = pf(p[1], d.density);
+            List<String> p = Phase2Protocol.splitExtraFields(extra, '/');
+            if (p.size() > 0) d.band = pf(p.get(0), d.band);
+            if (p.size() > 1) d.density = pf(p.get(1), d.density);
         }
         // 0.6.0: keep the Commander's exact size; only guard against broken values.
         if (d.band <= 0f) d.band = 200f;
@@ -1370,7 +1361,7 @@ public final class CustomEntitySyncController {
             } else if (orb != null && "CircularOrbitPointDown".equals(orb.getClass().getSimpleName())) {
                 mode = "p";
             }
-            return "o;" + o[0] + ";" + o[1] + ";" + o[2] + ";" + o[3] + ";" + mode + ";" + trimDec(spin);
+            return Phase2Protocol.encodeOrbitFields(o[0], o[1], o[2], o[3], mode, spin);
         } catch (RuntimeException ex) {
             return "";
         }
@@ -1380,15 +1371,15 @@ public final class CustomEntitySyncController {
         if (extra == null) return null;
         int i = extra.indexOf("|o;");
         if (i < 0) return null;
-        String[] p = extra.substring(i + 1).split(";", -1);
-        if (p.length < 5 || p[1].isEmpty()) return null;
+        List<String> p = Phase2Protocol.splitExtraFields(extra.substring(i + 1), ';');
+        if (p.size() < 5 || p.get(1).isEmpty()) return null;
         OrbitInfo o = new OrbitInfo();
-        o.focus = p[1];
-        o.radius = pf(p[2], 0f);
-        o.angle = pf(p[3], 0f);
-        o.days = pf(p[4], 0f);
-        if (p.length > 5 && !p[5].isEmpty()) o.mode = p[5];
-        if (p.length > 6) o.spin = pf(p[6], 0f);
+        o.focus = p.get(1);
+        o.radius = pf(p.get(2), 0f);
+        o.angle = pf(p.get(3), 0f);
+        o.days = pf(p.get(4), 0f);
+        if (p.size() > 5 && !p.get(5).isEmpty()) o.mode = p.get(5);
+        if (p.size() > 6) o.spin = pf(p.get(6), 0f);
         if (o.days == 0f) return null;
         return o;
     }

@@ -56,41 +56,10 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
     public boolean runWhilePaused() { return true; }
 
     public void beforeSave() {
-        npcMirror.beforeSave();
-        partnerRegistry.beforeSave();
-        GuestFleetController.get().beforeSave();
-        CustomEntitySyncController.get().beforeSave();
-        NpcBattleController.get().beforeSave();
-        HyperspaceSyncController.get().beforeSave();
-        FactionRepSyncController.get().beforeSave();
-        MarketEconomySyncController.get().beforeSave();
-        WorldProgressSyncController.get().beforeSave();
-        PlayerFactionSyncController.get().beforeSave();
-        SpaceEntitiesSyncController.get().beforeSave();
-        ContactsAndWorldManagersController.get().beforeSave();
-        CampaignSpeedAndPauseController.get().beforeSave(Global.getSector());
-        SharedMissionController.get().beforeSave(Global.getSector());
-        MapPingController.get().beforeSave(Global.getSector());
-        RiderFleetController.get().beforeSave();
-        FollowPartnerController.get().beforeSave();
-        MultiplayerHudPanel.get().hide();
-        NativeTradeSession.cleanupAllLeaks(Global.getSector());
-        LiveCombatGame.cleanupTempFleets();
+        ControllerLifecycle.beforeCampaignSave(Global.getSector(), partnerRegistry);
     }
     public void afterSave() {
-        partnerRegistry.afterSave();
-        npcMirror.afterSave();
-        CustomEntitySyncController.get().afterSave();
-        NpcBattleController.get().afterSave();
-        HyperspaceSyncController.get().afterSave();
-        FactionRepSyncController.get().afterSave();
-        MarketEconomySyncController.get().afterSave();
-        WorldProgressSyncController.get().afterSave();
-        PlayerFactionSyncController.get().afterSave();
-        SpaceEntitiesSyncController.get().afterSave();
-        ContactsAndWorldManagersController.get().afterSave();
-        RiderFleetController.get().afterSave();
-        SharedMissionController.get().afterSave();
+        ControllerLifecycle.afterCampaignSave(partnerRegistry);
     }
 
     public void advance(float amount) {
@@ -127,8 +96,7 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
                 maybePostFirstJoinTip(sector);
             }
             if (wasLinked && !linked) {
-                partnerRegistry.reset();
-                NativeTradeSession.cleanupAllLeaks(sector);
+                ControllerLifecycle.onCampaignDisconnect(sector, partnerRegistry);
             }
             wasLinked = linked;
 

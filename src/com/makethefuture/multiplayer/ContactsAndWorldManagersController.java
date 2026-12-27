@@ -241,22 +241,16 @@ public final class ContactsAndWorldManagersController {
             if (p.getTags() != null && !p.getTags().isEmpty()) {
                 List<String> tlist = new ArrayList<String>(p.getTags());
                 Collections.sort(tlist);
-                StringBuilder tb = new StringBuilder();
-                for (int i = 0; i < tlist.size(); i++) {
-                    if (i > 0) tb.append('~');
-                    tb.append(tlist.get(i));
-                }
-                cp.tags = tb.toString();
+                cp.tags = ContactsAndWorldProtocol.encodeTags(tlist);
             }
             if (p.getStats() != null && p.getStats().getSkillsCopy() != null) {
-                StringBuilder sb = new StringBuilder();
+                Map<String, Integer> skillsMap = new LinkedHashMap<String, Integer>();
                 for (MutableCharacterStatsAPI.SkillLevelAPI sl : p.getStats().getSkillsCopy()) {
                     if (sl != null && sl.getSkill() != null && sl.getLevel() > 0f) {
-                        if (sb.length() > 0) sb.append('~');
-                        sb.append(sl.getSkill().getId()).append('=').append((int) sl.getLevel());
+                        skillsMap.put(sl.getSkill().getId(), Integer.valueOf((int) sl.getLevel()));
                     }
                 }
-                cp.skills = sb.toString();
+                cp.skills = ContactsAndWorldProtocol.encodeSkills(skillsMap);
             }
             out.add(cp);
         }
@@ -299,19 +293,12 @@ public final class ContactsAndWorldManagersController {
                 if (p.getRelToPlayer() != null && Math.abs(p.getRelToPlayer().getRel() - cp.relToPlayer) >= 0.01f) {
                     p.getRelToPlayer().setRel(cp.relToPlayer);
                 }
-                if (!cp.tags.isEmpty()) {
-                    for (String t : cp.tags.split("~")) {
-                        if (!t.isEmpty()) p.addTag(t);
-                    }
+                for (String t : ContactsAndWorldProtocol.decodeTags(cp.tags)) {
+                    p.addTag(t);
                 }
                 if (!cp.skills.isEmpty() && p.getStats() != null) {
-                    for (String pair : cp.skills.split("~")) {
-                        int eq = pair.indexOf('=');
-                        if (eq <= 0) continue;
-                        String sk = pair.substring(0, eq);
-                        float lvl = 0f;
-                        try { lvl = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(pair.substring(eq + 1)); } catch (NumberFormatException ignored) {}
-                        if (!sk.isEmpty() && lvl > 0f) p.getStats().setSkillLevel(sk, lvl);
+                    for (Map.Entry<String, Float> sk : ContactsAndWorldProtocol.decodeSkills(cp.skills).entrySet()) {
+                        p.getStats().setSkillLevel(sk.getKey(), sk.getValue().floatValue());
                     }
                 }
                 if (existing == null) {
@@ -369,12 +356,7 @@ public final class ContactsAndWorldManagersController {
             if (p.getTags() != null && !p.getTags().isEmpty()) {
                 List<String> tlist = new ArrayList<String>(p.getTags());
                 Collections.sort(tlist);
-                StringBuilder tb = new StringBuilder();
-                for (int i = 0; i < tlist.size(); i++) {
-                    if (i > 0) tb.append('~');
-                    tb.append(tlist.get(i));
-                }
-                rec.tags = tb.toString();
+                rec.tags = ContactsAndWorldProtocol.encodeTags(tlist);
             }
             SectorEntityToken loc = ci.getMapLocation(null);
             if (loc != null && loc.getMarket() != null && loc.getMarket().getId() != null) {
@@ -479,10 +461,8 @@ public final class ContactsAndWorldManagersController {
         if (p.getRelToPlayer() != null && Math.abs(p.getRelToPlayer().getRel() - rec.relToPlayer) >= 0.01f) {
             p.getRelToPlayer().setRel(rec.relToPlayer);
         }
-        if (!rec.tags.isEmpty()) {
-            for (String t : rec.tags.split("~")) {
-                if (!t.isEmpty()) p.addTag(t);
-            }
+        for (String t : ContactsAndWorldProtocol.decodeTags(rec.tags)) {
+            p.addTag(t);
         }
     }
 
@@ -680,7 +660,7 @@ public final class ContactsAndWorldManagersController {
                 }
                 if (kind == null || key == null) continue;
                 seenKeys.add(key);
-                String sig = kind + "|" + locId + "|" + tier + "|" + payout + "|1";
+                String sig = ContactsAndWorldProtocol.encodeWorldMgrSig(kind, locId, tier, payout, true);
                 if (!sig.equals(syncedWorldManagers.get(key))) {
                     syncedWorldManagers.put(key, sig);
                     session.send(ContactsAndWorldProtocol.buildWorldMgrMsg(localId, ++seq, kind, key, locId, title, tier, payout, true));
@@ -689,10 +669,10 @@ public final class ContactsAndWorldManagersController {
             // Detect ended bases/bounties on Host and notify clients to clean them up
             for (Map.Entry<String, String> e : new ArrayList<Map.Entry<String, String>>(syncedWorldManagers.entrySet())) {
                 if (!seenKeys.contains(e.getKey()) && e.getValue().endsWith("|1")) {
-                    String[] parts = e.getValue().split("\\|", -1);
-                    String kind = parts.length > 0 ? parts[0] : "";
-                    String locId = parts.length > 1 ? parts[1] : "";
-                    syncedWorldManagers.put(e.getKey(), kind + "|" + locId + "|0|0|0");
+                    List<String> parts = ContactsAndWorldProtocol.decodeWorldMgrSig(e.getValue());
+                    String kind = parts.size() > 0 ? parts.get(0) : "";
+                    String locId = parts.size() > 1 ? parts.get(1) : "";
+                    syncedWorldManagers.put(e.getKey(), ContactsAndWorldProtocol.encodeWorldMgrSig(kind, locId, 0, 0L, false));
                     session.send(ContactsAndWorldProtocol.buildWorldMgrMsg(localId, ++seq, kind, e.getKey(), locId, "", 0, 0L, false));
                 }
             }
@@ -707,7 +687,7 @@ public final class ContactsAndWorldManagersController {
         int tier = msg.getInt("tier", 0);
         long payout = msg.getLong("pay", 0L);
         boolean active = msg.getBool("act", true);
-        String sig = kind + "|" + locId + "|" + tier + "|" + payout + "|" + (active ? "1" : "0");
+        String sig = ContactsAndWorldProtocol.encodeWorldMgrSig(kind, locId, tier, payout, active);
         syncedWorldManagers.put(key, sig);
 
         if (sector == null || locId.isEmpty()) return;

@@ -1015,13 +1015,11 @@ public final class SharedMissionProtocol {
     }
 
     private static String esc(String s) {
-        if (s == null) return "";
-        return s.replace("%", "%25").replace(",", "%2C").replace(";", "%3B");
+        return WireCodec.escapePercent(s, ",;");
     }
 
     private static String unesc(String s) {
-        if (s == null) return "";
-        return s.replace("%3B", ";").replace("%2C", ",").replace("%25", "%");
+        return WireCodec.unescapePercent(s, ",;");
     }
 
     private static String nz(String s) { return s == null ? "" : s; }

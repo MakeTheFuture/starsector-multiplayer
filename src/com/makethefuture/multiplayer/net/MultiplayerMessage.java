@@ -71,28 +71,6 @@ public final class MultiplayerMessage {
         return WireCodec.parseFloat(fields.get(key), def);
     }
 
-    /**
-     * 1.1.0 security: parses a float and rejects NaN / Infinity (which Float.parseFloat accepts) with
-     * NumberFormatException, so callers' existing fallbacks apply.
-     */
-    public static float parseFiniteFloat(String s) {
-        return WireCodec.parseFiniteFloat(s);
-    }
-
-    /** 1.1.0 security: parses a double and rejects NaN / Infinity with NumberFormatException. */
-    public static double parseFiniteDouble(String s) {
-        return WireCodec.parseFiniteDouble(s);
-    }
-
-    /** 1.1.0 security: finite float, or def when missing, malformed, NaN or infinite. */
-    public static float parseFiniteFloat(String s, float def) {
-        try {
-            return parseFiniteFloat(s);
-        } catch (RuntimeException e) {
-            return def;
-        }
-    }
-
     public boolean getBool(String key, boolean def) {
         String v = fields.get(key);
         if (v == null) return def;

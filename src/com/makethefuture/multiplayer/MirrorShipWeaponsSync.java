@@ -90,7 +90,7 @@ final class MirrorShipWeaponsSync {
             if (sep <= 0) continue;
             try {
                 int idx = Integer.parseInt(entry.substring(0, sep).trim());
-                float deg = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(entry.substring(sep + 1).trim());
+                float deg = com.makethefuture.multiplayer.net.WireCodec.parseFiniteFloat(entry.substring(sep + 1).trim());
                 if (idx >= 0 && !Float.isNaN(deg) && !Float.isInfinite(deg)) {
                     out.put(Integer.valueOf(idx), Float.valueOf(CombatProtocol.normalizeAngle(deg)));
                 }
@@ -109,14 +109,14 @@ final class MirrorShipWeaponsSync {
             String key = p[0].trim();
             if (key.isEmpty()) continue;
             try {
-                float h = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p[1].trim());
-                float a = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p[2].trim());
+                float h = com.makethefuture.multiplayer.net.WireCodec.parseFiniteFloat(p[1].trim());
+                float a = com.makethefuture.multiplayer.net.WireCodec.parseFiniteFloat(p[2].trim());
                 int fl = Integer.parseInt(p[3].trim());
                 MirrorShipFactory.ModuleStateData md = new MirrorShipFactory.ModuleStateData(key, MirrorShipFactory.clamp01(h), MirrorShipFactory.clamp01(a), fl);
                 if (p.length >= 6) {
                     try {
-                        md.hardFlux = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p[4].trim());
-                        md.softFlux = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(p[5].trim());
+                        md.hardFlux = com.makethefuture.multiplayer.net.WireCodec.parseFiniteFloat(p[4].trim());
+                        md.softFlux = com.makethefuture.multiplayer.net.WireCodec.parseFiniteFloat(p[5].trim());
                     } catch (NumberFormatException ignored) { log.debug("Multiplayer: ignored mirrored ship synchronization error in MirrorShipWeaponsSync"); }
                 }
                 if (p.length >= 7) md.weaponAngles = p[6].trim().replace('/', '~').replace('@', ':');
