@@ -4,12 +4,14 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.apache.log4j.Logger;
 
 import com.fs.starfarer.api.campaign.CampaignUIAPI;
+import com.fs.starfarer.api.campaign.CargoTransferHandlerAPI;
 import com.fs.starfarer.api.campaign.CoreUIAPI;
 import com.fs.starfarer.api.campaign.CoreUITabId;
 import com.fs.starfarer.api.campaign.InteractionDialogAPI;
@@ -17,6 +19,7 @@ import com.fs.starfarer.api.campaign.OptionPanelAPI;
 import com.fs.starfarer.api.campaign.TextPanelAPI;
 import com.fs.starfarer.api.campaign.econ.SubmarketAPI;
 import com.fs.starfarer.api.ui.LabelAPI;
+import com.fs.starfarer.api.ui.UIPanelAPI;
 
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.Surface;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.TabId;
@@ -157,21 +160,65 @@ public final class VanillaScreenRefreshBridge {
         return refreshed;
     }
 
+    /**
+     * CoreUIV2.getCurrentTab() returns com.fs.starfarer.ui.z. Its Cargo/Market tab
+     * (com.fs.starfarer.campaign.ui.E) owns the transfer handler (trade.F), which
+     * holds the active submarket.
+     */
+    private static Object resolveTradeTarget(CampaignUIAPI ui) {
+        if (ui == null || ui.getCore2() == null) return null;
+        CoreUIAPI core = ui.getCore2();
+        Object tab = invokeZeroArg(core, "getCurrentTab");
+        if (tab != null) {
+            Object handler = invokeZeroArg(tab, "getTransferHandler");
+            if (handler != null) return handler;
+            return tab;
+        }
+        // Platform-independent fallback through the public UI tree.
+        if (ui.getCurrentCoreTab() == CoreUITabId.CARGO) {
+            return findTransferHandler(core, new IdentityHashMap<Object, Boolean>(), 0);
+        }
+        return null;
+    }
+
+    private static Object findTransferHandler(Object node, IdentityHashMap<Object, Boolean> seen, int depth) {
+        if (node == null || depth > 24 || seen.containsKey(node)) return null;
+        seen.put(node, Boolean.TRUE);
+        if (node instanceof CargoTransferHandlerAPI) return node;
+        if (node instanceof UIPanelAPI) {
+            List<?> children = ((UIPanelAPI) node).getChildrenCopy2();
+            if (children != null) {
+                for (Object child : children) {
+                    Object hit = findTransferHandler(child, seen, depth + 1);
+                    if (hit != null) return hit;
+                }
+            }
+        }
+        return null;
+    }
+
     /** Reads the currently active SubmarketAPI from an open Market Trade screen, if any. */
     public static SubmarketAPI getActiveSubmarket(CampaignUIAPI ui) {
-        if (ui == null || ui.getCore2() == null) return null;
-        Object tab = invokeZeroArg(ui.getCore2(), "getCurrentTab");
-        if (tab == null) return null;
-        Object sub = invokeZeroArg(tab, "getSubmarketTradedWith");
+        Object target = resolveTradeTarget(ui);
+        if (target == null) return null;
+        if (target instanceof CargoTransferHandlerAPI) {
+            return ((CargoTransferHandlerAPI) target).getSubmarketTradedWith();
+        }
+        Object sub = invokeZeroArg(target, "getSubmarketTradedWith");
         return sub instanceof SubmarketAPI ? (SubmarketAPI) sub : null;
     }
 
     /** Selects a specific SubmarketAPI on an open vanilla Market Trade screen (com.fs.starfarer.campaign.ui.trade.F). */
     public static boolean selectSubmarket(CampaignUIAPI ui, SubmarketAPI submarket) {
         if (ui == null || submarket == null || ui.getCore2() == null) return false;
+        Object target = resolveTradeTarget(ui);
+        if (target == null) return false;
         Object tab = invokeZeroArg(ui.getCore2(), "getCurrentTab");
-        if (tab == null) return false;
-        return invokeOneArg(tab, "setSubmarketTradedWith", submarket);
+        if (tab != null && tab != target) {
+            // E.submarketPicked updates both the transfer handler and the visible cargo views.
+            if (invokeOneArg(tab, "submarketPicked", submarket)) return true;
+        }
+        return invokeOneArg(target, "setSubmarketTradedWith", submarket);
     }
 
     /**
@@ -290,6 +337,9 @@ public final class VanillaScreenRefreshBridge {
             "com.fs.starfarer.coreui.j",
             "com.fs.starfarer.coreui.refit.Objectsuper",
             "com.fs.starfarer.api.campaign.econ.SubmarketAPI",
+            "com.fs.starfarer.ui.z",
+            "com.fs.starfarer.campaign.ui.trade.F",
+            "com.fs.starfarer.campaign.ui.trade.return",
             "java.util.Map"
         };
         for (String name : knownReturnClasses) {

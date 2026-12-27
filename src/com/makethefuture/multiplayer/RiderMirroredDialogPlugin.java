@@ -14,6 +14,11 @@ import com.fs.starfarer.api.campaign.OptionPanelAPI;
 import com.fs.starfarer.api.campaign.SectorAPI;
 import com.fs.starfarer.api.campaign.SectorEntityToken;
 import com.fs.starfarer.api.campaign.TextPanelAPI;
+import com.fs.starfarer.api.ui.PositionAPI;
+import com.fs.starfarer.api.ui.ScrollPanelAPI;
+import com.fs.starfarer.api.ui.UIComponentAPI;
+import com.fs.starfarer.api.ui.UIPanelAPI;
+
 import com.fs.starfarer.api.campaign.econ.MarketAPI;
 import com.fs.starfarer.api.campaign.econ.SubmarketAPI;
 import com.fs.starfarer.api.campaign.rules.MemoryAPI;
@@ -47,6 +52,10 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
     private final Map<String, String> activeSuggestionTags = new LinkedHashMap<String, String>();
     private String localSelectedOptionId = null;
     private boolean sharedMarketCoreOpen = false;
+    private boolean layoutCaptured = false;
+    private float originalTextHeight;
+    private float originalYOffset;
+    private float originalOptionsHeight;
 
     public RiderMirroredDialogPlugin(DialogSnapshot initialSnapshot) {
         this.currentSnapshot = initialSnapshot;
@@ -188,14 +197,66 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
                 opts.setEnabled(opt.id, false);
             }
         }
-        if (snap.hasMarket()) {
+        int rendered = baseOptionLabels.size();
+        // Long vanilla dialogues (such as Jangala) already offer trading, and riders
+        // enter the market automatically when the Host opens it.
+        if (snap.hasMarket() && rendered < 6) {
             opts.addOption("Open Shared Market Trade", OPTION_OPEN_SHARED_MARKET,
                     safeHighlightColor(),
                     "Opens this station's live shared market screen alongside the Host and other riders.");
+            rendered++;
         }
         opts.addOption("Step out to Fleet / Refit / Cargo (Esc)", OPTION_CLOSE_TEMPORARILY,
                 new Color(180, 195, 210), "Closes this view temporarily. Pressing Esc from Fleet, Refit, or Cargo returns here.");
+        rendered++;
         dialog.setOptionOnEscape("Step out to Fleet / Refit / Cargo (Esc)", OPTION_CLOSE_TEMPORARILY);
+        fitOptionsAboveBottomBar(opts, rendered);
+    }
+
+    /**
+     * Vanilla fixes the option scroller's height when the dialogue is created.
+     * Shorten the centered text panel while keeping its top edge fixed, and give
+     * the freed space to the option scroller so every option stays above the bottom bar.
+     */
+    private void fitOptionsAboveBottomBar(OptionPanelAPI opts, int rendered) {
+        if (!(opts instanceof UIComponentAPI)) return;
+        UIComponentAPI options = (UIComponentAPI) opts;
+        UIPanelAPI parent = options.getParent();
+        for (int depth = 0; parent != null && depth < 4; depth++) {
+            if (parent instanceof ScrollPanelAPI) break;
+            parent = parent.getParent();
+        }
+        if (!(parent instanceof ScrollPanelAPI)) return;
+        PositionAPI scroller = parent.getPosition();
+        if (scroller == null) return;
+        if (!layoutCaptured) {
+            originalTextHeight = dialog.getTextHeight();
+            originalYOffset = dialog.getYOffset();
+            originalOptionsHeight = scroller.getHeight();
+            layoutCaptured = true;
+        }
+        float rowHeight = 29f;
+        float needed = rendered * rowHeight;
+        for (Object child : options instanceof UIPanelAPI
+                ? ((UIPanelAPI) options).getChildrenCopy2() : java.util.Collections.<UIComponentAPI>emptyList()) {
+            if (child instanceof com.fs.starfarer.api.ui.ButtonAPI) {
+                float h = ((UIComponentAPI) child).getHeight();
+                if (h > rowHeight) rowHeight = h;
+            }
+        }
+        needed = Math.max(needed, rendered * rowHeight);
+        if (options.getHeight() > needed) needed = options.getHeight();
+
+        float extra = Math.max(0f, needed - originalOptionsHeight);
+        float screenHeight = Global.getSettings() != null ? Global.getSettings().getScreenHeight() : 0f;
+        float minTextHeight = screenHeight > 0f ? Math.min(originalTextHeight, Math.max(100f, screenHeight * 0.15f))
+                : Math.min(originalTextHeight, 100f);
+        extra = Math.min(extra, Math.max(0f, originalTextHeight - minTextHeight));
+
+        dialog.setTextHeight(originalTextHeight - extra);
+        dialog.setYOffset(originalYOffset + extra / 2f);
+        scroller.setHeight(originalOptionsHeight + extra);
+        scroller.recompute();
     }
 
     private static Color safeHighlightColor() {

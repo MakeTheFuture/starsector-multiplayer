@@ -210,18 +210,15 @@ public final class HostDialogMirrorBridge {
                 Object btnObj = entry.getKey();
                 Object itemObj = entry.getValue();
 
-                String rawLabel = null;
+                // O$Oo.oO0000 stores the original text. ButtonAPI.getText() includes
+                // vanilla's rendered shortcut prefix ("1. "), which each client adds itself.
+                String rawLabel = extractOptionText(itemObj);
                 boolean enabled = true;
                 if (btnObj instanceof ButtonAPI) {
-                    ButtonAPI btn = (ButtonAPI) btnObj;
-                    rawLabel = btn.getText();
-                    enabled = btn.isEnabled();
+                    enabled = ((ButtonAPI) btnObj).isEnabled();
                 }
 
                 Object optionData = extractOptionData(itemObj);
-                if (rawLabel == null || rawLabel.isEmpty()) {
-                    rawLabel = extractOptionText(itemObj);
-                }
                 String tooltip = extractOptionTooltip(itemObj);
 
                 if (optionData == null) {
