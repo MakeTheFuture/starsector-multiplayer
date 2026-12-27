@@ -71,7 +71,10 @@ public final class CombatProtocol {
     /** 0.9.1: ship phase cloak is currently active. */
     public static final int F_PHASE = 1024;
 
+    /** Legacy constant kept for compatibility; CB_SHIPS now chunks by byte budget instead of dropping ships at 120. */
     public static final int MAX_SHIPS_PER_MESSAGE = 120;
+    /** Target max chars per CB_SHIPS payload chunk — well below MultiplayerProtocol.MAX_LINE_CHARS (64 KiB). */
+    public static final int MAX_CB_SHIPS_CHUNK_CHARS = 32 * 1024;
 
     private CombatProtocol() {}
 
@@ -199,6 +202,8 @@ public final class CombatProtocol {
         public int systemAmmo = -1;
         public float systemCooldown = -1f;
         public float systemReload = -1f;
+        /** 1.1.0: canonical combat key of s.getShipTarget() (empty when untargeted). */
+        public String targetKey = "";
 
         public boolean has(int f) { return (flags & f) != 0; }
         public void set(int f, boolean on) { if (on) flags |= f; else flags &= ~f; }
@@ -215,8 +220,34 @@ public final class CombatProtocol {
             s.armorGrid = armorGrid; s.firingBits = firingBits;
             s.disabledWeapons = disabledWeapons; s.disabledEngines = disabledEngines;
             s.systemAmmo = systemAmmo; s.systemCooldown = systemCooldown; s.systemReload = systemReload;
+            s.targetKey = targetKey;
             return s;
         }
+    }
+
+    private static void appendOneShip(StringBuilder sb, ShipState s) {
+        sb.append(esc(s.key)).append(',').append(s.side)
+          .append(',').append(num(s.x)).append(',').append(num(s.y)).append(',').append(num(s.facing))
+          .append(',').append(num(s.vx)).append(',').append(num(s.vy)).append(',').append(num(s.angVel))
+          .append(',').append(num(s.hull)).append(',').append(num(s.armor))
+          .append(',').append(num(s.hardFlux)).append(',').append(num(s.softFlux))
+          .append(',').append(s.flags).append(',').append(s.firing)
+          .append(',').append(num(s.aimX)).append(',').append(num(s.aimY))
+          .append(',').append(num(s.shieldFacing)).append(',').append(s.firingGroups)
+          .append(',').append(num(s.cr))
+          .append(',').append(esc(s.ammo))
+          .append(',').append(esc(s.hullOrWing))
+          .append(',').append(esc(s.modules))
+          .append(',').append(num(s.peakTime))
+          .append(',').append(esc(s.weaponAngles))
+          .append(',').append(esc(s.armorGrid))
+          .append(',').append(esc(s.firingBits))
+          .append(',').append(esc(s.disabledWeapons))
+          .append(',').append(esc(s.disabledEngines))
+          .append(',').append(s.systemAmmo)
+          .append(',').append(num(s.systemCooldown))
+          .append(',').append(num(s.systemReload))
+          .append(',').append(esc(s.targetKey));
     }
 
     public static String encodeShips(List<ShipState> list) {
@@ -225,32 +256,65 @@ public final class CombatProtocol {
         int n = 0;
         for (ShipState s : list) {
             if (s == null || s.key == null || s.key.isEmpty()) continue;
-            if (n >= MAX_SHIPS_PER_MESSAGE) break;
             if (n > 0) sb.append(';');
             n++;
-            sb.append(esc(s.key)).append(',').append(s.side)
-              .append(',').append(num(s.x)).append(',').append(num(s.y)).append(',').append(num(s.facing))
-              .append(',').append(num(s.vx)).append(',').append(num(s.vy)).append(',').append(num(s.angVel))
-              .append(',').append(num(s.hull)).append(',').append(num(s.armor))
-              .append(',').append(num(s.hardFlux)).append(',').append(num(s.softFlux))
-              .append(',').append(s.flags).append(',').append(s.firing)
-              .append(',').append(num(s.aimX)).append(',').append(num(s.aimY))
-              .append(',').append(num(s.shieldFacing)).append(',').append(s.firingGroups)
-              .append(',').append(num(s.cr))
-              .append(',').append(esc(s.ammo))
-              .append(',').append(esc(s.hullOrWing))
-              .append(',').append(esc(s.modules))
-              .append(',').append(num(s.peakTime))
-              .append(',').append(esc(s.weaponAngles))
-              .append(',').append(esc(s.armorGrid))
-              .append(',').append(esc(s.firingBits))
-              .append(',').append(esc(s.disabledWeapons))
-              .append(',').append(esc(s.disabledEngines))
-              .append(',').append(s.systemAmmo)
-              .append(',').append(num(s.systemCooldown))
-              .append(',').append(num(s.systemReload));
+            appendOneShip(sb, s);
         }
         return sb.toString();
+    }
+
+    /**
+     * Splits a battle's ship list into one or more payload chunks whose length stays within
+     * {@code maxChunkChars} (never silently truncating at 120 ships and never blowing past the
+     * 64 KiB transport line limit). Always returns at least one chunk (empty string for empty input).
+     */
+    public static List<String> encodeShipsChunked(List<ShipState> list, int maxChunkChars) {
+        int cap = Math.max(1024, maxChunkChars);
+        List<String> chunks = new ArrayList<String>();
+        if (list == null || list.isEmpty()) {
+            chunks.add("");
+            return chunks;
+        }
+        StringBuilder cur = new StringBuilder();
+        StringBuilder rec = new StringBuilder();
+        for (ShipState s : list) {
+            if (s == null || s.key == null || s.key.isEmpty()) continue;
+            rec.setLength(0);
+            appendOneShip(rec, s);
+            if (cur.length() > 0 && cur.length() + 1 + rec.length() > cap) {
+                chunks.add(cur.toString());
+                cur.setLength(0);
+            }
+            if (cur.length() > 0) cur.append(';');
+            cur.append(rec);
+        }
+        if (cur.length() > 0 || chunks.isEmpty()) {
+            chunks.add(cur.toString());
+        }
+        return chunks;
+    }
+
+    /** Builds one or more CB_SHIPS messages chunked safely below MultiplayerProtocol.MAX_LINE_CHARS. */
+    public static List<MultiplayerMessage> shipsMessages(String battleId, String fromPeerId, long epoch,
+                                                         int dpUsed, boolean fastForward, long timestampMs,
+                                                         List<ShipState> ships) {
+        List<String> chunks = encodeShipsChunked(ships, MAX_CB_SHIPS_CHUNK_CHARS);
+        List<MultiplayerMessage> out = new ArrayList<MultiplayerMessage>(chunks.size());
+        int total = chunks.size();
+        for (int i = 0; i < total; i++) {
+            MultiplayerMessage m = msg(CB_SHIPS, battleId)
+                    .put("from", fromPeerId == null ? "" : fromPeerId)
+                    .put("ep", epoch)
+                    .put("dpUsed", dpUsed)
+                    .put("ff", fastForward)
+                    .put("t", timestampMs)
+                    .put("s", chunks.get(i));
+            if (total > 1) {
+                m.put("ci", i).put("cn", total);
+            }
+            out.add(m);
+        }
+        return out;
     }
 
     public static List<ShipState> decodeShips(String text) {
@@ -293,8 +357,8 @@ public final class CombatProtocol {
             }
             if (p.size() >= 30) s.systemCooldown = flt(p.get(29), -1f);
             if (p.size() >= 31) s.systemReload = flt(p.get(30), -1f);
+            if (p.size() >= 32) s.targetKey = un(p.get(31));
             out.add(s);
-            if (out.size() >= MAX_SHIPS_PER_MESSAGE) break;
         }
         return out;
     }
@@ -720,6 +784,45 @@ public final class CombatProtocol {
      * 180 degrees, and flips aim coordinates, while preserving angular velocity (invariant under
      * proper 180-degree rotation).
      */
+    /**
+     * Pure: rotates child-module turret angles (field 6, encoded as idx@deg/idx@deg) by 180 degrees
+     * inside an encoded ShipState.modules string while preserving all other module fields untouched.
+     */
+    public static String rotateModuleWeaponAngles180(String rawModules) {
+        if (rawModules == null || rawModules.isEmpty()) return "";
+        String[] recs = rawModules.split("~", -1);
+        StringBuilder out = new StringBuilder(rawModules.length());
+        for (int r = 0; r < recs.length; r++) {
+            if (r > 0) out.append('~');
+            String rec = recs[r];
+            if (rec.isEmpty()) continue;
+            String[] f = rec.split(":", -1);
+            if (f.length > 6 && !f[6].isEmpty()) {
+                StringBuilder rot = new StringBuilder(f[6].length());
+                for (String entry : f[6].split("/")) {
+                    int sep = entry.indexOf('@');
+                    if (sep <= 0) continue;
+                    String idx = entry.substring(0, sep).trim();
+                    if (idx.isEmpty()) continue;
+                    try {
+                        float deg = com.makethefuture.multiplayer.net.MultiplayerMessage.parseFiniteFloat(entry.substring(sep + 1).trim());
+                        int rotated = Math.round(normalizeAngle(deg + 180f)) % 360;
+                        if (rot.length() > 0) rot.append('/');
+                        rot.append(idx).append('@').append(rotated);
+                    } catch (NumberFormatException ignored) {}
+                }
+                f[6] = rot.toString();
+                for (int i = 0; i < f.length; i++) {
+                    if (i > 0) out.append(':');
+                    out.append(f[i]);
+                }
+            } else {
+                out.append(rec);
+            }
+        }
+        return out.toString();
+    }
+
     public static ShipState mirrorPvpState(ShipState in) {
         ShipState out = in.copy();
         out.x = -in.x;
@@ -731,6 +834,7 @@ public final class CombatProtocol {
         out.aimX = -in.aimX;
         out.aimY = -in.aimY;
         out.weaponAngles = rotateWeaponAngles180(in.weaponAngles);
+        out.modules = rotateModuleWeaponAngles180(in.modules);
         return out;
     }
 

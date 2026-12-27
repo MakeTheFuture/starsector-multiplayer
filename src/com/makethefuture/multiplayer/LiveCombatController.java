@@ -896,9 +896,12 @@ public final class LiveCombatController {
             long senderT = m.getLong("t", 0L);
             shipsUpdateSerial++;
             boolean fromAuth = isAuthorityShipPacket(authority, fromPeer, battleAuthorityPeerId);
+            int chunkIndex = m.getInt("ci", 0);
             if (fromAuth && !decoded.isEmpty()) {
                 hasReceivedAuthorityShips = true;
-                latestAuthorityEnemyKeys.clear();
+                if (chunkIndex <= 0) {
+                    latestAuthorityEnemyKeys.clear();
+                }
             }
             for (ShipState s : decoded) {
                 if (s == null || s.key == null || s.key.isEmpty()) continue;

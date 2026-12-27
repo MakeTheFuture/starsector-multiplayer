@@ -20,8 +20,8 @@ import com.makethefuture.multiplayer.net.CombatProtocol.ShipState;
  * the local frame and the rotation stays exact.
  */
 public final class CombatInterpolationBuffer {
-    public static final long RENDER_DELAY_MS = 100L;
-    public static final long MAX_EXTRAPOLATION_MS = 150L;
+    public static final long RENDER_DELAY_MS = 25L;
+    public static final long MAX_EXTRAPOLATION_MS = 120L;
     private static final int MAX_SAMPLES = 12;
     private static final long STALE_MS = 5000L;
     private static final float OFFSET_SMOOTHING = 0.1f;
@@ -98,7 +98,8 @@ public final class CombatInterpolationBuffer {
         }
         if (renderT >= last.t) {
             double extraMs = Math.min(MAX_EXTRAPOLATION_MS, renderT - last.t);
-            float dt = (float) (extraMs / 1000.0);
+            double effectiveMs = extraMs <= 60.0 ? extraMs : 60.0 + (extraMs - 60.0) * 0.65;
+            float dt = (float) (effectiveMs / 1000.0);
             set(out, last.x + last.vx * dt, last.y + last.vy * dt,
                     normalizeAngle(last.facing + last.angVel * dt), last.vx, last.vy, last.angVel);
             return out;
@@ -107,9 +108,10 @@ public final class CombatInterpolationBuffer {
             Sample a = arr[i], b = arr[i + 1];
             if (renderT >= a.t && renderT <= b.t) {
                 float alpha = b.t == a.t ? 1f : (float) ((renderT - a.t) / (double) (b.t - a.t));
-                float e = smoothstep(alpha);
-                set(out, lerp(a.x, b.x, e), lerp(a.y, b.y, e), lerpAngle(a.facing, b.facing, e),
-                        lerp(a.vx, b.vx, e), lerp(a.vy, b.vy, e), lerp(a.angVel, b.angVel, e));
+                if (alpha < 0f) alpha = 0f;
+                if (alpha > 1f) alpha = 1f;
+                set(out, lerp(a.x, b.x, alpha), lerp(a.y, b.y, alpha), lerpAngle(a.facing, b.facing, alpha),
+                        lerp(a.vx, b.vx, alpha), lerp(a.vy, b.vy, alpha), lerp(a.angVel, b.angVel, alpha));
                 return out;
             }
         }

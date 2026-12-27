@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.log4j.Logger;
 import org.lwjgl.util.vector.Vector2f;
@@ -17,7 +18,10 @@ import com.fs.starfarer.api.SettingsAPI;
 import com.fs.starfarer.api.characters.FullName;
 import com.fs.starfarer.api.characters.MutableCharacterStatsAPI;
 import com.fs.starfarer.api.characters.PersonAPI;
+import com.fs.starfarer.api.combat.AmmoTrackerAPI;
 import com.fs.starfarer.api.combat.ArmorGridAPI;
+import com.fs.starfarer.api.combat.FighterLaunchBayAPI;
+import com.fs.starfarer.api.combat.FighterWingAPI;
 import com.fs.starfarer.api.combat.CombatEngineAPI;
 import com.fs.starfarer.api.combat.CombatFleetManagerAPI;
 import com.fs.starfarer.api.combat.DamageType;
@@ -154,6 +158,8 @@ public final class MirrorShipFactory {
         default void applyDisabledWeapons(String disabledBits) {}
         default void applyDisabledEngines(String disabledBits) {}
         default void applySystemCharges(int ammo, float cooldownRemaining, float reloadProgress) {}
+        /** 1.1.0: resolves and assigns the ship's combat target (R-target) before system activation. */
+        default void setShipTarget(String targetKey) {}
         void setFlux(float hardFlux, float currFlux);
         void setRetreating(boolean retreating);
         void applyShield(boolean on, float shieldFacing);
@@ -174,6 +180,11 @@ public final class MirrorShipFactory {
     /** Spawner callback for dynamically spawning launched F_FIGHTER wings/drones on the receiver. */
     public interface FighterSpawner {
         ShipAdapter spawnFighter(ShipState st, int localSide);
+    }
+
+    /** Resolver callback mapping a canonical combat ship key to a local ShipAPI target. */
+    public interface ShipTargetResolver {
+        ShipAPI resolveTarget(String targetKey);
     }
 
     // ------------------------------------------------------------------ pure codecs (tested in LoopbackProtocolTest)
@@ -387,6 +398,10 @@ public final class MirrorShipFactory {
 
         ship.applyShield(st.has(CombatProtocol.F_SHIELD), st.shieldFacing);
         ship.applyPhaseCloak(st.has(CombatProtocol.F_PHASE));
+        // Apply shipTarget and system charges BEFORE applySystem so target-requiring and charge-based
+        // systems (e.g. Entropy Amplifier, Target Feed, Interdictor Array) never fail activation.
+        ship.setShipTarget(st.targetKey);
+        ship.applySystemCharges(st.systemAmmo, st.systemCooldown, st.systemReload);
         ship.applySystem(st.has(CombatProtocol.F_SYSTEM));
         ship.setAim(st.aimX, st.aimY);
         ship.applyOverload(st.has(CombatProtocol.F_OVERLOADED));
@@ -399,10 +414,14 @@ public final class MirrorShipFactory {
         float rightSpeed = st.vx * rx + st.vy * ry;
         ship.applyThrusters(fwdSpeed, rightSpeed, st.angVel);
 
-        // Apply missile / limited ammo BEFORE firing so mirrored salvos never stall at 0 ammo.
-        if (st.ammo != null && !st.ammo.isEmpty()) {
-            for (Map.Entry<Integer, Integer> e : parseAmmo(st.ammo).entrySet()) {
-                ship.setWeaponAmmo(e.getKey().intValue(), e.getValue().intValue());
+        // Apply positive synced ammo BEFORE firing so reloaded weapons can fire, and clamp empty (0)
+        // weapons AFTER firing so a final shot from 1->0 can still fire once without phantom refills.
+        Map<Integer, Integer> parsedAmmo = (st.ammo != null && !st.ammo.isEmpty()) ? parseAmmo(st.ammo) : null;
+        if (parsedAmmo != null) {
+            for (Map.Entry<Integer, Integer> e : parsedAmmo.entrySet()) {
+                if (e.getValue().intValue() > 0) {
+                    ship.setWeaponAmmo(e.getKey().intValue(), e.getValue().intValue());
+                }
             }
         }
 
@@ -414,9 +433,15 @@ public final class MirrorShipFactory {
         }
 
         ship.applyWeaponFiringBits(st.firingBits, st.firing, st.firingGroups);
+        if (parsedAmmo != null) {
+            for (Map.Entry<Integer, Integer> e : parsedAmmo.entrySet()) {
+                if (e.getValue().intValue() <= 0) {
+                    ship.setWeaponAmmo(e.getKey().intValue(), 0);
+                }
+            }
+        }
         ship.applyDisabledWeapons(st.disabledWeapons);
         ship.applyDisabledEngines(st.disabledEngines);
-        ship.applySystemCharges(st.systemAmmo, st.systemCooldown, st.systemReload);
 
         // Multi-module child ship states (stations, dreadnoughts, modded multi-module capitals).
         if (st.modules != null && !st.modules.isEmpty()) {
@@ -447,16 +472,17 @@ public final class MirrorShipFactory {
     private static void applyKinematics(ShipState st, ShipAdapter ship) {
         float px = ship.getX(), py = ship.getY();
         float dx = st.x - px, dy = st.y - py;
+        float distSq = dx * dx + dy * dy;
         boolean smooth = Boolean.TRUE.equals(smoothMotionFlag.get());
         float snap = smooth ? SMOOTH_SNAP_DISTANCE : 400f;
-        if (dx * dx + dy * dy > snap * snap) ship.setPosition(st.x, st.y);
-        else ship.setPosition(px + dx * (smooth ? 0.35f : 0.5f), py + dy * (smooth ? 0.35f : 0.5f));
+        if (distSq > snap * snap || distSq < 1f) ship.setPosition(st.x, st.y);
+        else ship.setPosition(px + dx * (smooth ? 0.75f : 0.85f), py + dy * (smooth ? 0.75f : 0.85f));
         if (smooth) {
             float cur = ship.getFacing();
             float d = st.facing - cur;
             while (d > 180f) d -= 360f;
             while (d < -180f) d += 360f;
-            ship.setFacing(Math.abs(d) > 120f ? st.facing : cur + d * 0.4f);
+            ship.setFacing((Math.abs(d) > 45f || Math.abs(d) < 0.25f) ? st.facing : cur + d * 0.75f);
         } else {
             ship.setFacing(st.facing);
         }
@@ -821,6 +847,7 @@ public final class MirrorShipFactory {
         }
         if (s != null) {
             applySpawnedShipInit(rs, wrapShip(s, engine), localSide);
+            suppressMirroredCarrierLaunchBays(s, engine, null);
             try {
                 s.setControlsLocked(false);
                 if (s.getFluxTracker() != null && s.getFluxTracker().isOverloaded()) {
@@ -888,6 +915,11 @@ public final class MirrorShipFactory {
      * moderate errors: the ship eases toward the target, and only jumps above SMOOTH_SNAP_DISTANCE are teleported.
      */
     public static void applyShipStateToGame(CombatEngineAPI engine, ShipState st, ShipAPI s, int localSide, boolean smoothMotion) {
+        applyShipStateToGame(engine, st, s, localSide, smoothMotion, null);
+    }
+
+    public static void applyShipStateToGame(CombatEngineAPI engine, ShipState st, ShipAPI s, int localSide,
+                                            boolean smoothMotion, ShipTargetResolver targetResolver) {
         if (st == null || s == null) return;
         try {
             FleetMemberAPI fm = s.getFleetMember();
@@ -904,14 +936,14 @@ public final class MirrorShipFactory {
         smoothMotionFlag.set(Boolean.valueOf(smoothMotion));
         try {
             if (st != null && st.has(CombatProtocol.F_ALIVE) && !st.has(CombatProtocol.F_DESTROYED) && !st.has(CombatProtocol.F_DISABLED)) { enableMirrorHullDeathGuard(s); }
-        applyShipState(st, wrapShip(s, engine), localSide);
+            applyShipState(st, wrapShip(s, engine, targetResolver), localSide);
         } finally {
             smoothMotionFlag.set(Boolean.FALSE);
         }
     }
 
     private static final ThreadLocal<Boolean> smoothMotionFlag = new ThreadLocal<Boolean>();
-    public static final float SMOOTH_SNAP_DISTANCE = 1500f;
+    public static final float SMOOTH_SNAP_DISTANCE = 200f;
 
     public static void applyShipStateToGame(CombatEngineAPI engine, ShipState st, ShipAPI s, int localSide) {
         if (st == null || s == null) return;
@@ -1079,6 +1111,10 @@ public final class MirrorShipFactory {
     }
 
     private static ShipAdapter wrapShip(final ShipAPI s, final CombatEngineAPI engine) {
+        return wrapShip(s, engine, null);
+    }
+
+    private static ShipAdapter wrapShip(final ShipAPI s, final CombatEngineAPI engine, final ShipTargetResolver targetResolver) {
         return new ShipAdapter() {
             @Override public boolean isAlive() { return s.isAlive(); }
             @Override public boolean isHulk() { return s.isHulk(); }
@@ -1157,6 +1193,15 @@ public final class MirrorShipFactory {
             @Override public void applySystemCharges(int ammo, float cooldownRemaining, float reloadProgress) {
                 applySystemChargesToShip(s, ammo, cooldownRemaining, reloadProgress);
             }
+            @Override public void setShipTarget(String targetKey) {
+                if (targetResolver == null) return;
+                try {
+                    ShipAPI resolved = (targetKey == null || targetKey.isEmpty()) ? null : targetResolver.resolveTarget(targetKey);
+                    if (s.getShipTarget() != resolved) {
+                        s.setShipTarget(resolved);
+                    }
+                } catch (RuntimeException ignored) {}
+            }
             @Override public void setFlux(float hardFlux, float currFlux) {
                 try {
                     s.getFluxTracker().setHardFlux(hardFlux);
@@ -1234,6 +1279,12 @@ public final class MirrorShipFactory {
                     if (w != null && w.usesAmmo()) {
                         int clamped = Math.max(0, Math.min(w.getMaxAmmo(), ammo));
                         if (w.getAmmo() != clamped) w.setAmmo(clamped);
+                        if (clamped == 0) {
+                            AmmoTrackerAPI tracker = w.getAmmoTracker();
+                            if (tracker != null && tracker.getReloadProgress() > 0f) {
+                                tracker.setReloadProgress(0f);
+                            }
+                        }
                     }
                 } catch (RuntimeException ignored) {}
             }
@@ -1648,42 +1699,62 @@ public final class MirrorShipFactory {
         return new String(out, 0, end);
     }
 
-    /** Pure: true when tiny residual cooldown jitter between 20Hz ticks would swallow a synced weapon shot. */
+    /**
+     * Pure (Vanilla Combat Parity): mirrored weapons must NEVER have their remaining cooldown wiped.
+     * Clearing up to 45% cooldown on 20 Hz ticks inflated Autocannon/Needler/Chaingun DPS by +22%..+82%.
+     * Holding setForceFireOneFrame(true) lets Starsector's native 60 FPS cooldown advance identically to vanilla.
+     */
     public static boolean shouldClearMirrorCooldown(float cooldownRemaining, float cooldownTotal) {
-        if (cooldownRemaining <= 0f || Float.isNaN(cooldownRemaining)) return false;
-        float cap = cooldownTotal > 0f ? Math.min(0.18f, cooldownTotal * 0.45f) : 0.12f;
-        return cooldownRemaining <= cap;
+        return false;
     }
 
     /**
-     * Pure: beam weapons (continuous and burst beams) must NEVER have their cooldown cleared on mirrored
-     * ships, because restarting a beam between 20 Hz ticks causes vanilla's beam extension animation to
-     * repeatedly re-ignite from the barrel. Holding setForceFireOneFrame(true) keeps beams vanilla-smooth.
+     * Pure (Vanilla Combat Parity): neither beam nor non-beam weapons ever clear cooldown on mirrored ships.
+     * Beam weapons stay continuously lit via setForceFireOneFrame(true) without re-igniting from the barrel,
+     * and non-beam weapons fire at their exact vanilla rate.
      */
     public static boolean shouldClearMirrorCooldownForWeapon(boolean isBeam, float cooldownRemaining, float cooldownTotal) {
-        if (isBeam) return false;
-        return shouldClearMirrorCooldown(cooldownRemaining, cooldownTotal);
+        return false;
+    }
+
+    /** Pure (Vanilla Combat Parity): ammo-limited weapons at 0 ammo must never receive phantom refills or fire. */
+    public static boolean shouldAllowMirroredWeaponFire(boolean usesAmmo, int currentAmmo) {
+        return !usesAmmo || currentAmmo > 0;
+    }
+
+    /** Pure action for syncing EMP weapon/engine disabled state without permanently disabling components. */
+    public enum DisabledAction { NONE, DISABLE_TEMP, REPAIR }
+
+    /** Pure: maps authoritative disabled bit + local disabled state to a non-permanent EMP action. */
+    public static DisabledAction resolveDisabledAction(boolean wantDisabled, boolean currentlyDisabled, boolean permanentlyDisabled) {
+        if (wantDisabled && !currentlyDisabled) return DisabledAction.DISABLE_TEMP;
+        if (!wantDisabled && currentlyDisabled && !permanentlyDisabled) return DisabledAction.REPAIR;
+        return DisabledAction.NONE;
     }
 
     /**
      * Pure: smoothly slews a mirrored turret toward its latest 20 Hz synced angle across 60 Hz frames
-     * using shortest-arc interpolation so sweeping laser beams glide smoothly instead of stepping.
+     * using shortest-arc interpolation with tight convergence to minimize aim lag while keeping sweeping
+     * laser beams smooth.
      */
     public static float smoothMirroredWeaponAngle(float currentAngle, float targetAngle) {
         if (!Float.isFinite(currentAngle) || !Float.isFinite(targetAngle)) return targetAngle;
         float diff = ((targetAngle - currentAngle) % 360f + 540f) % 360f - 180f;
-        if (Math.abs(diff) <= 0.15f || Math.abs(diff) >= 90f) return targetAngle;
-        return ((currentAngle + diff * 0.45f) % 360f + 360f) % 360f;
+        if (Math.abs(diff) <= 0.25f || Math.abs(diff) >= 45f) return targetAngle;
+        return ((currentAngle + diff * 0.75f) % 360f + 360f) % 360f;
     }
 
-    /** Forces a mirrored weapon to visibly fire this frame without being suppressed by cooldown jitter, 0-ammo, or flux cap. */
+    /**
+     * Commands a mirrored weapon to fire this frame using Starsector's native cooldown and ammo rules:
+     * never wipes remaining cooldown and never injects phantom ammo into empty launchers.
+     */
     static void forceFireMirroredWeapon(ShipAPI s, WeaponAPI w) {
         if (s == null || w == null) return;
         try {
-            w.setForceNoFireOneFrame(false);
-            if (w.usesAmmo() && w.getAmmo() <= 0) {
-                w.setAmmo(1);
+            if (!shouldAllowMirroredWeaponFire(w.usesAmmo(), w.getAmmo())) {
+                return;
             }
+            w.setForceNoFireOneFrame(false);
             if (s.getFluxTracker() != null && !s.getFluxTracker().isOverloaded() && !s.getFluxTracker().isVenting()) {
                 float mf = s.getFluxTracker().getMaxFlux();
                 float cost = w.getFluxCostToFire();
@@ -1695,10 +1766,75 @@ public final class MirrorShipFactory {
                     s.getFluxTracker().setCurrFlux(targetCurr);
                 }
             }
-            if (shouldClearMirrorCooldownForWeapon(w.isBeam(), w.getCooldownRemaining(), w.getCooldown())) {
-                w.setRemainingCooldownTo(0f);
-            }
             w.setForceFireOneFrame(true);
+        } catch (RuntimeException ignored) {}
+    }
+
+    /**
+     * Suppresses autonomous local fighter/drone wing launching on a mirrored carrier so only the
+     * authoritative peer spawns fighters and syncs them as F_FIGHTER mirrors (prevents 2x wings).
+     */
+    public static void suppressMirroredCarrierLaunchBays(ShipAPI s, CombatEngineAPI engine, Set<ShipAPI> protectedRemoteFighters) {
+        if (s == null || s.isFighter()) return;
+        try {
+            if (!s.hasLaunchBays() && (s.getAllWings() == null || s.getAllWings().isEmpty())) return;
+            s.setPullBackFighters(true);
+            s.setFighterTimeBeforeRefit(999999f);
+            List<FighterLaunchBayAPI> bays = s.getLaunchBaysCopy();
+            if (bays != null) {
+                for (FighterLaunchBayAPI bay : bays) {
+                    if (bay == null) continue;
+                    bay.setCurrRate(0f);
+                    bay.setFastReplacements(0);
+                    bay.setExtraDeployments(0);
+                    bay.setExtraDeploymentLimit(0);
+                    bay.setExtraDuration(0f);
+                    suppressLocalWingMembers(bay.getWing(), engine, protectedRemoteFighters);
+                }
+            }
+            List<FighterWingAPI> wings = s.getAllWings();
+            if (wings != null) {
+                for (FighterWingAPI wing : wings) {
+                    suppressLocalWingMembers(wing, engine, protectedRemoteFighters);
+                }
+            }
+        } catch (RuntimeException ignored) {}
+    }
+
+    private static void suppressLocalWingMembers(FighterWingAPI wing, CombatEngineAPI engine, Set<ShipAPI> protectedRemoteFighters) {
+        if (wing == null) return;
+        try {
+            List<ShipAPI> members = wing.getWingMembers();
+            if (members != null && !members.isEmpty()) {
+                for (ShipAPI fm : new ArrayList<ShipAPI>(members)) {
+                    if (fm == null) continue;
+                    if (protectedRemoteFighters != null && protectedRemoteFighters.contains(fm)) continue;
+                    try { wing.removeMember(fm); } catch (RuntimeException ignored) {}
+                    if (engine != null) {
+                        try { engine.removeEntity(fm); } catch (RuntimeException ignored) {}
+                    }
+                }
+            }
+            if (wing.getReturning() != null && !wing.getReturning().isEmpty()) {
+                try { wing.getReturning().clear(); } catch (RuntimeException ignored) {}
+            }
+        } catch (RuntimeException ignored) {}
+    }
+
+    /** Restores normal launch bay operation when a mirrored carrier is released back to local AI on peer disconnect. */
+    public static void restoreCarrierLaunchBays(ShipAPI s) {
+        if (s == null || s.isFighter()) return;
+        try {
+            if (!s.hasLaunchBays()) return;
+            s.setPullBackFighters(false);
+            s.setFighterTimeBeforeRefit(0f);
+            List<FighterLaunchBayAPI> bays = s.getLaunchBaysCopy();
+            if (bays != null) {
+                for (FighterLaunchBayAPI bay : bays) {
+                    if (bay == null) continue;
+                    if (bay.getCurrRate() <= 0f) bay.setCurrRate(1f);
+                }
+            }
         } catch (RuntimeException ignored) {}
     }
 
@@ -1782,9 +1918,9 @@ public final class MirrorShipFactory {
                 WeaponAPI w = ws.get(i);
                 if (w == null) continue;
                 boolean want = bitAt(bits, i);
-                boolean cur = w.isDisabled() || w.isPermanentlyDisabled();
-                if (want && !cur) w.disable(true);
-                else if (!want && cur && !w.isPermanentlyDisabled()) w.repair();
+                DisabledAction act = resolveDisabledAction(want, w.isDisabled() || w.isPermanentlyDisabled(), w.isPermanentlyDisabled());
+                if (act == DisabledAction.DISABLE_TEMP) w.disable(false);
+                else if (act == DisabledAction.REPAIR) w.repair();
             }
         } catch (RuntimeException ignored) {}
     }
@@ -1799,9 +1935,9 @@ public final class MirrorShipFactory {
                 ShipEngineAPI e = es.get(i);
                 if (e == null) continue;
                 boolean want = bitAt(bits, i);
-                boolean cur = e.isDisabled() || e.isPermanentlyDisabled();
-                if (want && !cur) e.disable(true);
-                else if (!want && cur && !e.isPermanentlyDisabled()) e.repair();
+                DisabledAction act = resolveDisabledAction(want, e.isDisabled() || e.isPermanentlyDisabled(), e.isPermanentlyDisabled());
+                if (act == DisabledAction.DISABLE_TEMP) e.disable(false);
+                else if (act == DisabledAction.REPAIR) e.repair();
             }
         } catch (RuntimeException ignored) {}
     }
@@ -1846,13 +1982,13 @@ public final class MirrorShipFactory {
                         WeaponAPI w = ws.get(idx);
                         if (w != null && !w.isDecorative()) {
                             w.setSuspendAutomaticTurning(true);
-                            w.setCurrAngle(e.getValue().floatValue());
+                            w.setCurrAngle(smoothMirroredWeaponAngle(w.getCurrAngle(), e.getValue().floatValue()));
                         }
                     }
                 }
                 for (int i = 0; i < ws.size(); i++) {
                     WeaponAPI w = ws.get(i);
-                    if (w != null && bitAt(mod.firingBits, i)) w.setForceFireOneFrame(true);
+                    if (w != null && bitAt(mod.firingBits, i)) forceFireMirroredWeapon(target, w);
                 }
             }
         } catch (RuntimeException ignored) {}

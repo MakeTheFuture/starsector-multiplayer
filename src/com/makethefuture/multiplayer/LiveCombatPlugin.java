@@ -70,6 +70,8 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     private final Map<String, Integer> missingLocalBroadcastsLeft = new LinkedHashMap<String, Integer>();
     private final Map<String, ShipState> missingLocalTerminalStates = new LinkedHashMap<String, ShipState>();
     private final Map<String, Long> mirroredFighterLastSeenMs = new LinkedHashMap<String, Long>();
+    /** Per-ship 60 Hz latch for brief/instant ship system activations between 20 Hz CB_SHIPS ticks. */
+    private final Set<String> latchedSystemActiveKeys = new HashSet<String>();
     private final Map<String, String> latchedFiringBitsByKey = new LinkedHashMap<String, String>();
     private long lastBlockedTransferNoticeMs = 0L;
     private ShipAPI lastObservedPlayerShip = null;
@@ -461,12 +463,59 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
 
     private ShipState capture(ShipAPI s, LiveCombatController c) {
         ShipState raw = MirrorShipFactory.captureShipState(s, keyOf(s), authoritySide(s, c), s == engine.getPlayerShip());
+        try {
+            ShipAPI tgt = s.getShipTarget();
+            if (tgt != null) {
+                raw.targetKey = keyOf(tgt);
+            }
+        } catch (RuntimeException ignored) {}
         return CombatProtocol.transformPvpState(raw, needsPvpFrameRotation(c));
+    }
+
+    /**
+     * Pure (Vanilla Combat Parity): resolves whether a fighter is locally authoritative.
+     * A fighter ALWAYS inherits authority from its source carrier so a Co-op Host never echoes
+     * a Joiner/Rider carrier's fighters back in an echo loop, and a Joiner always owns its own
+     * carrier's launched wings even when fighter.getFleetMember() is null.
+     */
+    public static boolean isFighterLocallyControlled(boolean isRemoteControlled,
+                                                     boolean hasSourceCarrier,
+                                                     boolean sourceCarrierRemoteControlled,
+                                                     boolean sourceCarrierLocallyControlled,
+                                                     boolean fallbackLocallyControlled) {
+        if (isRemoteControlled) return false;
+        if (hasSourceCarrier) {
+            if (sourceCarrierRemoteControlled) return false;
+            return sourceCarrierLocallyControlled;
+        }
+        return fallbackLocallyControlled;
+    }
+
+    private static ShipAPI resolveFighterSourceShip(ShipAPI fighter) {
+        if (fighter == null || !fighter.isFighter()) return null;
+        try {
+            com.fs.starfarer.api.combat.FighterWingAPI wing = fighter.getWing();
+            if (wing == null) return null;
+            ShipAPI src = wing.getSourceShip();
+            if (src != null) return src;
+            com.fs.starfarer.api.combat.FighterLaunchBayAPI bay = wing.getSource();
+            return bay != null ? bay.getShip() : null;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     /** True if this game decides what this ship does (so it sends it). */
     private boolean locallyControlled(ShipAPI s, LiveCombatController c) {
         if (remoteControlled.contains(s)) return false;
+        if (s.isFighter()) {
+            ShipAPI carrier = resolveFighterSourceShip(s);
+            if (carrier != null && carrier != s) {
+                boolean carrierRemote = remoteControlled.contains(carrier);
+                boolean carrierLocal = !carrierRemote && locallyControlled(carrier, c);
+                return isFighterLocallyControlled(false, true, carrierRemote, carrierLocal, false);
+            }
+        }
         try {
             MultiplayerSession ps = MultiplayerSession.get();
             if (parityActive(c, ps) && !s.isFighter()) {
@@ -580,6 +629,9 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                                 if (MirrorShipFactory.bitAt(captured.firingBits, wi)) captured.firing |= (1 << wi);
                             }
                         }
+                        if (latchedSystemActiveKeys.remove(k)) {
+                            captured.set(CombatProtocol.F_SYSTEM, true);
+                        }
                         lastSentLocalState.put(k, captured);
                         out.add(captured);
                     }
@@ -589,11 +641,11 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 int myDpUsed = Math.round(localDp);
                 c.updateLocalDpUsed(myDpUsed);
                 initialScanDone = true;
-                session.send(CombatProtocol.msg(CombatProtocol.CB_SHIPS, c.getBattleId())
-                        .put("from", session.getLocalPeerId()).put("ep", c.getBattleEpoch())
-                        .put("dpUsed", myDpUsed)
-                        .put("ff", c.isLocalCombatSpeedVote())
-                        .put("t", now).put("s", CombatProtocol.encodeShips(out)));
+                for (com.makethefuture.multiplayer.net.MultiplayerMessage chunkMsg : CombatProtocol.shipsMessages(
+                        c.getBattleId(), session.getLocalPeerId(), c.getBattleEpoch(),
+                        myDpUsed, c.isLocalCombatSpeedVote(), now, out)) {
+                    session.send(chunkMsg);
+                }
             }
             if (c.partnerLeft() || !session.isLinked()) {
                 releaseRemoteShips();
@@ -1220,7 +1272,13 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 }
             } catch (RuntimeException ignored) {}
             try {
-                MirrorShipFactory.applyShipStateToGame(engine, st, s, localSide, true);
+                MirrorShipFactory.suppressMirroredCarrierLaunchBays(s, engine, remoteControlled);
+                MirrorShipFactory.applyShipStateToGame(engine, st, s, localSide, true,
+                        new MirrorShipFactory.ShipTargetResolver() {
+                            @Override public ShipAPI resolveTarget(String targetKey) {
+                                return resolveShipByKey(targetKey);
+                            }
+                        });
             } catch (RuntimeException e) {
                 // keep the battle running
             }
@@ -1284,11 +1342,26 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         return !seenLocal && !handedToRemotePilot;
     }
 
+    private ShipAPI resolveShipByKey(String key) {
+        if (key == null || key.isEmpty()) return null;
+        ShipAPI found = byKey.get(key);
+        if (found != null && found.isAlive() && !found.isHulk()) return found;
+        if (engine == null) return null;
+        try {
+            for (ShipAPI o : engine.getShips()) {
+                if (o == null || !o.isAlive() || o.isHulk()) continue;
+                if (key.equals(keyOf(o))) return o;
+            }
+        } catch (RuntimeException ignored) {}
+        return null;
+    }
+
     private void handShipBackToNativeAi(ShipAPI s) {
         if (s == null) return;
         try {
             MirrorShipFactory.clearSpuriousMalfunctionSuppression(s);
-                    MirrorShipFactory.clearMirrorHullDeathGuard(s);
+            MirrorShipFactory.clearMirrorHullDeathGuard(s);
+            MirrorShipFactory.restoreCarrierLaunchBays(s);
             if (s.getAllWeapons() != null) {
                 for (com.fs.starfarer.api.combat.WeaponAPI w : s.getAllWeapons()) {
                     if (w != null) w.setSuspendAutomaticTurning(false);
@@ -1348,6 +1421,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 if (s != null) {
                     MirrorShipFactory.clearSpuriousMalfunctionSuppression(s);
                     MirrorShipFactory.clearMirrorHullDeathGuard(s);
+                    MirrorShipFactory.restoreCarrierLaunchBays(s);
                     if (s.getAllWeapons() != null) {
                         for (com.fs.starfarer.api.combat.WeaponAPI w : s.getAllWeapons()) {
                             if (w != null) w.setSuspendAutomaticTurning(false);
@@ -1961,17 +2035,26 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         return false;
     }
 
-    /** Every-frame weapon firing latch so rapid-fire ballistic/energy shots between 50ms sync ticks are never missed. */
+    /** Pure: true when a ship system is active, charging up, or on and should be latched for the next 20 Hz CB_SHIPS tick. */
+    public static boolean shouldLatchSystemActive(boolean isActive, boolean isOn, boolean isChargeup) {
+        return isActive || isOn || isChargeup;
+    }
+
+    /** Every-frame weapon firing & ship-system latch so rapid shots and instant systems between 50ms ticks are never missed. */
     private void latchLocalWeaponFiring(LiveCombatController c) {
         if (engine == null || c == null) return;
         try {
             for (ShipAPI s : engine.getShips()) {
                 if (s == null || s.isShuttlePod() || s.getParentStation() != null || s.isStationModule()) continue;
                 if (!locallyControlled(s, c)) continue;
+                String k = keyOf(s);
                 String bits = MirrorShipFactory.captureFiringBits(s);
                 if (bits != null && !bits.isEmpty()) {
-                    String k = keyOf(s);
                     latchedFiringBitsByKey.put(k, MirrorShipFactory.mergeFiringBits(latchedFiringBitsByKey.get(k), bits));
+                }
+                com.fs.starfarer.api.combat.ShipSystemAPI sys = s.getSystem();
+                if (sys != null && shouldLatchSystemActive(sys.isActive(), sys.isOn(), sys.isChargeup())) {
+                    latchedSystemActiveKeys.add(k);
                 }
             }
         } catch (RuntimeException ignored) {}
@@ -1985,6 +2068,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 s.setShipAI(new RemoteMirrorShipAI());
             }
             s.setHoldFire(false);
+            MirrorShipFactory.suppressMirroredCarrierLaunchBays(s, engine, remoteControlled);
             List<com.fs.starfarer.api.combat.WeaponGroupAPI> groups = s.getWeaponGroupsCopy();
             if (groups != null) {
                 for (com.fs.starfarer.api.combat.WeaponGroupAPI grp : groups) {
