@@ -12,6 +12,9 @@ import org.apache.log4j.Logger;
 
 import com.makethefuture.multiplayer.net.MultiplayerMessage;
 import com.makethefuture.multiplayer.net.SharedMissionProtocol;
+import com.makethefuture.multiplayer.net.SharedMissionProtocol.ActionResult;
+import com.makethefuture.multiplayer.net.SharedMissionProtocol.HostAuthoritativeMissionRegistry;
+import com.makethefuture.multiplayer.net.SharedMissionProtocol.MissionContactRecord;
 import com.makethefuture.multiplayer.net.SharedMissionProtocol.MissionItemEntry;
 import com.makethefuture.multiplayer.net.SharedMissionProtocol.MissionItemPool;
 import com.makethefuture.multiplayer.net.SharedMissionProtocol.MissionRecord;
@@ -19,8 +22,11 @@ import com.makethefuture.multiplayer.net.SharedMissionProtocol.SharedMissionStat
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.campaign.CampaignFleetAPI;
 import com.fs.starfarer.api.campaign.CampaignUIAPI;
+import com.fs.starfarer.api.campaign.CommDirectoryAPI;
+import com.fs.starfarer.api.campaign.CommDirectoryEntryAPI;
 import com.fs.starfarer.api.campaign.FactionAPI;
 import com.fs.starfarer.api.campaign.LocationAPI;
+import com.fs.starfarer.api.campaign.PersonImportance;
 import com.fs.starfarer.api.campaign.SectorAPI;
 import com.fs.starfarer.api.campaign.CargoAPI;
 import com.fs.starfarer.api.campaign.CargoStackAPI;
@@ -29,18 +35,23 @@ import com.fs.starfarer.api.campaign.SpecialItemData;
 import com.fs.starfarer.api.campaign.SpecialItemSpecAPI;
 import com.fs.starfarer.api.campaign.comm.IntelInfoPlugin;
 import com.fs.starfarer.api.campaign.comm.IntelManagerAPI;
+import com.fs.starfarer.api.campaign.econ.MarketAPI;
+import com.fs.starfarer.api.characters.FullName;
+import com.fs.starfarer.api.characters.PersonAPI;
 import com.fs.starfarer.api.impl.campaign.intel.BaseMissionIntel;
+import com.fs.starfarer.api.impl.campaign.intel.contacts.ContactIntel;
 import com.fs.starfarer.api.impl.campaign.missions.hub.BaseHubMission;
 import com.fs.starfarer.api.util.Misc;
 
 /**
- * 0.7.3: Synchronizes active missions & bounties across all linked players.
+ * 0.7.3 / 1.1.0 (M5): Synchronizes active Bar & Contact HubMissions, mission-spawned Comm
+ * Directory contacts, stage progressions, and single-payout rewards across all linked Own-Fleet
+ * co-op players with Host-authoritative validation.
  *
- * - Mission Owner (fixed to whoever accepted the vanilla mission/bounty) runs the single
- *   authoritative vanilla mission script and broadcasts MISSION_SYNC + MISSION_DONE.
- * - Peer clients render mirrored Intel cards (SharedMissionIntelPlugin) and can complete
- *   objectives/bounties in their own region (even when Region Authority != Mission Owner),
- *   sending MISSION_COMPLETE back to the Mission Owner for single completion and shared credit payout.
+ * - Mission Owner runs the single authoritative vanilla BaseHubMission / BaseMissionIntel script.
+ * - HostAuthoritativeMissionRegistry validates accepts, locks reward caps, enforces monotonic
+ *   stage progression, deduplicates Comm Directory contact spawns, and prevents double payouts,
+ *   forged rewards, or failed-mission credit payouts.
  * - Never double-counts Shared Faction Reputation (handled by FactionRepSyncController).
  */
 public final class SharedMissionController {
@@ -51,10 +62,17 @@ public final class SharedMissionController {
     private static final long POLL_INTERVAL_MS = 1500L;
 
     private final SharedMissionState state = new SharedMissionState();
+    private final HostAuthoritativeMissionRegistry registry = new HostAuthoritativeMissionRegistry();
     /** Locally owned active missions keyed by missionId -> last broadcast signature. */
     private final Map<String, String> ownedSignatures = new LinkedHashMap<String, String>();
     private final Map<String, MissionRecord> ownedRecords = new LinkedHashMap<String, MissionRecord>();
     private final Map<String, IntelInfoPlugin> ownedIntelRefs = new HashMap<String, IntelInfoPlugin>();
+    /** Monotonic stage sequence per locally owned mission. */
+    private final Map<String, Integer> ownedStageSeq = new HashMap<String, Integer>();
+    /** Last canonical stage key per locally owned mission. */
+    private final Map<String, String> ownedStageKey = new HashMap<String, String>();
+    /** Last broadcast signature per locally synced mission contact (personId -> sig). */
+    private final Map<String, String> ownedContactSignatures = new HashMap<String, String>();
     /** Peer-side mirrored Intel plugins keyed by missionId. */
     private final Map<String, SharedMissionIntelPlugin> mirroredIntel = new HashMap<String, SharedMissionIntelPlugin>();
     /** 0.10.0: Cross-fleet mission_item-tagged special items pool (ordinary resources are never lent). */
@@ -72,8 +90,11 @@ public final class SharedMissionController {
 
     public SharedMissionState getState() { return state; }
 
+    public HostAuthoritativeMissionRegistry getRegistry() { return registry; }
+
     public void triggerSnapshotForNewPeer() {
         ownedSignatures.clear();
+        ownedContactSignatures.clear();
         lastLocalMissionItemsSig = "";
         lastPollMs = 0L;
     }
@@ -98,10 +119,14 @@ public final class SharedMissionController {
     public void reset() {
         reclaimAllLentMissionItems(Global.getSector());
         state.clear();
+        registry.clear();
         missionItemPool.clear();
         ownedSignatures.clear();
         ownedRecords.clear();
         ownedIntelRefs.clear();
+        ownedStageSeq.clear();
+        ownedStageKey.clear();
+        ownedContactSignatures.clear();
         mirroredIntel.clear();
         lastLocalMissionItemsSig = "";
         dialogWasOpen = false;
@@ -113,6 +138,7 @@ public final class SharedMissionController {
     public void onPeerDisconnected(SectorAPI sector, String peerId, String peerName) {
         if (peerId == null || peerId.isEmpty()) return;
         missionItemPool.removePeer(peerId);
+        registry.removeByOwner(peerId);
         List<MissionRecord> removed = state.removeByOwner(peerId);
         if (removed.isEmpty()) return;
         IntelManagerAPI im = sector == null ? null : sector.getIntelManager();
@@ -172,7 +198,7 @@ public final class SharedMissionController {
         // 3. Ensure mirrored Intel cards match state.listRemote() (also restores after save)
         syncMirroredIntelCards(sector);
 
-        // 4. Periodically scan locally owned accepted missions, bounties & mission_item cargo
+        // 4. Periodically scan locally owned accepted missions, HubMissions, contacts & mission_item cargo
         long now = System.currentTimeMillis();
         if (now - lastPollMs >= POLL_INTERVAL_MS) {
             lastPollMs = now;
@@ -185,26 +211,73 @@ public final class SharedMissionController {
         if (m == null) return;
         String type = m.type;
         String myId = session.getMyPeerId();
+        boolean localIsHost = session.isHosting();
+        // On a guest, messages arrive from the Host relay; on the Host, senderPeer identifies the peer.
+        String senderPeer = m.get("senderPeer", "");
+        boolean senderIsHost = !localIsHost || MultiplayerSession.HOST_PEER_ID.equals(senderPeer) || senderPeer.isEmpty();
 
         if (SharedMissionProtocol.MISSION_SYNC.equals(type)) {
             MissionRecord r = SharedMissionProtocol.decodeSync(m);
             if (r == null || myId.equals(r.ownerPeerId)) return; // never mirror our own owned mission
-            state.upsertRemote(r);
+            String effectiveSender = senderPeer.isEmpty() ? r.ownerPeerId : senderPeer;
+            ActionResult res = registry.registerAccept(effectiveSender, senderIsHost, r);
+            if (!res.accepted) {
+                log.warn("Multiplayer: rejected MISSION_SYNC mid=" + r.missionId + " reason=" + res.rejectReason);
+                return;
+            }
+            state.upsertRemote(res.record);
+        } else if (SharedMissionProtocol.MISSION_STAGE_SYNC.equals(type)) {
+            if (SharedMissionProtocol.validateStageMessage(m) != null) return;
+            String mid = m.get("mid", "");
+            if (ownedRecords.containsKey(mid)) return; // owner already holds authoritative vanilla mission
+            String by = m.get("by", "");
+            String effectiveSender = senderPeer.isEmpty() ? by : senderPeer;
+            ActionResult res = registry.applyStageTransition(
+                    effectiveSender, senderIsHost, mid,
+                    m.getInt("sseq", -1), m.get("skey", ""), m.get("stage", ""),
+                    m.get("loc", ""), m.get("target", ""), by, m.get("byName", ""));
+            if (!res.accepted) {
+                log.warn("Multiplayer: rejected MISSION_STAGE_SYNC mid=" + mid + " reason=" + res.rejectReason);
+                return;
+            }
+            state.upsertRemote(res.record);
+        } else if (SharedMissionProtocol.MISSION_CONTACT_SYNC.equals(type)) {
+            MissionContactRecord c = SharedMissionProtocol.decodeContactSync(m);
+            if (c == null || myId.equals(c.ownerPeerId)) return;
+            String effectiveSender = senderPeer.isEmpty() ? c.ownerPeerId : senderPeer;
+            ActionResult res = registry.registerContactSpawn(effectiveSender, senderIsHost, c);
+            if (!res.accepted) {
+                if (!"duplicate_contact".equals(res.rejectReason)) {
+                    log.warn("Multiplayer: rejected MISSION_CONTACT_SYNC cid=" + c.personId + " reason=" + res.rejectReason);
+                }
+                return;
+            }
+            applyMirroredMissionContact(sector, res.contact);
         } else if (SharedMissionProtocol.MISSION_COMPLETE.equals(type)) {
-            // Received by the Mission Owner when another player completed an objective in another region
+            if (SharedMissionProtocol.validateCompleteRequest(m) != null) return;
             String mid = m.get("mid", "");
             String byName = m.get("byName", "A partner");
             MissionRecord owned = ownedRecords.get(mid);
-            if (owned == null || state.isFinished(mid)) return;
+            if (owned == null || state.isFinished(mid) || registry.isFinished(mid)) return;
             completeOwnedMissionFromRemote(sector, session, owned, byName);
         } else if (SharedMissionProtocol.MISSION_DONE.equals(type)) {
+            if (SharedMissionProtocol.validateDoneMessage(m) != null) return;
             String mid = m.get("mid", "");
-            if (!state.markFinishedOnce(mid)) return; // strict single-payout guard!
             String title = m.get("title", "Shared Mission");
             String outcome = m.get("out", SharedMissionProtocol.OUTCOME_COMPLETED);
-            long reward = m.getLong("rew", 0L);
+            long claimedReward = m.getLong("rew", 0L);
             String byName = m.get("byName", "");
 
+            // Host-authoritative single-payout & reward conservation check
+            ActionResult auth = registry.authorizeCompletion(
+                    senderPeer, senderIsHost, mid, outcome, claimedReward, senderPeer, byName);
+            if (!auth.accepted) {
+                log.warn("Multiplayer: rejected MISSION_DONE mid=" + mid + " reason=" + auth.rejectReason);
+                return;
+            }
+            if (!state.markFinishedOnce(mid)) return; // defense-in-depth single-payout guard
+
+            long approvedReward = auth.approvedPayout;
             SharedMissionIntelPlugin p = mirroredIntel.remove(mid);
             if (p != null) {
                 p.markRemoved();
@@ -212,11 +285,12 @@ public final class SharedMissionController {
             }
 
             // Award shared credit payout on completion (reputation is already synced by FactionRepSyncController)
-            if (SharedMissionProtocol.OUTCOME_COMPLETED.equals(outcome) && reward > 0L && !ownedRecords.containsKey(mid)) {
+            if (SharedMissionProtocol.OUTCOME_COMPLETED.equals(outcome)
+                    && approvedReward > 0L && !ownedRecords.containsKey(mid)) {
                 try {
                     CampaignFleetAPI pf = sector.getPlayerFleet();
                     if (pf != null && pf.getCargo() != null && pf.getCargo().getCredits() != null) {
-                        pf.getCargo().getCredits().add(reward);
+                        pf.getCargo().getCredits().add(approvedReward);
                     }
                 } catch (RuntimeException ignored) {}
             }
@@ -224,7 +298,7 @@ public final class SharedMissionController {
             CampaignUIAPI ui = sector.getCampaignUI();
             if (ui != null) {
                 if (SharedMissionProtocol.OUTCOME_COMPLETED.equals(outcome)) {
-                    String extra = reward > 0L ? " (+" + Misc.getDGSCredits(reward) + ")" : "";
+                    String extra = approvedReward > 0L ? " (+" + Misc.getDGSCredits(approvedReward) + ")" : "";
                     String who = byName.isEmpty() ? "" : " by " + byName;
                     MultiplayerChatUI.recordSystemNotice("Shared mission completed" + who + ": " + title + extra);
                     ui.addMessage("Multiplayer: Shared mission completed" + who + ": " + title + extra,
@@ -258,22 +332,100 @@ public final class SharedMissionController {
         }
     }
 
+    /**
+     * Mirrors a Host-validated HubMission contact into the target market's CommDirectory
+     * with strict zero-duplicate spawning, plus ContactIntel promotion when applicable.
+     */
+    private void applyMirroredMissionContact(SectorAPI sector, MissionContactRecord c) {
+        if (sector == null || c == null || c.personId.isEmpty() || c.marketId.isEmpty()) return;
+        try {
+            MarketAPI market = sector.getEconomy() == null ? null : sector.getEconomy().getMarket(c.marketId);
+            if (market == null || market.getCommDirectory() == null) return;
+            CommDirectoryAPI dir = market.getCommDirectory();
+            CommDirectoryEntryAPI existing = dir.getEntryForPerson(c.personId);
+            PersonAPI p;
+            if (existing != null && existing.getEntryData() instanceof PersonAPI) {
+                p = (PersonAPI) existing.getEntryData();
+            } else {
+                p = Global.getFactory().createPerson();
+                p.setId(c.personId);
+                p.setName(new FullName(c.firstName, c.lastName, FullName.Gender.ANY));
+                if (!c.rankId.isEmpty()) p.setRankId(c.rankId);
+                if (!c.postId.isEmpty()) p.setPostId(c.postId);
+                if (!c.factionId.isEmpty()) p.setFaction(c.factionId);
+                if (!c.portrait.isEmpty()) p.setPortraitSprite(c.portrait);
+                if (!c.importance.isEmpty()) {
+                    try { p.setImportance(PersonImportance.valueOf(c.importance)); } catch (RuntimeException ignored) {}
+                }
+                dir.addPerson(p);
+            }
+
+            // Mirror ContactIntel state without creating duplicate ContactIntel entries
+            if (!c.contactState.isEmpty() && sector.getIntelManager() != null) {
+                ContactIntel.ContactState targetState;
+                try {
+                    targetState = ContactIntel.ContactState.valueOf(c.contactState);
+                } catch (RuntimeException ignored) {
+                    return;
+                }
+                ContactIntel found = null;
+                for (IntelInfoPlugin info : sector.getIntelManager().getIntel(ContactIntel.class)) {
+                    if (info instanceof ContactIntel) {
+                        ContactIntel ci = (ContactIntel) info;
+                        if (ci.getPerson() != null && c.personId.equals(ci.getPerson().getId())) {
+                            found = ci;
+                            break;
+                        }
+                    }
+                }
+                if (found == null) {
+                    if (targetState != ContactIntel.ContactState.LOST_CONTACT
+                            && targetState != ContactIntel.ContactState.LOST_CONTACT_DECIV) {
+                        ContactIntel ci = new ContactIntel(p, market);
+                        ci.setState(targetState);
+                        sector.getIntelManager().addIntel(ci, true);
+                    }
+                } else if (found.getState() != targetState) {
+                    found.setState(targetState);
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: error applying mirrored mission contact " + c.personId, e);
+        }
+    }
+
     private void completeOwnedMissionFromRemote(SectorAPI sector, MultiplayerSession session,
                                                 MissionRecord owned, String byName) {
-        if (!state.markFinishedOnce(owned.missionId)) return;
+        ActionResult auth = registry.authorizeCompletion(
+                session.getMyPeerId(), session.isHosting(), owned.missionId,
+                SharedMissionProtocol.OUTCOME_COMPLETED, owned.rewardCredits,
+                session.getMyPeerId(), byName);
+        if (!auth.accepted || !state.markFinishedOnce(owned.missionId)) return;
+
         IntelInfoPlugin ref = ownedIntelRefs.remove(owned.missionId);
         ownedRecords.remove(owned.missionId);
         ownedSignatures.remove(owned.missionId);
+        ownedStageSeq.remove(owned.missionId);
+        ownedStageKey.remove(owned.missionId);
         if (ref instanceof BaseMissionIntel) {
             try {
                 ((BaseMissionIntel) ref).endMission();
             } catch (RuntimeException e) {
                 log.warn("Multiplayer: could not end vanilla mission " + owned.missionId, e);
             }
+        } else if (ref instanceof BaseHubMission) {
+            try {
+                BaseHubMission bhm = (BaseHubMission) ref;
+                if (!bhm.isEnded() && !bhm.isEnding()) {
+                    bhm.endAfterDelay();
+                }
+            } catch (RuntimeException e) {
+                log.warn("Multiplayer: could not end vanilla HubMission " + owned.missionId, e);
+            }
         }
         session.send(SharedMissionProtocol.doneMessage(
                 owned.missionId, owned.title, SharedMissionProtocol.OUTCOME_COMPLETED,
-                owned.rewardCredits, byName));
+                auth.approvedPayout, byName));
         CampaignUIAPI ui = sector.getCampaignUI();
         if (ui != null) {
             MultiplayerChatUI.recordSystemNotice(byName + " completed shared mission: " + owned.title);
@@ -323,8 +475,40 @@ public final class SharedMissionController {
             boolean isBounty = false;
             String stage = "Active";
             int daysLeft = -1;
+            String hubMissionType = "";
+            String vanillaMissionId = "";
+            String stageKey = "";
+            String contactPersonId = "";
+            String contactMarketId = "";
+            PersonAPI missionContact = null;
 
-            if (info instanceof BaseMissionIntel) {
+            if (info instanceof BaseHubMission) {
+                BaseHubMission bhm = (BaseHubMission) info;
+                // Bytecode-verified: BaseHubMission extends BaseIntelPlugin (NOT BaseMissionIntel).
+                // Ending/ended or result-bearing HubMissions are finished and handled by the completion block below.
+                if (bhm.isEnded() || bhm.isEnding() || bhm.getResult() != null) {
+                    continue;
+                }
+                isAcceptedMission = true;
+                hubMissionType = bhm.isBarEvent() ? "bar" : "contact";
+                try {
+                    String vm = bhm.getMissionId();
+                    if (vm != null) vanillaMissionId = vm;
+                } catch (RuntimeException ignored) {}
+                try {
+                    Object cs = bhm.getCurrentStage();
+                    if (cs != null) stageKey = cs.toString();
+                } catch (RuntimeException ignored) {}
+                try {
+                    missionContact = bhm.getPerson();
+                    if (missionContact != null && missionContact.getId() != null) {
+                        contactPersonId = missionContact.getId();
+                        if (missionContact.getMarket() != null && missionContact.getMarket().getId() != null) {
+                            contactMarketId = missionContact.getMarket().getId();
+                        }
+                    }
+                } catch (RuntimeException ignored) {}
+            } else if (info instanceof BaseMissionIntel) {
                 BaseMissionIntel bmi = (BaseMissionIntel) info;
                 if (!bmi.isAccepted() || bmi.isCompleted() || bmi.isFailed() || bmi.isAbandoned() || bmi.isCancelled()) {
                     continue;
@@ -342,10 +526,11 @@ public final class SharedMissionController {
                 }
             }
             if (!isAcceptedMission) continue;
+            if (isBounty && hubMissionType.isEmpty()) hubMissionType = "bounty";
 
             String title = safeTitle(info, isBounty);
             String mid = stableMissionId(myId, info, title);
-            if (state.isFinished(mid)) continue;
+            if (state.isFinished(mid) || registry.isFinished(mid)) continue;
             seenNow.add(mid);
 
             String facId = "";
@@ -361,7 +546,9 @@ public final class SharedMissionController {
             String summary = "";
             if (info instanceof BaseHubMission) {
                 BaseHubMission bhm = (BaseHubMission) info;
-                try { rewardCredits = Math.max(0L, bhm.getCreditsReward()); } catch (RuntimeException ignored) {}
+                try {
+                    rewardCredits = Math.max(0L, Math.min(SharedMissionProtocol.MAX_REWARD_CREDITS, bhm.getCreditsReward()));
+                } catch (RuntimeException ignored) {}
                 try {
                     String sd = bhm.getStageDescriptionText();
                     if (sd != null && !sd.trim().isEmpty()) {
@@ -379,8 +566,10 @@ public final class SharedMissionController {
                     if (locTok.getId() != null && !locTok.getId().isEmpty()) {
                         targetEntityId = locTok.getId();
                     }
-                    // 0.9.0: If mission targets a market (e.g. Skathi delivery quest), ensure its CommDirectory contacts sync immediately!
                     if (locTok.getMarket() != null) {
+                        if (contactMarketId.isEmpty() && locTok.getMarket().getId() != null) {
+                            contactMarketId = locTok.getMarket().getId();
+                        }
                         ContactsAndWorldManagersController.get().syncMarketCommDirNow(locTok.getMarket(), session);
                     }
                 }
@@ -389,14 +578,49 @@ public final class SharedMissionController {
                 summary = "ent:" + targetEntityId;
             }
 
+            boolean hadPrev = ownedSignatures.containsKey(mid);
+            int curSeq = ownedStageSeq.containsKey(mid) ? ownedStageSeq.get(mid).intValue() : 0;
+            String prevStageKey = ownedStageKey.get(mid);
+            boolean stageChanged = hadPrev && !stageKey.isEmpty() && !stageKey.equals(prevStageKey);
+            if (stageChanged) {
+                curSeq++;
+            }
+            ownedStageSeq.put(mid, curSeq);
+            ownedStageKey.put(mid, stageKey);
+
+            // Preserve locked authoritative reward if already accepted
+            MissionRecord prevRec = ownedRecords.get(mid);
+            long lockedReward = prevRec != null ? prevRec.rewardCredits : rewardCredits;
+
             MissionRecord rec = new MissionRecord(mid, myId, myName, title, facId, targetLocId,
-                    targetName, stage, rewardCredits, daysLeft, isBounty, summary);
-            rec.withBy(myId, myName);
+                    targetName, stage, lockedReward, daysLeft, isBounty, summary)
+                    .withBy(myId, myName)
+                    .withHubMeta(hubMissionType, vanillaMissionId, stageKey, curSeq, contactPersonId, contactMarketId);
+
+            if (!hadPrev) {
+                ActionResult regRes = registry.registerAccept(myId, session.isHosting(), rec);
+                if (!regRes.accepted) continue;
+            } else if (stageChanged) {
+                ActionResult stgRes = registry.applyStageTransition(
+                        myId, session.isHosting(), mid, curSeq, stageKey, stage,
+                        targetLocId, targetName, myId, myName);
+                if (stgRes.accepted) {
+                    rec = stgRes.record;
+                    session.send(SharedMissionProtocol.stageSyncMessage(
+                            mid, curSeq, stageKey, stage, targetLocId, targetName, myId, myName));
+                }
+            }
+
             ownedRecords.put(mid, rec);
             ownedIntelRefs.put(mid, info);
 
+            // Sync spawned Comm Directory contact for this HubMission (deduplicated)
+            if (missionContact != null && !contactPersonId.isEmpty() && !contactMarketId.isEmpty()) {
+                syncOwnedMissionContact(sector, session, mid, missionContact, contactMarketId,
+                        "bar".equals(hubMissionType), myId, myName);
+            }
+
             String sig = rec.signature();
-            boolean hadPrev = ownedSignatures.containsKey(mid);
             if (!sig.equals(ownedSignatures.get(mid))) {
                 ownedSignatures.put(mid, sig);
                 session.send(SharedMissionProtocol.syncMessage(rec));
@@ -408,27 +632,100 @@ public final class SharedMissionController {
             }
         }
 
-        // Detect locally owned missions that completed, failed, or were abandoned
+        // Detect locally owned missions & HubMissions that completed, failed, or were abandoned
         for (String oldId : new ArrayList<String>(ownedRecords.keySet())) {
             if (seenNow.contains(oldId)) continue;
             MissionRecord old = ownedRecords.remove(oldId);
             ownedSignatures.remove(oldId);
+            ownedStageSeq.remove(oldId);
+            ownedStageKey.remove(oldId);
             IntelInfoPlugin ref = ownedIntelRefs.remove(oldId);
-            if (state.isFinished(oldId)) continue;
+            if (state.isFinished(oldId) || registry.isFinished(oldId)) continue;
+
             String outcome = SharedMissionProtocol.OUTCOME_COMPLETED;
-            if (ref instanceof BaseMissionIntel) {
+            long payout = old.rewardCredits;
+            if (ref instanceof BaseHubMission) {
+                BaseHubMission bhm = (BaseHubMission) ref;
+                BaseHubMission.HubMissionResult hmr = null;
+                try { hmr = bhm.getResult(); } catch (RuntimeException ignored) {}
+                if (hmr != null) {
+                    if (hmr.success) {
+                        outcome = SharedMissionProtocol.OUTCOME_COMPLETED;
+                        long actual = hmr.reward > 0 ? hmr.reward : old.rewardCredits;
+                        payout = Math.min(old.rewardCredits, Math.max(0L, actual));
+                    } else {
+                        String stgStr = "";
+                        try {
+                            Object cs = bhm.getCurrentStage();
+                            if (cs != null) stgStr = cs.toString().toUpperCase();
+                        } catch (RuntimeException ignored) {}
+                        outcome = stgStr.contains("ABANDON")
+                                ? SharedMissionProtocol.OUTCOME_ABANDONED
+                                : SharedMissionProtocol.OUTCOME_FAILED;
+                        payout = 0L;
+                    }
+                } else {
+                    outcome = SharedMissionProtocol.OUTCOME_ABANDONED;
+                    payout = 0L;
+                }
+            } else if (ref instanceof BaseMissionIntel) {
                 BaseMissionIntel bmi = (BaseMissionIntel) ref;
-                if (bmi.isFailed()) outcome = SharedMissionProtocol.OUTCOME_FAILED;
-                else if (bmi.isAbandoned() || bmi.isCancelled()) outcome = SharedMissionProtocol.OUTCOME_ABANDONED;
+                if (bmi.isFailed()) {
+                    outcome = SharedMissionProtocol.OUTCOME_FAILED;
+                    payout = 0L;
+                } else if (bmi.isAbandoned() || bmi.isCancelled()) {
+                    outcome = SharedMissionProtocol.OUTCOME_ABANDONED;
+                    payout = 0L;
+                }
             }
-            if (state.markFinishedOnce(oldId)) {
+
+            ActionResult auth = registry.authorizeCompletion(
+                    myId, session.isHosting(), oldId, outcome, payout, myId, myName);
+            if (auth.accepted && state.markFinishedOnce(oldId)) {
                 session.send(SharedMissionProtocol.doneMessage(
-                        oldId, old.title, outcome, old.rewardCredits, myName));
+                        oldId, old.title, outcome, auth.approvedPayout, myName));
             }
         }
     }
 
-    /** Scans local fleet cargo for SpecialItems tagged "mission_item" (zero hardcoded vanilla IDs). */
+    private void syncOwnedMissionContact(SectorAPI sector, MultiplayerSession session,
+                                         String missionId, PersonAPI person, String marketId,
+                                         boolean barEvent, String myId, String myName) {
+        try {
+            String cid = person.getId();
+            if (cid == null || cid.isEmpty()) return;
+            String fn = person.getName() != null && person.getName().getFirst() != null ? person.getName().getFirst() : "";
+            String ln = person.getName() != null && person.getName().getLast() != null ? person.getName().getLast() : "";
+            String rk = person.getRankId() != null ? person.getRankId() : "";
+            String pt = person.getPostId() != null ? person.getPostId() : "";
+            String fac = person.getFaction() != null && person.getFaction().getId() != null ? person.getFaction().getId() : "";
+            String img = person.getPortraitSprite() != null ? person.getPortraitSprite() : "";
+            String imp = person.getImportance() != null ? person.getImportance().name() : "";
+            String contactState = "";
+            if (sector != null && sector.getIntelManager() != null) {
+                for (IntelInfoPlugin info : sector.getIntelManager().getIntel(ContactIntel.class)) {
+                    if (info instanceof ContactIntel) {
+                        ContactIntel ci = (ContactIntel) info;
+                        if (ci.getPerson() != null && cid.equals(ci.getPerson().getId()) && ci.getState() != null) {
+                            contactState = ci.getState().name();
+                            break;
+                        }
+                    }
+                }
+            }
+            MissionContactRecord rec = new MissionContactRecord(
+                    cid, missionId, marketId, fn, ln, rk, pt, fac, img, imp,
+                    contactState, barEvent, myId, myName);
+            String sig = rec.signature();
+            if (sig.equals(ownedContactSignatures.get(cid))) return;
+            ActionResult res = registry.registerContactSpawn(myId, session.isHosting(), rec);
+            if (res.accepted) {
+                ownedContactSignatures.put(cid, sig);
+                session.send(SharedMissionProtocol.contactSyncMessage(rec));
+            }
+        } catch (RuntimeException ignored) {}
+    }
+
     private void pollLocalMissionItems(SectorAPI sector, MultiplayerSession session) {
         if (sector == null || session == null || !session.isLinked()) return;
         if (!lentMissionItems.isEmpty()) return; // never broadcast temporary lent items as our own
@@ -585,3 +882,4 @@ public final class SharedMissionController {
         return ownerPeerId + "_" + info.getClass().getSimpleName() + "_" + Math.abs(title.hashCode());
     }
 }
+

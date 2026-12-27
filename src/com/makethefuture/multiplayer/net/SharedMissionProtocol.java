@@ -2,6 +2,7 @@ package com.makethefuture.multiplayer.net;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -9,20 +10,21 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 0.7.3: Pure-Java protocol and state machine for Shared Missions & Bounties.
+ * 0.7.3 / 1.1.0 (M5): Pure-Java protocol and Host-authoritative state machine for Shared
+ * Missions, Bounties, Bar & Contact HubMissions, and Mission-Spawned Comm Directory Contacts.
  *
  * Strictly separates:
  *  - Mission Owner: the single player who accepted the vanilla mission/bounty and runs the
  *    authoritative HubMission / BaseMissionIntel script (never double-spawns or double-runs).
+ *  - Host Authority: validates accepted missions, locks authoritative reward caps, enforces
+ *    monotonic stage progression, deduplicates Comm Directory contact spawns, and enforces
+ *    strict single-payout conservation against both malicious clients and forged payloads.
  *  - Region Authority: whoever is currently simulating the target star system at 60 FPS.
- *
- * Any player (including a Region Authority who is NOT the Mission Owner) can complete an
- * objective or destroy a bounty target and send MISSION_COMPLETE back to the Mission Owner,
- * who finishes the mission once and broadcasts MISSION_DONE with the single shared credit payout
- * (never double-counting Shared Faction Reputation).
  */
 public final class SharedMissionProtocol {
     public static final String MISSION_SYNC = "MISSION_SYNC";
+    public static final String MISSION_STAGE_SYNC = "MISSION_STAGE_SYNC";
+    public static final String MISSION_CONTACT_SYNC = "MISSION_CONTACT_SYNC";
     public static final String MISSION_COMPLETE = "MISSION_COMPLETE";
     public static final String MISSION_DONE = "MISSION_DONE";
     public static final String MISSION_OWNER_LEFT = "MISSION_OWNER_LEFT";
@@ -34,16 +36,177 @@ public final class SharedMissionProtocol {
     public static final String OUTCOME_FAILED = "failed";
     public static final String OUTCOME_ABANDONED = "abandoned";
 
+    // Security & DoS bounds (Malicious-Host + Malicious-Player threat model)
+    public static final int MAX_ID_LEN = 96;
+    public static final int MAX_NAME_LEN = 128;
+    public static final int MAX_STAGE_LEN = 160;
+    public static final int MAX_SUMMARY_LEN = 320;
+    public static final long MAX_REWARD_CREDITS = 10_000_000L;
+    public static final int MAX_STAGE_STEP = 1;
+    public static final int MAX_ACTIVE_MISSIONS = 128;
+    public static final int MAX_SYNCED_CONTACTS = 256;
+
+    private static final Map<String, Integer> CONTACT_STATE_RANK = new HashMap<String, Integer>();
+    static {
+        CONTACT_STATE_RANK.put("", 0);
+        CONTACT_STATE_RANK.put("POTENTIAL", 1);
+        CONTACT_STATE_RANK.put("NON_PRIORITY", 2);
+        CONTACT_STATE_RANK.put("PRIORITY", 3);
+        CONTACT_STATE_RANK.put("SUSPENDED", 4);
+        CONTACT_STATE_RANK.put("LOST_CONTACT", 5);
+        CONTACT_STATE_RANK.put("LOST_CONTACT_DECIV", 6);
+    }
+
     private SharedMissionProtocol() {}
 
     public static boolean isMissionMessage(String type) {
-        return MISSION_SYNC.equals(type) || MISSION_COMPLETE.equals(type)
-                || MISSION_DONE.equals(type) || MISSION_OWNER_LEFT.equals(type)
-                || MISSION_ITEM_SYNC.equals(type) || MISSION_ITEM_CONSUME.equals(type)
+        return MISSION_SYNC.equals(type)
+                || MISSION_STAGE_SYNC.equals(type)
+                || MISSION_CONTACT_SYNC.equals(type)
+                || MISSION_COMPLETE.equals(type)
+                || MISSION_DONE.equals(type)
+                || MISSION_OWNER_LEFT.equals(type)
+                || MISSION_ITEM_SYNC.equals(type)
+                || MISSION_ITEM_CONSUME.equals(type)
                 || MISSION_DIALOG_CHOICE.equals(type);
     }
 
-    /** Generic metadata snapshot for one active shared mission or bounty (no hardcoded vanilla IDs). */
+    // -------------------------------------------------------------------------
+    // Strict input & wire payload validation helpers
+    // -------------------------------------------------------------------------
+
+    public static boolean isValidId(String id) {
+        if (id == null || id.isEmpty() || id.length() > MAX_ID_LEN) return false;
+        if (id.contains("..")) return false;
+        for (int i = 0; i < id.length(); i++) {
+            char c = id.charAt(i);
+            if (c < 0x20 || c == 0x7F) return false;
+        }
+        return true;
+    }
+
+    public static boolean isValidOptionalId(String id) {
+        if (id == null || id.isEmpty()) return true;
+        return isValidId(id);
+    }
+
+    public static boolean isValidBoundedText(String s, int maxLen) {
+        if (s == null) return true;
+        if (s.length() > maxLen) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\0' || (c < 0x20 && c != '\t') || c == 0x7F) return false;
+        }
+        return true;
+    }
+
+    public static boolean isValidOutcome(String outcome) {
+        return OUTCOME_COMPLETED.equals(outcome)
+                || OUTCOME_FAILED.equals(outcome)
+                || OUTCOME_ABANDONED.equals(outcome);
+    }
+
+    public static boolean isValidContactState(String state) {
+        return state != null && CONTACT_STATE_RANK.containsKey(state);
+    }
+
+    public static boolean isValidHubMissionType(String hmType) {
+        return hmType == null || hmType.isEmpty()
+                || "bar".equals(hmType) || "contact".equals(hmType) || "bounty".equals(hmType);
+    }
+
+    /** Returns null if valid, or a non-null rejection reason string. */
+    public static String validateSyncMessage(MultiplayerMessage m) {
+        if (m == null) return "null_message";
+        String mid = m.get("mid", "");
+        if (!isValidId(mid)) return "invalid_mission_id";
+        String owner = m.get("owner", m.get("peer", ""));
+        if (!isValidOptionalId(owner)) return "invalid_owner_id";
+        if (!isValidBoundedText(m.get("ownerName", ""), MAX_NAME_LEN)) return "oversized_owner_name";
+        if (!isValidBoundedText(m.get("title", ""), MAX_NAME_LEN)) return "oversized_title";
+        if (!isValidOptionalId(m.get("fac", ""))) return "invalid_faction_id";
+        if (!isValidOptionalId(m.get("loc", ""))) return "invalid_loc_id";
+        if (!isValidBoundedText(m.get("target", ""), MAX_NAME_LEN)) return "oversized_target";
+        if (!isValidBoundedText(m.get("stage", ""), MAX_STAGE_LEN)) return "oversized_stage";
+        if (!isValidBoundedText(m.get("desc", ""), MAX_SUMMARY_LEN)) return "oversized_summary";
+        if (!isValidOptionalId(m.get("by", ""))) return "invalid_by_id";
+        if (!isValidBoundedText(m.get("byName", ""), MAX_NAME_LEN)) return "oversized_by_name";
+        if (!isValidHubMissionType(m.get("hmType", ""))) return "invalid_hub_mission_type";
+        if (!isValidOptionalId(m.get("vmid", ""))) return "invalid_vanilla_mission_id";
+        if (!isValidBoundedText(m.get("skey", ""), MAX_STAGE_LEN)) return "oversized_stage_key";
+        if (!isValidOptionalId(m.get("cpid", ""))) return "invalid_contact_person_id";
+        if (!isValidOptionalId(m.get("cmid", ""))) return "invalid_contact_market_id";
+        long rew = m.getLong("rew", 0L);
+        if (rew < 0L || rew > MAX_REWARD_CREDITS) return "invalid_reward_amount";
+        int sseq = m.getInt("sseq", 0);
+        if (sseq < 0 || sseq > 10000) return "invalid_stage_seq";
+        return null;
+    }
+
+    /** Returns null if valid, or a non-null rejection reason string. */
+    public static String validateStageMessage(MultiplayerMessage m) {
+        if (m == null) return "null_message";
+        if (!isValidId(m.get("mid", ""))) return "invalid_mission_id";
+        int sseq = m.getInt("sseq", -1);
+        if (sseq < 1 || sseq > 10000) return "invalid_stage_seq";
+        if (!isValidBoundedText(m.get("skey", ""), MAX_STAGE_LEN)) return "oversized_stage_key";
+        if (!isValidBoundedText(m.get("stage", ""), MAX_STAGE_LEN)) return "oversized_stage";
+        if (!isValidOptionalId(m.get("loc", ""))) return "invalid_loc_id";
+        if (!isValidBoundedText(m.get("target", ""), MAX_NAME_LEN)) return "oversized_target";
+        if (!isValidOptionalId(m.get("by", ""))) return "invalid_by_id";
+        if (!isValidBoundedText(m.get("byName", ""), MAX_NAME_LEN)) return "oversized_by_name";
+        return null;
+    }
+
+    /** Returns null if valid, or a non-null rejection reason string. */
+    public static String validateContactMessage(MultiplayerMessage m) {
+        if (m == null) return "null_message";
+        if (!isValidId(m.get("cid", ""))) return "invalid_contact_person_id";
+        if (!isValidOptionalId(m.get("mid", ""))) return "invalid_mission_id";
+        if (!isValidId(m.get("mkt", ""))) return "invalid_market_id";
+        if (!isValidBoundedText(m.get("fn", ""), MAX_NAME_LEN)) return "oversized_first_name";
+        if (!isValidBoundedText(m.get("ln", ""), MAX_NAME_LEN)) return "oversized_last_name";
+        if (!isValidBoundedText(m.get("rk", ""), MAX_NAME_LEN)) return "oversized_rank";
+        if (!isValidBoundedText(m.get("pt", ""), MAX_NAME_LEN)) return "oversized_post";
+        if (!isValidOptionalId(m.get("fac", ""))) return "invalid_faction_id";
+        if (!isValidBoundedText(m.get("img", ""), MAX_SUMMARY_LEN)) return "oversized_portrait";
+        if (!isValidBoundedText(m.get("imp", ""), MAX_ID_LEN)) return "oversized_importance";
+        if (!isValidContactState(m.get("st", ""))) return "invalid_contact_state";
+        if (!isValidOptionalId(m.get("owner", ""))) return "invalid_owner_id";
+        if (!isValidBoundedText(m.get("byName", ""), MAX_NAME_LEN)) return "oversized_by_name";
+        return null;
+    }
+
+    /** Returns null if valid, or a non-null rejection reason string. */
+    public static String validateDoneMessage(MultiplayerMessage m) {
+        if (m == null) return "null_message";
+        if (!isValidId(m.get("mid", ""))) return "invalid_mission_id";
+        if (!isValidBoundedText(m.get("title", ""), MAX_NAME_LEN)) return "oversized_title";
+        String out = m.get("out", "");
+        if (!isValidOutcome(out)) return "invalid_outcome";
+        long rew = m.getLong("rew", 0L);
+        if (rew < 0L || rew > MAX_REWARD_CREDITS) return "invalid_reward_amount";
+        if (!OUTCOME_COMPLETED.equals(out) && rew > 0L) return "nonzero_reward_on_non_completion";
+        if (!isValidBoundedText(m.get("byName", ""), MAX_NAME_LEN)) return "oversized_by_name";
+        return null;
+    }
+
+    /** Returns null if valid, or a non-null rejection reason string. */
+    public static String validateCompleteRequest(MultiplayerMessage m) {
+        if (m == null) return "null_message";
+        if (!isValidId(m.get("mid", ""))) return "invalid_mission_id";
+        if (!isValidId(m.get("by", ""))) return "invalid_by_id";
+        if (!isValidBoundedText(m.get("byName", ""), MAX_NAME_LEN)) return "oversized_by_name";
+        if (!isValidOptionalId(m.get("loc", ""))) return "invalid_loc_id";
+        if (!isValidBoundedText(m.get("detail", ""), MAX_SUMMARY_LEN)) return "oversized_detail";
+        return null;
+    }
+
+    // -------------------------------------------------------------------------
+    // MissionRecord
+    // -------------------------------------------------------------------------
+
+    /** Generic metadata snapshot for one active shared mission, bounty, or HubMission. */
     public static final class MissionRecord {
         public final String missionId;
         public final String ownerPeerId;
@@ -61,11 +224,51 @@ public final class SharedMissionProtocol {
         public String byPeerId = "";
         /** Display name of the player who accepted / last updated this shared mission ("byName"). */
         public String byName = "";
+        /** HubMission kind: "", "bar", "contact", or "bounty". */
+        public String hubMissionType = "";
+        /** Vanilla BaseHubMission.getMissionId() when applicable. */
+        public String vanillaMissionId = "";
+        /** Canonical stage key (e.g. BaseHubMission.getCurrentStage().toString()). */
+        public String stageKey = "";
+        /** Monotonic stage sequence number (0 on accept, +1 per stage transition). */
+        public int stageSeq = 0;
+        /** Mission giver / spawned Comm Directory contact person ID, if any. */
+        public String contactPersonId = "";
+        /** Market ID hosting the mission giver / Comm Directory contact, if any. */
+        public String contactMarketId = "";
 
         public MissionRecord withBy(String peerId, String name) {
             this.byPeerId = nz(peerId);
             this.byName = nz(name).trim();
             return this;
+        }
+
+        public MissionRecord withHubMeta(String hubMissionType, String vanillaMissionId,
+                                         String stageKey, int stageSeq,
+                                         String contactPersonId, String contactMarketId) {
+            this.hubMissionType = nz(hubMissionType);
+            this.vanillaMissionId = nz(vanillaMissionId);
+            this.stageKey = nz(stageKey);
+            this.stageSeq = Math.max(0, stageSeq);
+            this.contactPersonId = nz(contactPersonId);
+            this.contactMarketId = nz(contactMarketId);
+            return this;
+        }
+
+        /** Returns a new MissionRecord with updated stage progression while preserving locked reward/owner. */
+        public MissionRecord withStageUpdate(int nextStageSeq, String nextStageKey, String nextStageText,
+                                             String nextTargetLocId, String nextTargetName,
+                                             String updatedByPeerId, String updatedByName) {
+            String loc = (nextTargetLocId != null && !nextTargetLocId.isEmpty()) ? nextTargetLocId : this.targetLocId;
+            String tgt = (nextTargetName != null && !nextTargetName.isEmpty()) ? nextTargetName : this.targetName;
+            String stg = (nextStageText != null && !nextStageText.trim().isEmpty()) ? nextStageText.trim() : this.stage;
+            return new MissionRecord(
+                    this.missionId, this.ownerPeerId, this.ownerName, this.title,
+                    this.factionId, loc, tgt, stg,
+                    this.rewardCredits, this.daysLeft, this.bounty, this.summary)
+                    .withBy(updatedByPeerId, updatedByName)
+                    .withHubMeta(this.hubMissionType, this.vanillaMissionId,
+                            nextStageKey, nextStageSeq, this.contactPersonId, this.contactMarketId);
         }
 
         /** Name to show as the player who accepted/updated the mission; falls back to the owner. */
@@ -94,7 +297,9 @@ public final class SharedMissionProtocol {
             return missionId + "|" + ownerPeerId + "|" + title + "|" + factionId + "|"
                     + targetLocId + "|" + targetName + "|" + stage + "|" + rewardCredits + "|"
                     + daysLeft + "|" + (bounty ? "1" : "0") + "|" + summary
-                    + "|" + byPeerId + "|" + byName;
+                    + "|" + byPeerId + "|" + byName
+                    + "|" + hubMissionType + "|" + vanillaMissionId + "|" + stageKey + "|" + stageSeq
+                    + "|" + contactPersonId + "|" + contactMarketId;
         }
     }
 
@@ -113,13 +318,19 @@ public final class SharedMissionProtocol {
                 .put("bounty", r.bounty)
                 .put("desc", r.summary)
                 .put("by", r.byPeerId.isEmpty() ? r.ownerPeerId : r.byPeerId)
-                .put("byName", r.byName.isEmpty() ? r.ownerName : r.byName);
+                .put("byName", r.byName.isEmpty() ? r.ownerName : r.byName)
+                .put("hmType", r.hubMissionType)
+                .put("vmid", r.vanillaMissionId)
+                .put("skey", r.stageKey)
+                .put("sseq", r.stageSeq)
+                .put("cpid", r.contactPersonId)
+                .put("cmid", r.contactMarketId);
     }
 
     public static MissionRecord decodeSync(MultiplayerMessage m) {
         if (m == null) return null;
+        if (validateSyncMessage(m) != null) return null;
         String mid = m.get("mid", "");
-        if (mid.isEmpty()) return null;
         return new MissionRecord(
                 mid,
                 m.get("owner", m.get("peer", "")),
@@ -132,7 +343,121 @@ public final class SharedMissionProtocol {
                 m.getLong("rew", 0L),
                 m.getInt("days", -1),
                 m.getBool("bounty", false),
-                m.get("desc", "")).withBy(m.get("by", ""), m.get("byName", ""));
+                m.get("desc", ""))
+                .withBy(m.get("by", ""), m.get("byName", ""))
+                .withHubMeta(
+                        m.get("hmType", ""),
+                        m.get("vmid", ""),
+                        m.get("skey", ""),
+                        m.getInt("sseq", 0),
+                        m.get("cpid", ""),
+                        m.get("cmid", ""));
+    }
+
+    /** Host-authoritative monotonic stage progression message for an active HubMission. */
+    public static MultiplayerMessage stageSyncMessage(String missionId, int stageSeq, String stageKey,
+                                                      String stageText, String targetLocId, String targetName,
+                                                      String byPeerId, String byName) {
+        return new MultiplayerMessage(MISSION_STAGE_SYNC)
+                .put("mid", nz(missionId))
+                .put("sseq", stageSeq)
+                .put("skey", nz(stageKey))
+                .put("stage", nz(stageText))
+                .put("loc", nz(targetLocId))
+                .put("target", nz(targetName))
+                .put("by", nz(byPeerId))
+                .put("byName", nz(byName));
+    }
+
+    // -------------------------------------------------------------------------
+    // MissionContactRecord (Comm Directory / ContactIntel sync for HubMissions)
+    // -------------------------------------------------------------------------
+
+    /** Spawned or updated Comm Directory contact tied to an accepted Bar or Contact HubMission. */
+    public static final class MissionContactRecord {
+        public final String personId;
+        public final String missionId;
+        public final String marketId;
+        public final String firstName;
+        public final String lastName;
+        public final String rankId;
+        public final String postId;
+        public final String factionId;
+        public final String portrait;
+        public final String importance;
+        public final String contactState;
+        public final boolean barEvent;
+        public final String ownerPeerId;
+        public final String byName;
+
+        public MissionContactRecord(String personId, String missionId, String marketId,
+                                    String firstName, String lastName, String rankId, String postId,
+                                    String factionId, String portrait, String importance,
+                                    String contactState, boolean barEvent,
+                                    String ownerPeerId, String byName) {
+            this.personId = nz(personId);
+            this.missionId = nz(missionId);
+            this.marketId = nz(marketId);
+            this.firstName = nz(firstName);
+            this.lastName = nz(lastName);
+            this.rankId = nz(rankId);
+            this.postId = nz(postId);
+            this.factionId = nz(factionId);
+            this.portrait = nz(portrait);
+            this.importance = nz(importance);
+            this.contactState = nz(contactState);
+            this.barEvent = barEvent;
+            this.ownerPeerId = nz(ownerPeerId);
+            this.byName = nz(byName).trim();
+        }
+
+        public String dedupKey() {
+            return personId;
+        }
+
+        public String signature() {
+            return personId + "|" + missionId + "|" + marketId + "|" + firstName + "|" + lastName
+                    + "|" + rankId + "|" + postId + "|" + factionId + "|" + portrait + "|" + importance
+                    + "|" + contactState + "|" + (barEvent ? "1" : "0");
+        }
+    }
+
+    public static MultiplayerMessage contactSyncMessage(MissionContactRecord c) {
+        return new MultiplayerMessage(MISSION_CONTACT_SYNC)
+                .put("cid", c.personId)
+                .put("mid", c.missionId)
+                .put("mkt", c.marketId)
+                .put("fn", c.firstName)
+                .put("ln", c.lastName)
+                .put("rk", c.rankId)
+                .put("pt", c.postId)
+                .put("fac", c.factionId)
+                .put("img", c.portrait)
+                .put("imp", c.importance)
+                .put("st", c.contactState)
+                .put("bar", c.barEvent)
+                .put("owner", c.ownerPeerId)
+                .put("byName", c.byName);
+    }
+
+    public static MissionContactRecord decodeContactSync(MultiplayerMessage m) {
+        if (m == null) return null;
+        if (validateContactMessage(m) != null) return null;
+        return new MissionContactRecord(
+                m.get("cid", ""),
+                m.get("mid", ""),
+                m.get("mkt", ""),
+                m.get("fn", ""),
+                m.get("ln", ""),
+                m.get("rk", ""),
+                m.get("pt", ""),
+                m.get("fac", ""),
+                m.get("img", ""),
+                m.get("imp", ""),
+                m.get("st", ""),
+                m.getBool("bar", false),
+                m.get("owner", ""),
+                m.get("byName", ""));
     }
 
     /** Sent by any player who completed an objective/bounty in their region back to the Mission Owner. */
@@ -149,7 +474,7 @@ public final class SharedMissionProtocol {
         return m;
     }
 
-    /** Broadcast by the Mission Owner when a mission finishes, fails, or is abandoned. */
+    /** Broadcast by the Mission Owner / Host when a mission finishes, fails, or is abandoned. */
     public static MultiplayerMessage doneMessage(String missionId, String title, String outcome,
                                           long sharedRewardCredits, String completedByName) {
         return new MultiplayerMessage(MISSION_DONE)
@@ -165,6 +490,331 @@ public final class SharedMissionProtocol {
                 .put("owner", nz(ownerPeerId))
                 .put("ownerName", nz(ownerName));
     }
+
+    // -------------------------------------------------------------------------
+    // Host-Authoritative Mission & Contact Registry
+    // -------------------------------------------------------------------------
+
+    /** Typed outcome of a Host-authoritative mission/contact validation step. */
+    public static final class ActionResult {
+        public final boolean accepted;
+        public final String rejectReason;
+        public final long approvedPayout;
+        public final MissionRecord record;
+        public final MissionContactRecord contact;
+
+        private ActionResult(boolean accepted, String rejectReason, long approvedPayout,
+                             MissionRecord record, MissionContactRecord contact) {
+            this.accepted = accepted;
+            this.rejectReason = rejectReason == null ? "" : rejectReason;
+            this.approvedPayout = Math.max(0L, approvedPayout);
+            this.record = record;
+            this.contact = contact;
+        }
+
+        public static ActionResult ok(MissionRecord record) {
+            return new ActionResult(true, "", 0L, record, null);
+        }
+
+        public static ActionResult okPayout(long payout, MissionRecord record) {
+            return new ActionResult(true, "", payout, record, null);
+        }
+
+        public static ActionResult okContact(MissionContactRecord contact) {
+            return new ActionResult(true, "", 0L, null, contact);
+        }
+
+        public static ActionResult reject(String reason) {
+            return new ActionResult(false, reason, 0L, null, null);
+        }
+    }
+
+    /**
+     * Pure-Java Host-authoritative state machine enforcing:
+     *  - Strict ID/string/reward validation on every operation
+     *  - Sender authority (no peer spoofing)
+     *  - Locked authoritative reward cap per accepted mission (cannot inflate on re-sync or completion)
+     *  - Strict monotonic stage progression (no regression, no unauthorized stage jump)
+     *  - Zero duplicate Comm Directory contact spawns (allows valid state promotions in place)
+     *  - Strict single-payout conservation (0 payout on failed/abandoned, replay rejection)
+     *  - Bounded DoS caps (MAX_ACTIVE_MISSIONS, MAX_SYNCED_CONTACTS)
+     */
+    public static final class HostAuthoritativeMissionRegistry {
+        private final Map<String, MissionRecord> activeMissions = new LinkedHashMap<String, MissionRecord>();
+        private final Map<String, Integer> missionStageSeq = new HashMap<String, Integer>();
+        private final Map<String, Long> authoritativeRewards = new HashMap<String, Long>();
+        private final Set<String> finishedMissions = new HashSet<String>();
+        private final Set<String> paidOutMissions = new HashSet<String>();
+        private final Map<String, MissionContactRecord> spawnedContacts = new LinkedHashMap<String, MissionContactRecord>();
+
+        public synchronized ActionResult registerAccept(String senderPeerId, boolean senderIsHost, MissionRecord rec) {
+            if (rec == null) return ActionResult.reject("null_record");
+            if (!isValidId(rec.missionId)) return ActionResult.reject("invalid_mission_id");
+            if (!isValidId(rec.ownerPeerId)) return ActionResult.reject("invalid_owner_id");
+            if (!isValidBoundedText(rec.ownerName, MAX_NAME_LEN)) return ActionResult.reject("oversized_owner_name");
+            if (!isValidBoundedText(rec.title, MAX_NAME_LEN)) return ActionResult.reject("oversized_title");
+            if (!isValidOptionalId(rec.factionId)) return ActionResult.reject("invalid_faction_id");
+            if (!isValidOptionalId(rec.targetLocId)) return ActionResult.reject("invalid_loc_id");
+            if (!isValidBoundedText(rec.targetName, MAX_NAME_LEN)) return ActionResult.reject("oversized_target");
+            if (!isValidBoundedText(rec.stage, MAX_STAGE_LEN)) return ActionResult.reject("oversized_stage");
+            if (!isValidBoundedText(rec.summary, MAX_SUMMARY_LEN)) return ActionResult.reject("oversized_summary");
+            if (!isValidHubMissionType(rec.hubMissionType)) return ActionResult.reject("invalid_hub_mission_type");
+            if (!isValidOptionalId(rec.vanillaMissionId)) return ActionResult.reject("invalid_vanilla_mission_id");
+            if (!isValidBoundedText(rec.stageKey, MAX_STAGE_LEN)) return ActionResult.reject("oversized_stage_key");
+            if (!isValidOptionalId(rec.contactPersonId)) return ActionResult.reject("invalid_contact_person_id");
+            if (!isValidOptionalId(rec.contactMarketId)) return ActionResult.reject("invalid_contact_market_id");
+            if (rec.rewardCredits < 0L || rec.rewardCredits > MAX_REWARD_CREDITS) {
+                return ActionResult.reject("reward_out_of_bounds");
+            }
+            if (rec.stageSeq < 0 || rec.stageSeq > 10000) {
+                return ActionResult.reject("invalid_stage_seq");
+            }
+
+            // Authority: non-Host sender must match ownerPeerId
+            if (!senderIsHost && (senderPeerId == null || !senderPeerId.equals(rec.ownerPeerId))) {
+                return ActionResult.reject("sender_owner_mismatch");
+            }
+
+            // Replay guard: cannot re-accept a finished mission
+            if (finishedMissions.contains(rec.missionId)) {
+                return ActionResult.reject("already_finished");
+            }
+
+            MissionRecord existing = activeMissions.get(rec.missionId);
+            if (existing != null) {
+                if (!existing.ownerPeerId.equals(rec.ownerPeerId)) {
+                    return ActionResult.reject("owner_change_forbidden");
+                }
+                long lockedReward = authoritativeRewards.containsKey(rec.missionId)
+                        ? authoritativeRewards.get(rec.missionId).longValue() : existing.rewardCredits;
+                if (rec.rewardCredits > lockedReward) {
+                    return ActionResult.reject("reward_inflation_forbidden");
+                }
+                int curSeq = missionStageSeq.containsKey(rec.missionId)
+                        ? missionStageSeq.get(rec.missionId).intValue() : 0;
+                if (rec.stageSeq < curSeq) {
+                    return ActionResult.reject("stage_regression");
+                }
+                if (rec.stageSeq > curSeq + MAX_STAGE_STEP) {
+                    return ActionResult.reject("unauthorized_stage_jump");
+                }
+                activeMissions.put(rec.missionId, rec);
+                missionStageSeq.put(rec.missionId, rec.stageSeq);
+                return ActionResult.ok(rec);
+            }
+
+            if (activeMissions.size() >= MAX_ACTIVE_MISSIONS) {
+                return ActionResult.reject("max_active_missions_reached");
+            }
+            if (rec.stageSeq != 0 && !senderIsHost) {
+                return ActionResult.reject("initial_stage_seq_must_be_zero");
+            }
+
+            activeMissions.put(rec.missionId, rec);
+            missionStageSeq.put(rec.missionId, rec.stageSeq);
+            authoritativeRewards.put(rec.missionId, rec.rewardCredits);
+            return ActionResult.ok(rec);
+        }
+
+        public synchronized ActionResult applyStageTransition(String senderPeerId, boolean senderIsHost,
+                                                              String missionId, int nextStageSeq,
+                                                              String nextStageKey, String nextStageText,
+                                                              String targetLocId, String targetName,
+                                                              String byPeerId, String byName) {
+            if (!isValidId(missionId)) return ActionResult.reject("invalid_mission_id");
+            if (!isValidBoundedText(nextStageKey, MAX_STAGE_LEN)) return ActionResult.reject("oversized_stage_key");
+            if (!isValidBoundedText(nextStageText, MAX_STAGE_LEN)) return ActionResult.reject("oversized_stage");
+            if (!isValidOptionalId(targetLocId)) return ActionResult.reject("invalid_loc_id");
+            if (!isValidBoundedText(targetName, MAX_NAME_LEN)) return ActionResult.reject("oversized_target");
+            if (!isValidOptionalId(byPeerId)) return ActionResult.reject("invalid_by_id");
+            if (!isValidBoundedText(byName, MAX_NAME_LEN)) return ActionResult.reject("oversized_by_name");
+
+            if (finishedMissions.contains(missionId)) {
+                return ActionResult.reject("already_finished");
+            }
+            MissionRecord existing = activeMissions.get(missionId);
+            if (existing == null) {
+                return ActionResult.reject("unknown_mission");
+            }
+            if (!senderIsHost && (senderPeerId == null || !senderPeerId.equals(existing.ownerPeerId))) {
+                return ActionResult.reject("unauthorized_stage_sender");
+            }
+
+            int curSeq = missionStageSeq.containsKey(missionId)
+                    ? missionStageSeq.get(missionId).intValue() : 0;
+            if (nextStageSeq <= curSeq) {
+                return ActionResult.reject("stage_regression_or_duplicate");
+            }
+            if (nextStageSeq > curSeq + MAX_STAGE_STEP) {
+                return ActionResult.reject("unauthorized_stage_jump");
+            }
+
+            MissionRecord updated = existing.withStageUpdate(
+                    nextStageSeq, nextStageKey, nextStageText, targetLocId, targetName, byPeerId, byName);
+            activeMissions.put(missionId, updated);
+            missionStageSeq.put(missionId, nextStageSeq);
+            return ActionResult.ok(updated);
+        }
+
+        public synchronized ActionResult registerContactSpawn(String senderPeerId, boolean senderIsHost,
+                                                              MissionContactRecord contact) {
+            if (contact == null) return ActionResult.reject("null_contact");
+            if (!isValidId(contact.personId)) return ActionResult.reject("invalid_contact_person_id");
+            if (!isValidOptionalId(contact.missionId)) return ActionResult.reject("invalid_mission_id");
+            if (!isValidId(contact.marketId)) return ActionResult.reject("invalid_market_id");
+            if (!isValidBoundedText(contact.firstName, MAX_NAME_LEN)) return ActionResult.reject("oversized_first_name");
+            if (!isValidBoundedText(contact.lastName, MAX_NAME_LEN)) return ActionResult.reject("oversized_last_name");
+            if (!isValidBoundedText(contact.rankId, MAX_NAME_LEN)) return ActionResult.reject("oversized_rank");
+            if (!isValidBoundedText(contact.postId, MAX_NAME_LEN)) return ActionResult.reject("oversized_post");
+            if (!isValidOptionalId(contact.factionId)) return ActionResult.reject("invalid_faction_id");
+            if (!isValidBoundedText(contact.portrait, MAX_SUMMARY_LEN)) return ActionResult.reject("oversized_portrait");
+            if (!isValidBoundedText(contact.importance, MAX_ID_LEN)) return ActionResult.reject("oversized_importance");
+            if (!isValidContactState(contact.contactState)) return ActionResult.reject("invalid_contact_state");
+            if (!isValidOptionalId(contact.ownerPeerId)) return ActionResult.reject("invalid_owner_id");
+            if (!isValidBoundedText(contact.byName, MAX_NAME_LEN)) return ActionResult.reject("oversized_by_name");
+
+            if (!senderIsHost) {
+                if (contact.missionId.isEmpty()) {
+                    return ActionResult.reject("guest_contact_requires_mission");
+                }
+                MissionRecord linked = activeMissions.get(contact.missionId);
+                if (linked == null) {
+                    return ActionResult.reject("unknown_mission_for_contact");
+                }
+                if (senderPeerId == null || !senderPeerId.equals(linked.ownerPeerId)) {
+                    return ActionResult.reject("unauthorized_contact_sender");
+                }
+            }
+
+            MissionContactRecord prev = spawnedContacts.get(contact.dedupKey());
+            if (prev != null) {
+                int prevRank = CONTACT_STATE_RANK.containsKey(prev.contactState)
+                        ? CONTACT_STATE_RANK.get(prev.contactState).intValue() : 0;
+                int nextRank = CONTACT_STATE_RANK.containsKey(contact.contactState)
+                        ? CONTACT_STATE_RANK.get(contact.contactState).intValue() : 0;
+                if (nextRank <= prevRank) {
+                    return ActionResult.reject("duplicate_contact");
+                }
+                spawnedContacts.put(contact.dedupKey(), contact);
+                return ActionResult.okContact(contact);
+            }
+
+            if (spawnedContacts.size() >= MAX_SYNCED_CONTACTS) {
+                return ActionResult.reject("max_synced_contacts_reached");
+            }
+            spawnedContacts.put(contact.dedupKey(), contact);
+            return ActionResult.okContact(contact);
+        }
+
+        public synchronized ActionResult authorizeCompletion(String senderPeerId, boolean senderIsHost,
+                                                             String missionId, String outcome,
+                                                             long claimedReward,
+                                                             String completedByPeerId, String completedByName) {
+            if (!isValidId(missionId)) return ActionResult.reject("invalid_mission_id");
+            if (!isValidOutcome(outcome)) return ActionResult.reject("invalid_outcome");
+            if (!isValidOptionalId(completedByPeerId)) return ActionResult.reject("invalid_by_id");
+            if (!isValidBoundedText(completedByName, MAX_NAME_LEN)) return ActionResult.reject("oversized_by_name");
+            if (claimedReward < 0L || claimedReward > MAX_REWARD_CREDITS) {
+                return ActionResult.reject("reward_out_of_bounds");
+            }
+
+            if (finishedMissions.contains(missionId) || paidOutMissions.contains(missionId)) {
+                return ActionResult.reject("already_finished_or_paid");
+            }
+
+            MissionRecord existing = activeMissions.get(missionId);
+            if (existing == null) {
+                return ActionResult.reject("unknown_mission");
+            }
+
+            if (!senderIsHost && (senderPeerId == null || !senderPeerId.equals(existing.ownerPeerId))) {
+                return ActionResult.reject("unauthorized_completion_sender");
+            }
+
+            if (!OUTCOME_COMPLETED.equals(outcome)) {
+                if (claimedReward > 0L) {
+                    return ActionResult.reject("nonzero_reward_on_non_completion");
+                }
+                activeMissions.remove(missionId);
+                missionStageSeq.remove(missionId);
+                finishedMissions.add(missionId);
+                paidOutMissions.add(missionId);
+                return ActionResult.okPayout(0L, existing);
+            }
+
+            long lockedReward = authoritativeRewards.containsKey(missionId)
+                    ? authoritativeRewards.get(missionId).longValue() : existing.rewardCredits;
+            if (claimedReward > lockedReward) {
+                return ActionResult.reject("forged_reward_exceeds_authoritative");
+            }
+
+            activeMissions.remove(missionId);
+            missionStageSeq.remove(missionId);
+            finishedMissions.add(missionId);
+            paidOutMissions.add(missionId);
+            return ActionResult.okPayout(claimedReward, existing);
+        }
+
+        public synchronized MissionRecord getActive(String missionId) {
+            return activeMissions.get(missionId);
+        }
+
+        public synchronized List<MissionRecord> listActive() {
+            return Collections.unmodifiableList(new ArrayList<MissionRecord>(activeMissions.values()));
+        }
+
+        public synchronized int getStageSeq(String missionId) {
+            Integer v = missionStageSeq.get(missionId);
+            return v == null ? -1 : v.intValue();
+        }
+
+        public synchronized long getAuthoritativeReward(String missionId) {
+            Long v = authoritativeRewards.get(missionId);
+            return v == null ? -1L : v.longValue();
+        }
+
+        public synchronized boolean isFinished(String missionId) {
+            return missionId != null && finishedMissions.contains(missionId);
+        }
+
+        public synchronized MissionContactRecord getContact(String personId) {
+            return spawnedContacts.get(personId);
+        }
+
+        public synchronized List<MissionContactRecord> listContacts() {
+            return Collections.unmodifiableList(new ArrayList<MissionContactRecord>(spawnedContacts.values()));
+        }
+
+        public synchronized List<MissionRecord> removeByOwner(String ownerPeerId) {
+            List<MissionRecord> removed = new ArrayList<MissionRecord>();
+            if (ownerPeerId == null || ownerPeerId.isEmpty()) return removed;
+            List<String> keys = new ArrayList<String>();
+            for (MissionRecord r : activeMissions.values()) {
+                if (ownerPeerId.equals(r.ownerPeerId)) {
+                    keys.add(r.missionId);
+                    removed.add(r);
+                }
+            }
+            for (String k : keys) {
+                activeMissions.remove(k);
+                missionStageSeq.remove(k);
+            }
+            return removed;
+        }
+
+        public synchronized void clear() {
+            activeMissions.clear();
+            missionStageSeq.clear();
+            authoritativeRewards.clear();
+            finishedMissions.clear();
+            paidOutMissions.clear();
+            spawnedContacts.clear();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Legacy SharedMissionState (kept backward-compatible for LoopbackProtocolTest)
+    // -------------------------------------------------------------------------
 
     /** Pure state tracker for shared missions on any peer, guarding against duplicate completions/payouts. */
     public static final class SharedMissionState {
@@ -219,6 +869,10 @@ public final class SharedMissionProtocol {
             finishedMissionIds.clear();
         }
     }
+
+    // -------------------------------------------------------------------------
+    // mission_item special item lending pool
+    // -------------------------------------------------------------------------
 
     /** One mission_item-tagged special item held in a player's fleet cargo (no hardcoded vanilla IDs). */
     public static final class MissionItemEntry {
@@ -308,28 +962,26 @@ public final class SharedMissionProtocol {
     public static List<MissionItemEntry> decodeMissionItems(MultiplayerMessage m) {
         List<MissionItemEntry> out = new ArrayList<MissionItemEntry>();
         if (m == null) return out;
-        String peerId = m.get("peer", "");
+        String peer = m.get("peer", "");
         String peerName = m.get("peerName", "Player");
         String raw = m.get("items", "");
         if (raw.isEmpty()) return out;
         for (String rec : raw.split(";")) {
             String[] f = rec.split(",", -1);
             if (f.length < 4) continue;
-            String specId = unesc(f[0]);
-            if (specId.isEmpty()) continue;
-            int qty = 1;
-            try { qty = Integer.parseInt(f[3].trim()); } catch (NumberFormatException ignored) {}
-            if (qty > 0) {
-                out.add(new MissionItemEntry(peerId, peerName, specId, unesc(f[1]), unesc(f[2]), qty));
-            }
+            String spec = unesc(f[0]);
+            if (spec.isEmpty()) continue;
+            int qty = WireCodec.parseInt(f[3].trim(), 0);
+            if (qty <= 0) continue;
+            out.add(new MissionItemEntry(peer, peerName, spec, unesc(f[1]), unesc(f[2]), qty));
         }
         return out;
     }
 
     public static MultiplayerMessage missionItemConsumeMessage(String actorPeerId, String actorName,
                                                                String holderPeerId, String holderName,
-                                                               String specId, String data, String displayName,
-                                                               String missionContext) {
+                                                               String specId, String data,
+                                                               String displayName, String missionContext) {
         return new MultiplayerMessage(MISSION_ITEM_CONSUME)
                 .put("actor", nz(actorPeerId))
                 .put("actorName", nz(actorName))
