@@ -214,6 +214,9 @@ fn xstream_gadget_tags_and_doctypes_are_rejected() {
         r#"<CampaignEngine><x class="java.beans.EventHandler"/></CampaignEngine>"#,
         r#"<!DOCTYPE x [<!ENTITY a "b">]><CampaignEngine>&a;</CampaignEngine>"#,
         r#"<CampaignEngine><x class="sun.&#114;eflect.Foo"/></CampaignEngine>"#,
+        // M6.3: text-node XStream gadgets must be blocked by GADGET_TEXT_MARKERS (not only tag/attr scan).
+        r#"<CampaignEngine><java-class>java.lang.ProcessBuilder</java-class></CampaignEngine>"#,
+        r#"<CampaignEngine><java-class>sun.misc.Unsafe</java-class></CampaignEngine>"#,
     ];
     for b in bad {
         for payload in [b.as_bytes().to_vec(), gzip(b.as_bytes())] {
