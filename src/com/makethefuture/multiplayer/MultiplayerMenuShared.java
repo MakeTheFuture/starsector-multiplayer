@@ -201,25 +201,6 @@ public final class MultiplayerMenuShared {
         }
     }
 
-    /** Framed status pill/badge for the top header bar (e.g. Helper: Connected / Not Running). */
-    static CustomPanelAPI createStatusPill(CustomPanelAPI parent, float x, float y, float w, float h,
-                                           String text, Color textColor, final Color borderColor, final Color fillColor) {
-        CustomPanelAPI pill = Global.getSettings().createCustom(w, h, new BaseCustomUIPanelPlugin() {
-            private PositionAPI pos;
-            @Override public void positionChanged(PositionAPI position) { this.pos = position; }
-            @Override public void renderBelow(float alphaMult) {
-                if (pos == null) return;
-                drawCrispBox(pos.getX(), pos.getY(), pos.getWidth(), pos.getHeight(), fillColor, borderColor, alphaMult);
-            }
-        });
-        TooltipMakerAPI pt = pill.createUIElement(w - 8f, h - 2f, false);
-        LabelAPI lbl = pt.addPara(text, textColor, 0f);
-        lbl.setAlignment(Alignment.MID);
-        pill.addUIElement(pt).inTL(4f, Math.max(2f, (h - 16f) * 0.5f));
-        parent.addComponent(pill).inTL(x, y);
-        return pill;
-    }
-
     /** Portrait with crisp 1px inset border (for top-right chip and preview card). */
     static CustomPanelAPI addFramedPortrait(CustomPanelAPI parent, String rawPath, float x, float y, float size,
                                             final Color borderColor) {

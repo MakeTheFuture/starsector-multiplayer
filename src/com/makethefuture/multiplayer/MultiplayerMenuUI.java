@@ -19,6 +19,7 @@ import com.fs.starfarer.api.ui.ButtonAPI;
 import com.fs.starfarer.api.ui.CustomPanelAPI;
 import com.fs.starfarer.api.ui.CutStyle;
 import com.fs.starfarer.api.ui.Fonts;
+import com.fs.starfarer.api.ui.LabelAPI;
 import com.fs.starfarer.api.ui.PositionAPI;
 import com.fs.starfarer.api.ui.TextFieldAPI;
 import com.fs.starfarer.api.ui.TooltipMakerAPI;
@@ -60,7 +61,7 @@ public final class MultiplayerMenuUI {
     static final float PANEL_W = 1120f;
     static final float PANEL_H = 660f;
     private static final float MARGIN = 18f;
-    private static final float HEADER_H = 54f;
+    private static final float HEADER_H = 58f;
     private static final float TAB_BAR_H = 30f;
     private static final float FOOTER_H = 44f;
     private static final float BODY_TOP = MARGIN + HEADER_H + TAB_BAR_H + 8f;
@@ -719,44 +720,64 @@ public final class MultiplayerMenuUI {
             tab = TAB_SESSION;
         }
 
-        // 1. Header: enlarged 46px Multiplayer emblem + title + framed Helper status pill + Main-Menu-Only Profile chip
+        // 1. Shared header: 54px Multiplayer emblem with title and borderless Helper status
         float hdrY = MARGIN - 2f;
-        MultiplayerMenuShared.addPortraitOrEmblem(overlay, EMBLEM_SPRITE, MARGIN, hdrY + 2f, 46f);
-        TooltipMakerAPI titleEl = overlay.createUIElement(184f, 34f, false);
-        titleEl.setParaFont(Fonts.ORBITRON_20AABOLD);
-        titleEl.addPara("Multiplayer", MpUiPrimitives.safeBrightPlayerColor(), 4f);
-        overlay.addUIElement(titleEl).inTL(MARGIN + 56f, hdrY + 10f);
+        CustomPanelAPI emblem = MultiplayerMenuShared.addPortraitOrEmblem(overlay, EMBLEM_SPRITE, MARGIN, hdrY, 54f);
+        CustomPanelAPI brand = Global.getSettings().createCustom(220f, 54f, null);
+        overlay.addComponent(brand).rightOfTop(emblem, 10f);
 
-        // Framed Helper connection status pill in the top header bar
+        TooltipMakerAPI titleEl = brand.createUIElement(220f, 27f, false);
+        titleEl.setParaFont(Fonts.ORBITRON_24AABOLD);
+        LabelAPI title = titleEl.addPara("Multiplayer", MpUiPrimitives.safeBrightPlayerColor(), 0f);
+        placeHeaderLabel(title, 0f);
+        brand.addUIElement(titleEl).inTL(0f, 2f);
+
         boolean checking = (snap != null && !snap.checked);
         String helperBadgeText = on ? "Helper: Connected"
                 : (checking ? "Helper: Checking..." : "Helper: Not Running");
-        Color helperBadgeColor = on ? Misc.getPositiveHighlightColor()
+        final Color helperBadgeColor = on ? Misc.getPositiveHighlightColor()
                 : (checking ? Misc.getGrayColor() : Misc.getNegativeHighlightColor());
-        Color helperBorderColor = on ? new Color(90, 210, 130, 195)
-                : (checking ? new Color(110, 135, 145, 170) : new Color(215, 105, 85, 200));
-        Color helperFillColor = on ? new Color(14, 52, 34, 210)
-                : (checking ? new Color(22, 36, 44, 200) : new Color(56, 22, 20, 210));
-        MultiplayerMenuShared.createStatusPill(overlay, MARGIN + 240f, hdrY + 11f, 176f, 28f,
-                helperBadgeText, helperBadgeColor, helperBorderColor, helperFillColor);
 
-        // Top-right Profile chip: Main-Menu ONLY, sole entry point to Profile (no "- Edit profile" suffix, no duplicate tab)
+
+        final CustomPanelAPI dot = Global.getSettings().createCustom(6f, 6f, new BaseCustomUIPanelPlugin() {
+            private PositionAPI pos;
+            @Override public void positionChanged(PositionAPI position) { this.pos = position; }
+            @Override public void renderBelow(float alphaMult) {
+                if (pos == null) return;
+                GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_CURRENT_BIT);
+                try {
+                    GL11.glEnable(GL11.GL_BLEND);
+                    GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+                    GL11.glDisable(GL11.GL_TEXTURE_2D);
+                    float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
+                    GL11.glColor4f(helperBadgeColor.getRed() / 255f, helperBadgeColor.getGreen() / 255f,
+                            helperBadgeColor.getBlue() / 255f, a);
+                    float cx = pos.getX() + pos.getWidth() * 0.5f;
+                    float cy = pos.getY() + pos.getHeight() * 0.5f;
+                    GL11.glBegin(GL11.GL_TRIANGLE_FAN);
+                    GL11.glVertex2f(cx, cy);
+                    for (int i = 0; i <= 20; i++) {
+                        double angle = i * Math.PI * 2.0 / 20.0;
+                        GL11.glVertex2f(cx + (float) Math.cos(angle) * 3f, cy + (float) Math.sin(angle) * 3f);
+                    }
+                    GL11.glEnd();
+                } finally {
+                    GL11.glPopAttrib();
+                }
+            }
+        });
+        CustomPanelAPI statusRow = Global.getSettings().createCustom(220f, 18f, null);
+        brand.addComponent(statusRow).belowLeft(titleEl, 5f);
+        TooltipMakerAPI statusEl = statusRow.createUIElement(208f, 18f, false);
+        statusEl.setParaFont(Fonts.DEFAULT_SMALL);
+        LabelAPI statusLabel = statusEl.addPara(helperBadgeText, helperBadgeColor, 0f);
+        placeHeaderLabel(statusLabel, 0f);
+        statusRow.addComponent(dot).inTL(0f, 5f);
+        statusRow.addUIElement(statusEl).inTL(12f, 0f);
+
+        // Top-right Profile box: Main-Menu ONLY shortcut to the Profile tab.
         if (!inSessionMode) {
-            float chipW = 248f;
-            float chipH = 50f;
-            float chipX = curW - MARGIN - chipW;
-            String shownName = PlayerProfileConfig.sanitizeDisplayName(playerName, PlayerProfileConfig.localCaptainName(), null);
-            // Put the clickable ButtonAPI directly on overlay (same as addTopTab) so OverlayPlugin.buttonPressed always fires
-            TooltipMakerAPI bt = overlay.createUIElement(chipW + 6f, chipH + 2f, false);
-            Color fg = tab == TAB_PROFILE ? MultiplayerMenuShared.ACTIVE_TEXT : MpUiPrimitives.safeBrightPlayerColor();
-            Color bg = tab == TAB_PROFILE ? MultiplayerMenuShared.ACTIVE_BG : MultiplayerMenuShared.CHECK_OFF_BG;
-            ButtonAPI chipBtn = bt.addButton(shownName, BTN_EDIT_PROFILE, fg, bg, Alignment.MID, CutStyle.ALL, chipW, chipH, 0f);
-            chipBtn.setShortcut(Keyboard.KEY_NONE, false);
-            chipBtn.getPosition().inTL(0f, 0f);
-            MultiplayerMenuShared.addHover(bt, chipBtn, "Edit captain profile (name & portrait)");
-            overlay.addUIElement(bt).inTL(chipX, hdrY);
-            MultiplayerMenuShared.addFramedPortrait(overlay, profilePortrait, chipX + 4f, hdrY + 4f, 42f,
-                    tab == TAB_PROFILE ? MultiplayerMenuShared.CARD_SEL_BORDER : MpUiPrimitives.safeBasePlayerColor());
+            buildProfileHeaderBox();
         }
 
         boolean pendingJoin = isPendingJoin(snap);
@@ -764,7 +785,7 @@ public final class MultiplayerMenuUI {
             subView = SUB_DOWNLOAD;
         }
 
-        // 2. Vanilla CutStyle.TOP tab bar (Main Menu: Join Game + Host Game only; In-Session: Session only)
+        // 2. Vanilla CutStyle.TOP tab bar (Main Menu: Join Game, Host Game, Profile; In-Session: Session only)
         float tabY = MARGIN + HEADER_H;
         if (subView == SUB_NONE) {
             if (inSessionMode) {
@@ -772,6 +793,7 @@ public final class MultiplayerMenuUI {
             } else {
                 addTopTab(MARGIN, tabY, 150f, "Join Game", BTN_TAB_JOIN, tab == TAB_JOIN);
                 addTopTab(MARGIN + 156f, tabY, 150f, "Host Game", BTN_TAB_HOST, tab == TAB_HOST);
+                addTopTab(MARGIN + 312f, tabY, 150f, "Profile", BTN_TAB_PROFILE, tab == TAB_PROFILE);
             }
         }
 
@@ -833,9 +855,162 @@ public final class MultiplayerMenuUI {
         buildFooter(snap, on);
     }
 
+    private static void placeHeaderLabel(LabelAPI label, float x) {
+        label.getPosition().inTL(x, 0f);
+        label.getPosition().setXAlignOffset(0f);
+    }
+
+    private static float headerTextWidth(TooltipMakerAPI measure, String text, boolean large) {
+        if (text == null || text.isEmpty()) return 0f;
+        float width = -1f;
+        try { width = measure.computeStringWidth(text); } catch (Throwable ignored) {}
+        if (width > 0f && !Float.isInfinite(width)) return width;
+        // Conservative estimate when native font metrics are unavailable (headless tests).
+        float estimate = 0f;
+        for (int i = 0; i < text.length();) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            float w;
+            if (cp == ' ') w = 4f;
+            else if (cp == 'i' || cp == 'l' || cp == 'I' || cp == '.' || cp == ',' || cp == '\'') w = 4f;
+            else if (cp == 'W' || cp == 'M' || cp == '@' || cp == '%' || cp > 255) w = 14f;
+            else if (Character.isUpperCase(cp) || cp == 'm' || cp == 'w') w = 11f;
+            else w = 8f;
+            estimate += large ? w * 1.35f : w;
+        }
+        return estimate;
+    }
+
+    private static List<String> wrapHeaderName(TooltipMakerAPI measure, String name, float avail) {
+        List<String> lines = new ArrayList<String>();
+        String rest = name.trim();
+        while (!rest.isEmpty()) {
+            if (headerTextWidth(measure, rest, false) <= avail) {
+                lines.add(rest);
+                break;
+            }
+            int end = 0;
+            int lastSpace = -1;
+            while (end < rest.length()) {
+                int next = end + Character.charCount(rest.codePointAt(end));
+                if (headerTextWidth(measure, rest.substring(0, next), false) > avail) break;
+                if (rest.charAt(end) == ' ') lastSpace = end;
+                end = next;
+            }
+            if (end == 0) end = Character.charCount(rest.codePointAt(0));
+            int cut = lastSpace > 0 && end < rest.length() && rest.charAt(end) != ' ' ? lastSpace : end;
+            lines.add(rest.substring(0, cut).trim());
+            rest = rest.substring(cut).trim();
+        }
+        if (lines.size() > 3) {
+            String last = lines.get(2);
+            while (!last.isEmpty() && headerTextWidth(measure, last + "...", false) > avail) {
+                last = last.substring(0, last.offsetByCodePoints(last.length(), -1));
+            }
+            lines = new ArrayList<String>(lines.subList(0, 2));
+            lines.add(last.trim() + "...");
+        }
+        return lines;
+    }
+
+    private void buildProfileHeaderBox() {
+        final String shownName = PlayerProfileConfig.sanitizeDisplayName(playerName, PlayerProfileConfig.localCaptainName(), null);
+        final float chipH = 86f;
+        final float portraitSize = 72f;
+        final float portraitPad = 7f;
+        final float textLeft = 10f;
+        final float textGap = 8f;
+        final float overhead = textLeft + textGap + portraitSize + portraitPad;
+
+        TooltipMakerAPI largeMeasure = overlay.createUIElement(100f, 24f, false);
+        largeMeasure.setParaFont(Fonts.INSIGNIA_LARGE);
+        final TooltipMakerAPI measure = overlay.createUIElement(100f, 24f, false);
+        measure.setParaFont(Fonts.DEFAULT_SMALL);
+
+        float panelWidth = computePanelW(Global.getSettings().getScreenWidth());
+        float tabsRight = MARGIN + 3f * 150f + 12f;
+        float maxW = Math.max(196f, Math.min(280f, panelWidth - MARGIN - tabsRight - 12f));
+
+        boolean large = headerTextWidth(largeMeasure, shownName, true) <= 196f - overhead;
+        float naturalW = (float) Math.ceil(headerTextWidth(measure, shownName, false) + overhead);
+        final float chipW = large ? 196f : Math.max(196f, Math.min(maxW, naturalW));
+        final float textW = chipW - overhead;
+        final List<String> lines;
+        if (large) {
+            lines = new ArrayList<String>();
+            lines.add(shownName);
+        } else {
+            lines = wrapHeaderName(measure, shownName, textW);
+        }
+
+        final boolean active = tab == TAB_PROFILE;
+        final Color fill = active ? new Color(18, 66, 82, 240) : new Color(12, 43, 53, 240);
+        final Color border = active ? MultiplayerMenuShared.CARD_SEL_BORDER : MpUiPrimitives.safeBasePlayerColor();
+        CustomPanelAPI chip = Global.getSettings().createCustom(chipW, chipH, new BaseCustomUIPanelPlugin() {
+            private PositionAPI pos;
+            @Override public void positionChanged(PositionAPI position) { this.pos = position; }
+            @Override public void renderBelow(float alphaMult) {
+                if (pos == null) return;
+                MultiplayerMenuShared.drawCrispBox(pos.getX(), pos.getY(), pos.getWidth(), pos.getHeight(),
+                        fill, null, alphaMult);
+            }
+            @Override public void render(float alphaMult) {
+                if (pos == null) return;
+                MultiplayerMenuShared.drawCrispRectOutline(pos.getX(), pos.getY(), pos.getWidth(), pos.getHeight(),
+                        1f, border, alphaMult);
+            }
+            @Override public void buttonPressed(Object buttonId) {
+                MultiplayerMenuShared.ButtonSink sink = MultiplayerMenuShared.activeButtonSink;
+                if (sink != null) sink.onButton(buttonId);
+            }
+        });
+        float chipTop = MARGIN + HEADER_H + (TAB_BAR_H - 2f) - chipH;
+        overlay.addComponent(chip).inTR(MARGIN, chipTop);
+
+        TooltipMakerAPI bt = chip.createUIElement(chipW - 4f, chipH - 4f, false);
+        Color fg = active ? MultiplayerMenuShared.ACTIVE_TEXT : MpUiPrimitives.safeBrightPlayerColor();
+        ButtonAPI chipBtn = bt.addButton("", BTN_EDIT_PROFILE, fg, fill, Alignment.MID, CutStyle.NONE,
+                chipW - 4f, chipH - 4f, 0f);
+        chipBtn.setShortcut(Keyboard.KEY_NONE, false);
+        chipBtn.getPosition().inTL(0f, 0f);
+        // Keep the dark teal fill on hover; the active border still indicates selection.
+        chipBtn.setHighlightBrightness(0f);
+        chipBtn.setGlowBrightness(0f);
+        final String hoverText = shownName + " - Edit captain profile (name & portrait)";
+        bt.addTooltipTo(new TooltipMakerAPI.TooltipCreator() {
+            @Override public boolean isTooltipExpandable(Object tooltipParam) { return false; }
+            @Override public float getTooltipWidth(Object tooltipParam) { return 240f; }
+            @Override public void createTooltip(TooltipMakerAPI tooltip, boolean expanded, Object tooltipParam) {
+                tooltip.addPara(hoverText, Misc.getHighlightColor(), 0f);
+            }
+        }, chipBtn, TooltipMakerAPI.TooltipLocation.LEFT);
+        chip.addUIElement(bt).inTL(2f, 2f);
+
+        CustomPanelAPI portrait = MultiplayerMenuShared.addFramedPortrait(chip, profilePortrait,
+                chipW - portraitPad - portraitSize, portraitPad, portraitSize, border);
+        portrait.getPosition().inBR(portraitPad, portraitPad);
+
+        float lineH = large ? 21f : 18f;
+        float totalH = lines.size() * lineH;
+        float y = Math.round((chipH - totalH) * 0.5f);
+        for (String line : lines) {
+            TooltipMakerAPI nt = chip.createUIElement(textW, lineH, false);
+            nt.setParaFont(large ? Fonts.INSIGNIA_LARGE : Fonts.DEFAULT_SMALL);
+            LabelAPI label = nt.addPara(line, fg, 0f);
+            float lw = headerTextWidth(large ? largeMeasure : measure, line, large);
+            placeHeaderLabel(label, 0f);
+            // Center the containing element: vanilla resets a label's own position when its tooltip is attached.
+            float offset = Math.max(0f, Math.round((textW - lw) * 0.5f));
+            chip.addUIElement(nt).inTL(textLeft + offset, y);
+            y += lineH;
+        }
+    }
+
     private void addTopTab(float x, float y, float w, String label, Object id, boolean active) {
         TooltipMakerAPI t = overlay.createUIElement(w + 10f, TAB_BAR_H, false);
         ButtonAPI b = MultiplayerMenuShared.vanillaBtn(t, label, id, w, TAB_BAR_H - 2f, 0f, CutStyle.TOP, active, active);
+        b.setChecked(active);
+        if (active) b.highlight(); else b.unhighlight();
         b.getPosition().inTL(0f, 0f);
         overlay.addUIElement(t).inTL(x, y);
     }
