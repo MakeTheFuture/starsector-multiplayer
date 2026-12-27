@@ -257,8 +257,12 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
                         MultiplayerLootSplitController.get().onRemoteCargoLootSplit(sector, session, qm);
                     }
                 }
+                for (MultiplayerMessage slm : session.drainSharedLootUpdates()) {
+                    SharedLootController.get().onMessage(sector, session, slm, now);
+                }
                 MapPingController.get().advance(sector, session, now);
                 MultiplayerLootSplitController.get().advance(sector, session, now);
+                RiderLootPreviewController.get().advance(sector, session, now);
                 RiderFleetController.get().advance(partnerRegistry);
                 SharedFleetMirrorController.get().advance(sector);
                 RiderTradeLockController.get().advance(sector);

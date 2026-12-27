@@ -179,6 +179,7 @@ public final class MultiplayerSession {
     volatile boolean sessionLootSplit = false;
     final List<MultiplayerMessage> radarQueue = new ArrayList<MultiplayerMessage>();
     final List<MultiplayerMessage> qolQueue = new ArrayList<MultiplayerMessage>();
+    final List<MultiplayerMessage> sharedLootQueue = new ArrayList<MultiplayerMessage>();
     final List<MultiplayerMessage> riderQueue = new ArrayList<MultiplayerMessage>();
     /** Guest side: latest remembered-ship status received from the Host in RIDER_REJOIN_STATUS (NONE until received). */
     volatile com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus riderRejoinStatus =
@@ -802,6 +803,10 @@ public final class MultiplayerSession {
 
     public List<MultiplayerMessage> drainQolUpdates() {
         synchronized (qolQueue) { return drainList(qolQueue); }
+    }
+
+    public List<MultiplayerMessage> drainSharedLootUpdates() {
+        synchronized (sharedLootQueue) { return drainList(sharedLootQueue); }
     }
 
     /** Stable local peer id ("host" on Host, assigned peer id on Joiner). */
@@ -2202,6 +2207,7 @@ public final class MultiplayerSession {
         missionQueue.clear();
         synchronized (radarQueue) { radarQueue.clear(); }
         synchronized (qolQueue) { qolQueue.clear(); }
+        synchronized (sharedLootQueue) { sharedLootQueue.clear(); }
         synchronized (riderQueue) { riderQueue.clear(); }
     }
 

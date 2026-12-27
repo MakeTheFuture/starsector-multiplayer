@@ -40,6 +40,8 @@ public final class ControllerLifecycle {
                     s -> PartnerIntelPlugin.removeAll(), null),
             new Entry("MapPingController", s -> { if (s != null) MapPingController.get().clearAll(s); }, null, null),
             new Entry("MultiplayerLootSplitController", s -> MultiplayerLootSplitController.get().reset(), null, null),
+            new Entry("SharedLootController", s -> SharedLootController.get().reset(), null, null),
+            new Entry("RiderLootPreviewController", s -> RiderLootPreviewController.get().reset(), null, null),
             new Entry("NpcMirrorController", s -> {
                 NpcMirrorController.get().resetAll();
                 if (s != null) NpcMirrorController.onLoad(s);

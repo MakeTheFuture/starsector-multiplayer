@@ -38,6 +38,8 @@ public class MultiplayerModPlugin extends BaseModPlugin {
 
         sector.getListenerManager().removeListenerOfClass(MultiplayerHotkeyListener.class);
         sector.getListenerManager().addListener(new MultiplayerHotkeyListener(), true);
+        sector.getListenerManager().removeListenerOfClass(RiderLootPreviewController.class);
+        sector.getListenerManager().addListener(RiderLootPreviewController.get(), true);
 
         MultiplayerHelperClient.setDefaultPortFromConfig(MultiplayerConfig.get().helperPort);
         MultiplayerSession.get().onCampaignLoaded();
