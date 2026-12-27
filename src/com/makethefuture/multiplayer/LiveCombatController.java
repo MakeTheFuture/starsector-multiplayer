@@ -1001,6 +1001,7 @@ public final class LiveCombatController {
     private boolean claimRejectedNotice = false;
 
     private void clearClaimState() {
+        clearRetreatRequests();
         receivedCommandState = null;
         claimAvailable = false;
         claimEnemyTaskRetreat = false;
@@ -1043,6 +1044,20 @@ public final class LiveCombatController {
             claimEnemyTaskRetreat = "1".equals(m.get("enemyTaskRetreat"));
             receivedCommandState = CombatProtocol.mergeCommandState(receivedCommandState,
                     CombatProtocol.decodeCommandState(m));
+        } else if (CombatProtocol.CB_RETREAT_REQ.equals(m.type)) {
+            if (!authority || ep != battleEpoch || seq <= 0L || !isActiveCoopParticipant(from)) return;
+            String to = m.get("to", "");
+            if (!to.isEmpty() && !to.equals(myPeerIdResolved())) return;
+            Long previous = retreatRequestSeqByPeer.get(from);
+            if (previous != null && seq <= previous.longValue()) return;
+            retreatRequestSeqByPeer.put(from, Long.valueOf(seq));
+            // Only the authenticated sender is retained; client-supplied identity or name fields are ignored.
+            retreatRequests.remove(from);
+            retreatRequests.put(from, Long.valueOf(seq));
+        } else if (CombatProtocol.CB_RETREAT_NO.equals(m.type)) {
+            if (authority || localSide != 0 || ep != battleEpoch || !from.equals(claimAuthority())) return;
+            if (!myPeerIdResolved().equals(m.get("to", ""))) return;
+            retreatRejectedSeq = Math.max(retreatRejectedSeq, seq);
         } else if (CombatProtocol.CB_CLAIM_REQ.equals(m.type)) {
             if (!authority || ep != battleEpoch) return;
             Participant p = participants.get(from);
@@ -1139,7 +1154,50 @@ public final class LiveCombatController {
 
     synchronized String claimLocalPeer() { return myPeerIdResolved(); }
 
+    private final Map<String, Long> retreatRequests = new LinkedHashMap<String, Long>();
+    private final Map<String, Long> retreatRequestSeqByPeer = new LinkedHashMap<String, Long>();
+    private long retreatRejectedSeq = 0L;
+
+    synchronized boolean isActiveCoopParticipant(String peerId) {
+        if (isPvp() || phase != Phase.IN_BATTLE || peerId == null || peerId.isEmpty()) return false;
+        Participant p = participants.get(peerId);
+        return p != null && p.side == 0 && p.isFighting() && !disconnectedPeers.contains(peerId);
+    }
+
+    synchronized Map<String, Long> takeRetreatRequests() {
+        Map<String, Long> result = new LinkedHashMap<String, Long>(retreatRequests);
+        retreatRequests.clear();
+        return result;
+    }
+
+    synchronized long getRetreatRejectedSeq() { return retreatRejectedSeq; }
+
+    synchronized String retreatAuthority() { return claimAuthority(); }
+
+    /** Resolves a display name from the session or the battle roster, never from a retreat request. */
+    synchronized String retreatPlayerName(String peerId) {
+        Participant p = participants.get(peerId);
+        String fallback = p != null && p.name != null && !p.name.trim().isEmpty() ? p.name : peerId;
+        try {
+            MultiplayerSession session = MultiplayerSession.get();
+            if (session != null && session.isLinked()) {
+                String name = session.displayNameForPeer(peerId);
+                if (name != null && !name.trim().isEmpty() && !"Player".equals(name)) fallback = name;
+            }
+        } catch (RuntimeException e) {
+            log.debug("Multiplayer: session display name unavailable for retreat attribution", e);
+        }
+        return CombatProtocol.cleanPlayerName(fallback, peerId);
+    }
+
+    private void clearRetreatRequests() {
+        retreatRequests.clear();
+        retreatRequestSeqByPeer.clear();
+        retreatRejectedSeq = 0L;
+    }
+
     private void claimAuthorityChanged() {
+        clearRetreatRequests();
         receivedCommandState = null;
         claimAvailable = false;
         claimEnemyTaskRetreat = false;

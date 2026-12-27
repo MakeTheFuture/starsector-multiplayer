@@ -711,8 +711,20 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         claimVictory.setAftermathSource(new ClaimVictorySync.AftermathSource() {
             @Override public CombatProtocol.Aftermath capture() { return captureAftermath(c); }
         });
+        syncRetreatBattle(c);
         if (c.isAuthority()) {
-            claimVictory.publish(engine, c, claimSender, now);
+            advanceAuthorityRetreat(c);
+            LiveCombatController.Sender attributedSender = new LiveCombatController.Sender() {
+                @Override public void send(MultiplayerMessage m) {
+                    if (m != null && CombatProtocol.CB_CLAIM_STATE.equals(m.type)
+                            && "1".equals(m.get("playerInFullRetreat"))) {
+                        CombatProtocol.addRetreatAttribution(m, retreatIssuer, retreatIssuerName, retreatOrder);
+                    }
+                    claimSender.send(m);
+                }
+            };
+            claimVictory.publish(engine, c, attributedSender, now);
+            notifyRetreat(c);
             if (c.hasPendingClaimRequest()) {
                 CombatProtocol.Aftermath af = captureAftermath(c);
                 if (claimVictory.processAuthorityRequest(engine, c, claimSender, af)) {
@@ -738,16 +750,177 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     }
 
     private boolean commandStateWarned = false;
+    private static long retreatRequestCounter = 0L;
+    private String retreatBattle;
+    private boolean retreatPending;
+    private long retreatFirstSeq;
+    private long retreatLastSeq;
+    private long retreatSentAt;
+    private long retreatSentEpoch;
+    private boolean retreatConfirmed;
+    private boolean retreatAuthorityActive;
+    private String retreatIssuer = "";
+    private String retreatIssuerName = "";
+    private long retreatOrder;
+    private boolean retreatNotified;
+    private long retreatNotifiedOrder;
+
+    private void syncRetreatBattle(LiveCombatController c) {
+        String battle = c.getBattleId();
+        if (battle == null ? retreatBattle == null : battle.equals(retreatBattle)) return;
+        retreatBattle = battle;
+        retreatPending = false;
+        retreatConfirmed = false;
+        retreatAuthorityActive = false;
+        retreatIssuer = "";
+        retreatIssuerName = "";
+        retreatOrder = 0L;
+        retreatNotified = false;
+        retreatNotifiedOrder = 0L;
+    }
+
+    private void sendRetreatRequest(LiveCombatController c, long now) {
+        retreatLastSeq = ++retreatRequestCounter;
+        if (retreatFirstSeq == 0L) retreatFirstSeq = retreatLastSeq;
+        retreatSentAt = now;
+        retreatSentEpoch = c.getBattleEpoch();
+        claimSender.send(CombatProtocol.retreatRequestMessage(c.getBattleId(), c.claimLocalPeer(),
+                c.retreatAuthority(), c.getBattleEpoch(), retreatLastSeq));
+    }
+
+    private void setPlayerRetreatFlag(com.fs.starfarer.api.combat.CombatTaskManagerAPI player, boolean retreat)
+            throws Throwable {
+        Class<?> cls = Class.forName("com.fs.starfarer.combat.tasks.CombatTaskManager", false,
+                player.getClass().getClassLoader());
+        if (cls.isInstance(player)) {
+            java.lang.invoke.MethodHandle set = java.lang.invoke.MethodHandles
+                    .privateLookupIn(cls, java.lang.invoke.MethodHandles.lookup())
+                    .findSetter(cls, "private", boolean.class);
+            set.asType(java.lang.invoke.MethodType.methodType(void.class, Object.class, boolean.class))
+                    .invokeExact((Object) player, retreat);
+        }
+    }
+
+    private void recordRetreatIssuer(LiveCombatController c, String issuer) {
+        retreatIssuer = issuer;
+        retreatIssuerName = c.retreatPlayerName(issuer);
+        retreatOrder++;
+    }
+
+    private void advanceAuthorityRetreat(LiveCombatController c) {
+        try {
+            com.fs.starfarer.api.combat.CombatTaskManagerAPI player = taskManager(engine, 0);
+            Map<String, Long> requests = c.takeRetreatRequests();
+            if (player == null) return;
+
+            // Preserve attribution when this client was promoted during an existing retreat.
+            if (!retreatAuthorityActive && player.isInFullRetreat()) {
+                if (retreatConfirmed && !retreatIssuer.isEmpty()) {
+                    retreatAuthorityActive = true;
+                } else {
+                    recordRetreatIssuer(c, c.claimLocalPeer());
+                    retreatAuthorityActive = true;
+                }
+            } else if (retreatAuthorityActive && !player.isInFullRetreat()) {
+                retreatAuthorityActive = false;
+                retreatIssuer = "";
+                retreatIssuerName = "";
+            }
+
+            for (Map.Entry<String, Long> request : requests.entrySet()) {
+                String from = request.getKey();
+                if (!c.isActiveCoopParticipant(from)) continue;
+                if (player.isInFullRetreat()) continue; // The first accepted order keeps its attribution.
+                if (!engine.isCombatOver() && !claimVictory.isAuthorityClaimSent()
+                        && !player.isPreventFullRetreat()) {
+                    try {
+                        player.orderFullRetreat();
+                    } catch (RuntimeException ex) {
+                        warnCommandState(ex);
+                    }
+                }
+                if (player.isInFullRetreat()) {
+                    recordRetreatIssuer(c, from);
+                    retreatAuthorityActive = true;
+                } else {
+                    claimSender.send(CombatProtocol.msg(CombatProtocol.CB_RETREAT_NO, c.getBattleId())
+                            .put("from", c.claimLocalPeer()).put("ep", c.getBattleEpoch())
+                            .put("seq", request.getValue().longValue()).put("to", from));
+                }
+            }
+        } catch (RuntimeException ex) {
+            warnCommandState(ex);
+        }
+    }
+
+    private void notifyRetreat(LiveCombatController c) {
+        try {
+            com.fs.starfarer.api.combat.CombatTaskManagerAPI player = taskManager(engine, 0);
+            if (player == null) return;
+            boolean active;
+            if (c.isAuthority()) {
+                active = player.isInFullRetreat();
+            } else {
+                CombatProtocol.CommandState state = c.getReceivedCommandState();
+                if (state == null || state.playerInFullRetreat == null) return;
+                active = state.playerInFullRetreat.booleanValue();
+            }
+            if (!active) {
+                retreatNotified = false;
+                return;
+            }
+            if (retreatIssuerName.isEmpty()) return;
+            if (retreatNotified && (retreatNotifiedOrder == retreatOrder)) return;
+            if (engine.getCombatUI() == null) return;
+            engine.getCombatUI().addMessage(0, retreatIssuerName + " ordered a fleet-wide full retreat.");
+            retreatNotified = true;
+            retreatNotifiedOrder = retreatOrder;
+        } catch (RuntimeException ex) {
+            warnCommandState(ex);
+        }
+    }
 
     /** Co-op non-authority clients mirror the authority's player retreat and enemy command points. */
     private void applyCommandState(LiveCombatController c) {
         if (engine == null || c == null || c.isPvp() || c.isAuthority() || !c.isInLiveBattle()) return;
+        syncRetreatBattle(c);
         CombatProtocol.CommandState state = c.getReceivedCommandState();
-        if (state == null) return;
         try {
             com.fs.starfarer.api.combat.CombatTaskManagerAPI player = taskManager(engine, 0);
-            if (player != null && state.playerInFullRetreat != null) {
-                boolean retreat = state.playerInFullRetreat.booleanValue();
+            Boolean authoritative = state == null ? null : state.playerInFullRetreat;
+            boolean rejected = false;
+            if (retreatPending && c.getRetreatRejectedSeq() >= retreatFirstSeq
+                    && c.getRetreatRejectedSeq() <= retreatLastSeq) {
+                retreatPending = false;
+                rejected = true;
+            }
+            if (player != null && c.getLocalSide() == 0) {
+                if (Boolean.TRUE.equals(authoritative)) {
+                    retreatPending = false;
+                    retreatConfirmed = true;
+                    retreatIssuer = state.retreatIssuer;
+                    retreatIssuerName = state.retreatIssuerName;
+                    retreatOrder = state.retreatOrder;
+                } else if (retreatConfirmed && Boolean.FALSE.equals(authoritative)) {
+                    // The authority ended the retreat that this client was mirroring.
+                    retreatConfirmed = false;
+                    retreatIssuer = "";
+                    retreatIssuerName = "";
+                } else if (!rejected && player.isInFullRetreat()
+                        && c.isActiveCoopParticipant(c.claimLocalPeer())) {
+                    long now = System.currentTimeMillis();
+                    if (!retreatPending) {
+                        retreatPending = true;
+                        retreatFirstSeq = 0L;
+                        sendRetreatRequest(c, now);
+                    } else if (retreatSentEpoch != c.getBattleEpoch()
+                            || now - retreatSentAt >= 1000L || now < retreatSentAt) {
+                        sendRetreatRequest(c, now);
+                    }
+                }
+            }
+            if (player != null && (authoritative != null || rejected)) {
+                boolean retreat = Boolean.TRUE.equals(authoritative);
                 if (retreat && !player.isInFullRetreat() && !player.isPreventFullRetreat()) {
                     try {
                         player.orderFullRetreat();
@@ -755,18 +928,12 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                         warnCommandState(ex);
                     }
                 }
-                if (player.isInFullRetreat() != retreat) {
-                    Class<?> cls = Class.forName("com.fs.starfarer.combat.tasks.CombatTaskManager", false,
-                            player.getClass().getClassLoader());
-                    if (cls.isInstance(player)) {
-                        java.lang.invoke.MethodHandle set = java.lang.invoke.MethodHandles
-                                .privateLookupIn(cls, java.lang.invoke.MethodHandles.lookup())
-                                .findSetter(cls, "private", boolean.class);
-                        set.asType(java.lang.invoke.MethodType.methodType(void.class, Object.class, boolean.class))
-                                .invokeExact((Object) player, retreat);
-                    }
+                if (player.isInFullRetreat() != retreat && !(!retreat && retreatPending)) {
+                    setPlayerRetreatFlag(player, retreat);
                 }
             }
+            notifyRetreat(c);
+            if (state == null) return;
             com.fs.starfarer.api.combat.CombatTaskManagerAPI enemy = taskManager(engine, 1);
             if (enemy != null && state.enemyCommandPoints >= 0) {
                 com.fs.starfarer.api.combat.MutableStat stat = enemy.getCommandPointsStat();

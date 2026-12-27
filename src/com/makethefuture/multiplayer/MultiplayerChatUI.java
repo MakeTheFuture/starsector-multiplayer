@@ -453,7 +453,11 @@ public final class MultiplayerChatUI {
         for (int i = 0; i < TAB_LABELS.length; i++) {
             TooltipMakerAPI host = panel.createUIElement(TAB_WIDTHS[i], TAB_H, false);
             ButtonAPI b = host.addButton(TAB_LABELS[i], ids[i], TAB_WIDTHS[i], TAB_H, 0f);
-            try { b.setHighlightBrightness(filter.ordinal() == i ? 0.6f : 0f); } catch (RuntimeException ignored) {}
+            try {
+                boolean active = filter.ordinal() == i;
+                b.setChecked(active);
+                if (active) b.highlight(); else b.unhighlight();
+            } catch (RuntimeException ignored) {}
             panel.addUIElement(host).inTL(tabLeft(i), HEADER_H + (TAB_STRIP_H - TAB_H) * 0.5f);
             tabHosts.add(host);
         }
@@ -626,38 +630,6 @@ public final class MultiplayerChatUI {
         }
     }
 
-    /** Crisp Starsector-style speech-bubble vector icon drawn in the chat header. */
-    private static void drawChatIcon(float x, float y, float a) {
-        GL11.glDisable(GL11.GL_TEXTURE_2D);
-        GL11.glEnable(GL11.GL_BLEND);
-        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-        // Bubble fill
-        GL11.glColor4f(0.22f, 0.72f, 0.88f, 0.28f * a);
-        GL11.glBegin(GL11.GL_QUADS);
-        GL11.glVertex2f(x, y + 3f);
-        GL11.glVertex2f(x + 14f, y + 3f);
-        GL11.glVertex2f(x + 14f, y + 13f);
-        GL11.glVertex2f(x, y + 13f);
-        GL11.glEnd();
-        // Bubble outline + tail
-        GL11.glLineWidth(1.25f);
-        GL11.glColor4f(0.48f, 0.90f, 1.0f, 0.92f * a);
-        GL11.glBegin(GL11.GL_LINE_LOOP);
-        GL11.glVertex2f(x, y + 3f);
-        GL11.glVertex2f(x + 3f, y + 3f);
-        GL11.glVertex2f(x + 2f, y);
-        GL11.glVertex2f(x + 6f, y + 3f);
-        GL11.glVertex2f(x + 14f, y + 3f);
-        GL11.glVertex2f(x + 14f, y + 13f);
-        GL11.glVertex2f(x, y + 13f);
-        GL11.glEnd();
-        // Two crisp mini message lines inside the bubble
-        GL11.glBegin(GL11.GL_LINES);
-        GL11.glVertex2f(x + 3f, y + 9.5f); GL11.glVertex2f(x + 11f, y + 9.5f);
-        GL11.glVertex2f(x + 3f, y + 6.5f); GL11.glVertex2f(x + 8.5f, y + 6.5f);
-        GL11.glEnd();
-    }
-
     private final class BarPlugin extends BaseCustomUIPanelPlugin {
         @Override
         public void buttonPressed(Object buttonId) {
@@ -786,6 +758,8 @@ public final class MultiplayerChatUI {
             if (p == null) return;
             float x = p.getX(), y = p.getY(), w = p.getWidth(), h = p.getHeight();
             float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
+            float logBottom = y + INPUT_ROW_H + 10f;
+            float logTop = y + h - HEADER_H - 4f;
             GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
             try {
                 // Header divider & log box subtle backdrop
@@ -793,22 +767,15 @@ public final class MultiplayerChatUI {
                 GL11.glEnable(GL11.GL_BLEND);
                 GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
                 GL11.glColor4f(0.02f, 0.05f, 0.09f, 0.72f * a);
-                float logBottom = y + INPUT_ROW_H + 10f;
-                float logTop = y + h - HEADER_H - 4f;
                 GL11.glBegin(GL11.GL_QUADS);
                 GL11.glVertex2f(x + 8f, logBottom); GL11.glVertex2f(x + w - 8f, logBottom);
                 GL11.glVertex2f(x + w - 8f, logTop); GL11.glVertex2f(x + 8f, logTop);
                 GL11.glEnd();
-                GL11.glLineWidth(1f);
-                GL11.glColor4f(0.28f, 0.68f, 0.85f, 0.45f * a);
-                GL11.glBegin(GL11.GL_LINES);
-                GL11.glVertex2f(x + 8f, logTop + 1f); GL11.glVertex2f(x + w - 8f, logTop + 1f);
-                GL11.glEnd();
-                // Crisp Starsector-style chat icon in the header bar
-                drawChatIcon(x + 12f, y + h - HEADER_H + 6f, a);
             } finally {
                 GL11.glPopAttrib();
             }
+            MpUiPrimitives.drawDividerLine(x + 8f, logTop + 1f, x + w - 8f, logTop + 1f, a);
+            MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_CHAT, x + 19f, y + h - HEADER_H + 12f, 16f, a);
         }
     }
 }

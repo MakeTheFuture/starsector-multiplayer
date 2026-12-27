@@ -48,6 +48,20 @@ public final class RiderHostDisconnectController {
     /** Status row shown in the top-right Player List during the grace window. */
     public static final String PLAYER_LIST_STATUS = "Host disconnected — reconnecting...";
 
+    /** Pure: reconnecting countdown text, e.g. "Host disconnected — reconnecting... 24s". */
+    public static String countdownText(long elapsedMs, long windowMs) {
+        long left = windowMs - Math.max(0L, elapsedMs);
+        long secs = Math.max(0L, (left + 999L) / 1000L);
+        return "Host disconnected — reconnecting... " + secs + "s";
+    }
+
+    /** Countdown text while a guest waits for the Host to come back, otherwise null. */
+    public static String hostDisconnectCountdownText() {
+        RiderHostDisconnectController d = get();
+        if (!d.isInGrace()) return null;
+        return countdownText(d.getGraceElapsedMs(), GRACE_WINDOW_MS);
+    }
+
     public enum Phase { IDLE, GRACE, DONE }
 
     public enum Action { WAIT, RESUME, PROMOTE_LOCAL, SINGLE_PLAYER }

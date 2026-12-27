@@ -184,6 +184,7 @@ public final class CampaignSpeedAndPauseController {
     private long suppressPauseUntilMs = 0L;
     private long bannerHoldUntilMs = 0L;
     private String lastBannerText = "";
+    private String lastFedBannerText = "";
 
     private CampaignSpeedAndPauseController() {}
 
@@ -250,7 +251,8 @@ public final class CampaignSpeedAndPauseController {
             if (isResumeNoticeHeld(lastBannerText, bannerHoldUntilMs, nowMs)) {
                 bannerHoldUntilMs = 0L;
                 lastBannerText = "";
-                try { MultiplayerToastOverlay.get().clear(); } catch (RuntimeException ignored) {}
+        lastFedBannerText = "";
+                lastFedBannerText = "";
             }
         }
         // Send immediate fleet state so peers see our vote without waiting 100ms
@@ -507,7 +509,7 @@ public final class CampaignSpeedAndPauseController {
             }
         }
 
-        // Update the in-place banner (never spam campaign log)
+        // Post state-change notices to vanilla CampaignUIAPI.addMessage (deduplicated, never spamming)
         if (!sharedPaused && nowMs >= bannerHoldUntilMs) {
             if (speedUpActive) {
                 showPersistentBanner("2x speed active", nowMs);
@@ -515,6 +517,8 @@ public final class CampaignSpeedAndPauseController {
                 showPersistentBanner(c.pauseCount + " of " + c.totalPlayers + " want to pause — press Space", nowMs);
             } else if (c.speedUpCount > 0 && c.totalPlayers >= 2) {
                 showPersistentBanner(c.speedUpCount + " of " + c.totalPlayers + " holding Shift for 2x", nowMs);
+            } else {
+                lastFedBannerText = "";
             }
         }
         lastVotes = votes;
@@ -596,13 +600,24 @@ public final class CampaignSpeedAndPauseController {
 
     private void showPersistentBanner(String text, long nowMs) {
         lastBannerText = text;
-        MultiplayerToastOverlay.get().showBanner(text, 400L, nowMs);
+        postCampaignMessageIfChanged(text);
     }
 
     private void showNotice(String text, long durationMs, long nowMs) {
         lastBannerText = text;
         bannerHoldUntilMs = nowMs + durationMs;
-        MultiplayerToastOverlay.get().showBanner(text, durationMs, nowMs);
+        postCampaignMessageIfChanged(text);
+    }
+
+    private void postCampaignMessageIfChanged(String text) {
+        if (text == null || text.isEmpty() || text.equals(lastFedBannerText)) return;
+        lastFedBannerText = text;
+        try {
+            SectorAPI s = Global.getSector();
+            if (s != null && s.getCampaignUI() != null) {
+                s.getCampaignUI().addMessage(text, com.fs.starfarer.api.util.Misc.getHighlightColor());
+            }
+        } catch (RuntimeException ignored) {}
     }
 
     public synchronized void beforeSave(SectorAPI sector) {

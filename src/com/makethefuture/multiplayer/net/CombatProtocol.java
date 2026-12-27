@@ -47,6 +47,9 @@ public final class CombatProtocol {
     public static final String CB_CLAIM_STATE = "CB_CLAIM_STATE";
     public static final String CB_CLAIM_REQ = "CB_CLAIM_REQ";
     public static final String CB_CLAIM_NO = "CB_CLAIM_NO";
+    /** Co-op participant asks the battle authority for a player-side fleet-wide full retreat. */
+    public static final String CB_RETREAT_REQ = "CB_RETREAT_REQ";
+    public static final String CB_RETREAT_NO = "CB_RETREAT_NO";
 
     public static final String KIND_COOP = "coop";
     public static final String KIND_PVP = "pvp";
@@ -87,7 +90,8 @@ public final class CombatProtocol {
     }
 
     public static boolean isClaimMessage(String type) {
-        return CB_CLAIM_STATE.equals(type) || CB_CLAIM_REQ.equals(type) || CB_CLAIM_NO.equals(type);
+        return CB_CLAIM_STATE.equals(type) || CB_CLAIM_REQ.equals(type) || CB_CLAIM_NO.equals(type)
+                || CB_RETREAT_REQ.equals(type) || CB_RETREAT_NO.equals(type);
     }
 
     public static MultiplayerMessage msg(String type, String id) {
@@ -763,17 +767,52 @@ public final class CombatProtocol {
                 .put("enemyReserves", enemyReserves);
     }
 
+    public static MultiplayerMessage retreatRequestMessage(String id, String from, String authority, long epoch, long seq) {
+        return msg(CB_RETREAT_REQ, id).put("from", from).put("to", authority).put("ep", epoch).put("seq", seq);
+    }
+
+    /** Removes control characters and limits the length of a player name shown in the combat feed. */
+    public static String cleanPlayerName(String raw, String fallback) {
+        if (raw == null) return fallback;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < raw.length() && sb.length() < 64; i++) {
+            char c = raw.charAt(i);
+            if (!Character.isISOControl(c)) sb.append(c);
+        }
+        String out = sb.toString().trim();
+        return out.isEmpty() ? fallback : out;
+    }
+
     /** Optional co-op command state. Missing fields preserve the receiving client's local state. */
     public static final class CommandState {
         public final Boolean playerInFullRetreat;
         public final int enemyCommandPoints;
         public final float enemyCommandPointValue;
+        public final String retreatIssuer;
+        public final String retreatIssuerName;
+        public final long retreatOrder;
 
         public CommandState(Boolean playerInFullRetreat, int enemyCommandPoints, float enemyCommandPointValue) {
+            this(playerInFullRetreat, enemyCommandPoints, enemyCommandPointValue, "", "", 0L);
+        }
+
+        CommandState(Boolean playerInFullRetreat, int enemyCommandPoints, float enemyCommandPointValue,
+                     String retreatIssuer, String retreatIssuerName, long retreatOrder) {
             this.playerInFullRetreat = playerInFullRetreat;
             this.enemyCommandPoints = enemyCommandPoints;
             this.enemyCommandPointValue = enemyCommandPointValue;
+            this.retreatIssuer = retreatIssuer;
+            this.retreatIssuerName = retreatIssuerName;
+            this.retreatOrder = retreatOrder;
         }
+    }
+
+    public static MultiplayerMessage addRetreatAttribution(MultiplayerMessage m, String issuer, String name, long order) {
+        if (issuer != null && !issuer.isEmpty() && name != null && !name.isEmpty() && order > 0L) {
+            m.put("retreatIssuer", issuer).put("retreatIssuerName", cleanPlayerName(name, issuer))
+                    .put("retreatOrder", order);
+        }
+        return m;
     }
 
     public static MultiplayerMessage addCommandState(MultiplayerMessage m, Boolean playerInFullRetreat,
@@ -810,16 +849,32 @@ public final class CombatProtocol {
                 org.apache.log4j.Logger.getLogger(CombatProtocol.class).debug("Multiplayer: ignored malformed enemy command points");
             }
         }
-        return new CommandState(retreat, points, value);
+        String issuer = "";
+        String name = "";
+        long order = 0L;
+        if (Boolean.TRUE.equals(retreat)) {
+            String rawIssuer = m.get("retreatIssuer", "");
+            String rawName = m.get("retreatIssuerName", "");
+            long rawOrder = m.getLong("retreatOrder", 0L);
+            if (!rawIssuer.isEmpty() && rawIssuer.length() <= 128 && !rawName.isEmpty()
+                    && rawName.length() <= 256 && rawOrder > 0L) {
+                issuer = rawIssuer;
+                name = cleanPlayerName(rawName, rawIssuer);
+                order = rawOrder;
+            }
+        }
+        return new CommandState(retreat, points, value, issuer, name, order);
     }
 
     public static CommandState mergeCommandState(CommandState previous, CommandState next) {
         if (previous == null) return next;
         Boolean retreat = next.playerInFullRetreat != null ? next.playerInFullRetreat : previous.playerInFullRetreat;
-        if (next.enemyCommandPoints >= 0) {
-            return new CommandState(retreat, next.enemyCommandPoints, next.enemyCommandPointValue);
-        }
-        return new CommandState(retreat, previous.enemyCommandPoints, previous.enemyCommandPointValue);
+        CommandState attribution = previous;
+        if (next.playerInFullRetreat != null) attribution = next;
+        int points = next.enemyCommandPoints >= 0 ? next.enemyCommandPoints : previous.enemyCommandPoints;
+        float value = next.enemyCommandPoints >= 0 ? next.enemyCommandPointValue : previous.enemyCommandPointValue;
+        return new CommandState(retreat, points, value,
+                attribution.retreatIssuer, attribution.retreatIssuerName, attribution.retreatOrder);
     }
 
     public static MultiplayerMessage claimedEndMessage(String id, String from, long epoch, Aftermath a) {

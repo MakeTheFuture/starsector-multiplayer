@@ -4,17 +4,15 @@ import java.awt.Color;
 import java.util.List;
 
 import org.lwjgl.input.Keyboard;
-import org.lwjgl.opengl.GL11;
 
 import com.makethefuture.multiplayer.net.MultiplayerProtocol.ModCompareRow;
 import com.makethefuture.multiplayer.net.MultiplayerProtocol.ModRowStatus;
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.campaign.BaseCustomUIPanelPlugin;
 import com.fs.starfarer.api.input.InputEventAPI;
-import com.fs.starfarer.api.ui.Alignment;
+import com.fs.starfarer.api.ui.ButtonAPI;
 import com.fs.starfarer.api.ui.CustomPanelAPI;
 import com.fs.starfarer.api.ui.Fonts;
-import com.fs.starfarer.api.ui.LabelAPI;
 import com.fs.starfarer.api.ui.PositionAPI;
 import com.fs.starfarer.api.ui.TooltipMakerAPI;
 import com.fs.starfarer.api.ui.UIPanelAPI;
@@ -26,6 +24,10 @@ import com.fs.starfarer.api.util.Misc;
  * or enabled mod lists.
  */
 public final class ModMismatchDialog {
+    private static final String BTN_CLOSE = "mismatch_close";
+    private static final String BTN_RETURN_MENU = "mismatch_return_menu";
+    private static final Color MISMATCH_TINT = new Color(235, 92, 82);
+
     private static CustomPanelAPI panel = null;
     private static UIPanelAPI parent = null;
 
@@ -135,7 +137,7 @@ public final class ModMismatchDialog {
             float[] b = computeBounds(sw, sh);
             float w = b[2], h = b[3];
 
-            CustomPanelAPI p = Global.getSettings().createCustom(w, h, new DialogPlugin(w));
+            CustomPanelAPI p = Global.getSettings().createCustom(w, h, new DialogPlugin());
             TooltipMakerAPI header = p.createUIElement(w - 32f, 92f, false);
             header.addPara("Mod List Mismatch", Misc.getNegativeHighlightColor(), 0f);
             header.addPara("Could not join " + report.hostName
@@ -177,12 +179,20 @@ public final class ModMismatchDialog {
             }
             p.addUIElement(list).inTL(16f, listTop);
 
-            // Close button label centered vertically
-            float[] cb = computeCloseButtonBounds(w);
-            TooltipMakerAPI closeLbl = p.createUIElement(cb[2], 18f, false);
-            LabelAPI cl = closeLbl.addPara("Close", Color.WHITE, 0f);
-            cl.setAlignment(Alignment.MID);
-            p.addUIElement(closeLbl).inBL(cb[0], cb[1] + 5f);
+            // Native vanilla action buttons (Close = default vanilla cyan; Return to Main Menu = destructive red)
+            boolean showMenuBtn = inCampaignNow();
+            float[] cb = showMenuBtn ? computeCloseButtonBoundsWithMenu(w) : computeCloseButtonBounds(w);
+            TooltipMakerAPI closeHost = p.createUIElement(cb[2], cb[3], false);
+            ButtonAPI closeBtn = MpUiPrimitives.addVanillaButton(closeHost, "Close", BTN_CLOSE, cb[2], cb[3], 0f, false);
+            if (closeBtn != null) closeBtn.setShortcut(Keyboard.KEY_ESCAPE, true);
+            p.addUIElement(closeHost).inBL(cb[0], cb[1]);
+
+            if (showMenuBtn) {
+                float[] mb = computeReturnMenuButtonBounds(w);
+                TooltipMakerAPI menuHost = p.createUIElement(mb[2], mb[3], false);
+                MpUiPrimitives.addDestructiveButton(menuHost, "Return to Main Menu", BTN_RETURN_MENU, mb[2], mb[3], 0f);
+                p.addUIElement(menuHost).inBL(mb[0], mb[1]);
+            }
 
             p.getPosition().inBL(b[0], b[1]);
             screen.addComponent(p);
@@ -216,75 +226,31 @@ public final class ModMismatchDialog {
     }
 
     private static final class DialogPlugin extends BaseCustomUIPanelPlugin {
-        private final float panelW;
         private PositionAPI pos;
-        DialogPlugin(float panelW) { this.panelW = panelW; }
         @Override public void positionChanged(PositionAPI position) { this.pos = position; }
+
         @Override public void renderBelow(float alphaMult) {
             if (pos == null) return;
-            float x = pos.getX(), y = pos.getY(), w = pos.getWidth(), h = pos.getHeight();
-            boolean showMenuBtn = inCampaignNow();
-            float[] cb = showMenuBtn ? computeCloseButtonBoundsWithMenu(panelW) : computeCloseButtonBounds(panelW);
-            GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
-            GL11.glDisable(GL11.GL_TEXTURE_2D);
-            GL11.glEnable(GL11.GL_BLEND);
-            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-            GL11.glColor4f(0.05f, 0.08f, 0.13f, 0.96f * alphaMult);
-            quad(x, y, w, h);
-            GL11.glLineWidth(1.8f);
-            GL11.glColor4f(0.92f, 0.36f, 0.32f, 0.96f * alphaMult);
-            border(x, y, w, h);
-            // Close button
-            GL11.glColor4f(0.14f, 0.30f, 0.44f, 0.95f * alphaMult);
-            quad(x + cb[0], y + cb[1], cb[2], cb[3]);
-            GL11.glColor4f(0.45f, 0.78f, 0.96f, 0.95f * alphaMult);
-            border(x + cb[0], y + cb[1], cb[2], cb[3]);
-            if (showMenuBtn) {
-                float[] mb = computeReturnMenuButtonBounds(panelW);
-                GL11.glColor4f(0.42f, 0.16f, 0.14f, 0.95f * alphaMult);
-                quad(x + mb[0], y + mb[1], mb[2], mb[3]);
-                GL11.glColor4f(0.95f, 0.45f, 0.40f, 0.95f * alphaMult);
-                border(x + mb[0], y + mb[1], mb[2], mb[3]);
+            MpUiPrimitives.drawNineSlicePanel(
+                    pos.getX(), pos.getY(), pos.getWidth(), pos.getHeight(), alphaMult, MISMATCH_TINT);
+        }
+
+        @Override public void buttonPressed(Object buttonId) {
+            if (BTN_CLOSE.equals(buttonId)) {
+                close();
+            } else if (BTN_RETURN_MENU.equals(buttonId)) {
+                returnToMainMenu();
             }
-            GL11.glPopAttrib();
         }
-        private static void quad(float x, float y, float w, float h) {
-            GL11.glBegin(GL11.GL_QUADS);
-            GL11.glVertex2f(x, y); GL11.glVertex2f(x + w, y);
-            GL11.glVertex2f(x + w, y + h); GL11.glVertex2f(x, y + h);
-            GL11.glEnd();
-        }
-        private static void border(float x, float y, float w, float h) {
-            GL11.glBegin(GL11.GL_LINE_LOOP);
-            GL11.glVertex2f(x, y); GL11.glVertex2f(x + w, y);
-            GL11.glVertex2f(x + w, y + h); GL11.glVertex2f(x, y + h);
-            GL11.glEnd();
-        }
+
         @Override public void processInput(List<InputEventAPI> events) {
-            if (pos == null || events == null) return;
-            float x = pos.getX(), y = pos.getY();
-            boolean showMenuBtn = inCampaignNow();
-            float[] cb = showMenuBtn ? computeCloseButtonBoundsWithMenu(panelW) : computeCloseButtonBounds(panelW);
-            float[] mb = showMenuBtn ? computeReturnMenuButtonBounds(panelW) : null;
+            if (events == null) return;
             for (InputEventAPI e : events) {
                 if (e == null || e.isConsumed()) continue;
                 if (e.isKeyboardEvent() && e.isKeyDownEvent() && e.getEventValue() == Keyboard.KEY_ESCAPE) {
                     e.consume();
                     close();
                     return;
-                }
-                if (e.isMouseDownEvent() && e.getEventValue() == 0) {
-                    float mx = e.getX(), my = e.getY();
-                    if (mx >= x + cb[0] && mx <= x + cb[0] + cb[2] && my >= y + cb[1] && my <= y + cb[1] + cb[3]) {
-                        e.consume();
-                        close();
-                        return;
-                    }
-                    if (mb != null && mx >= x + mb[0] && mx <= x + mb[0] + mb[2] && my >= y + mb[1] && my <= y + mb[1] + mb[3]) {
-                        e.consume();
-                        returnToMainMenu();
-                        return;
-                    }
                 }
             }
         }

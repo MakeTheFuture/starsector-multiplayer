@@ -228,15 +228,7 @@ public final class MultiplayerMenuUI {
     private static final Object BTN_HOST = "host";
 
     // Native Starsector teal/cyan UI palette
-    private static final Color BTN_TEXT = new Color(155, 238, 255);
-    private static final Color BTN_BG = new Color(18, 52, 74);
     private static final Color BTN_ACTIVE_TEXT = new Color(235, 255, 255);
-    private static final Color BTN_ACTIVE_BG = new Color(36, 114, 146);
-    private static final Color BTN_PRIMARY_TEXT = new Color(195, 255, 240);
-    private static final Color BTN_PRIMARY_BG = new Color(22, 84, 96);
-    private static final Color BTN_SUBTLE_TEXT = new Color(145, 185, 205);
-    private static final Color BTN_SUBTLE_BG = new Color(14, 34, 48);
-    private static final Color HEAD_TEXT = new Color(245, 253, 255);
     private static final Color HEAD_BG = new Color(22, 66, 96);
     private static final Color COL_HEAD_TEXT = new Color(130, 210, 235);
     private static final Color ROW_ALT_TEXT = new Color(205, 225, 238);
@@ -782,8 +774,7 @@ public final class MultiplayerMenuUI {
         ButtonAPI joinTab = styledButton(tabs, "Lobbies", BTN_TAB_JOIN, tabW, 26f, 0f, tab == TAB_JOIN, false);
         ButtonAPI hostTab = styledButton(tabs, "Host", BTN_TAB_HOST, tabW, 26f, 0f, tab == TAB_HOST, false);
         // Advanced is the subtle third tab: normal players never need it, since Join Game and Host Game set everything up.
-        ButtonAPI lanTab = tabs.addButton("Advanced", BTN_TAB_LAN, tab == TAB_LAN ? BTN_ACTIVE_TEXT : BTN_SUBTLE_TEXT,
-                tab == TAB_LAN ? BTN_ACTIVE_BG : BTN_SUBTLE_BG, Alignment.MID, CutStyle.ALL, lanW, 26f, 0f);
+        ButtonAPI lanTab = styledButton(tabs, "Advanced", BTN_TAB_LAN, lanW, 26f, 0f, tab == TAB_LAN, false);
         hostTab.getPosition().rightOfMid(joinTab, 6f);
         lanTab.getPosition().rightOfMid(hostTab, 6f);
         joinTab.setChecked(tab == TAB_JOIN);
@@ -938,86 +929,24 @@ public final class MultiplayerMenuUI {
         } catch (Throwable ignored) {}
     }
 
-    /** Styled Starsector teal/cyan button with bright active-row/tab highlight. */
+    /** Vanilla Starsector cyan button per VANILLA_BUTTON_SPEC.md; active tabs use native highlight. */
     private static ButtonAPI styledButton(TooltipMakerAPI t, String text, Object id,
                                           float w, float h, float pad, boolean active, boolean primary) {
-        Color fg = active ? BTN_ACTIVE_TEXT : (primary ? BTN_PRIMARY_TEXT : BTN_TEXT);
-        Color bg = active ? BTN_ACTIVE_BG : (primary ? BTN_PRIMARY_BG : BTN_BG);
-        ButtonAPI b = t.addButton(text, id, fg, bg, Alignment.MID, CutStyle.ALL, w, h, pad);
-        if (active) b.setChecked(true);
-        return b;
+        return MpUiPrimitives.addVanillaButton(t, text, id, w, h, pad, active);
     }
 
-
-    /** 0.10.1: left padding inside Lobby Browser section heading bars so text never touches the bar edge. */
-    private static final float HEADING_LEFT_PAD = 9f;
-    private static final float HEADING_H = 22f;
-    /** 0.10.1: vertical offset of heading text; negative because the paragraph adds ~4px of top leading. */
-    private static final float HEADING_TEXT_TOP = 0f;
-
-    /** 0.10.1: padded section heading bar (replaces the flush-left vanilla section heading). */
+    /** Native vanilla Starsector section heading. */
     private static void heading(TooltipMakerAPI t, String text, float pad) {
         try {
-            float w = Math.max(140f, t.getPosition() != null ? t.getPosition().getWidth() : 240f);
-            CustomPanelAPI row = Global.getSettings().createCustom(w, HEADING_H, new SectionHeadingBgPlugin());
-            TooltipMakerAPI hd = row.createUIElement(Math.max(80f, w - HEADING_LEFT_PAD - 4f), HEADING_H, false);
-            hd.setParaFont(Fonts.ORBITRON_16);
-            hd.addPara(text, HEAD_TEXT, 0f);
-            // 0.10.1: paragraph text carries ~4px of built-in top leading, so pull it up to centre it in the 22px bar.
-            row.addUIElement(hd).inTL(HEADING_LEFT_PAD, HEADING_TEXT_TOP);
-            t.addCustom(row, pad).getPosition().setSize(w, HEADING_H);
+            t.addSectionHeading(text, Misc.getButtonTextColor(), HEAD_BG, Alignment.LMID, pad);
         } catch (Throwable e) {
             t.addPara(text, Misc.getHighlightColor(), pad);
         }
     }
 
-    /** Section heading with icon, 9px left padding and an 8px gap between the 16px icon and the heading text. */
+    /** Native vanilla Starsector section heading (keeps signature for callers). */
     private static void headingWithIcon(TooltipMakerAPI t, String iconPath, String text, float pad, float rowW) {
-        try {
-            float w = Math.max(140f, rowW);
-            float textX = HEADING_LEFT_PAD + 16f + 8f;
-            CustomPanelAPI row = Global.getSettings().createCustom(w, HEADING_H, new SectionHeadingBgPlugin());
-            TooltipMakerAPI ic = row.createUIElement(20f, HEADING_H, false);
-            safeImage(ic, iconPath, 16f, 16f, 0f);
-            row.addUIElement(ic).inTL(HEADING_LEFT_PAD, 4f);
-            TooltipMakerAPI hd = row.createUIElement(Math.max(80f, w - textX - 4f), HEADING_H, false);
-            hd.setParaFont(Fonts.ORBITRON_16);
-            hd.addPara(text, HEAD_TEXT, 0f);
-            row.addUIElement(hd).inTL(textX, HEADING_TEXT_TOP);
-            t.addCustom(row, pad).getPosition().setSize(w, HEADING_H);
-        } catch (Throwable e) {
-            heading(t, text, pad);
-        }
-    }
-
-    /** 0.10.1: background bar for padded Lobby Browser section headings. */
-    private static final class SectionHeadingBgPlugin extends BaseCustomUIPanelPlugin {
-        private PositionAPI pos;
-        @Override public void positionChanged(PositionAPI position) { this.pos = position; }
-        @Override public void renderBelow(float alphaMult) {
-            if (pos == null) return;
-            float x = pos.getX(), y = pos.getY(), w = pos.getWidth(), h = pos.getHeight();
-            if (w <= 0f || h <= 0f) return;
-            float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
-            GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
-            try {
-                GL11.glDisable(GL11.GL_TEXTURE_2D);
-                GL11.glEnable(GL11.GL_BLEND);
-                GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-                GL11.glColor4f(HEAD_BG.getRed() / 255f, HEAD_BG.getGreen() / 255f, HEAD_BG.getBlue() / 255f, 0.92f * a);
-                GL11.glBegin(GL11.GL_QUADS);
-                GL11.glVertex2f(x, y); GL11.glVertex2f(x + w, y);
-                GL11.glVertex2f(x + w, y + h); GL11.glVertex2f(x, y + h);
-                GL11.glEnd();
-                GL11.glLineWidth(1f);
-                GL11.glColor4f(0.28f, 0.72f, 0.86f, 0.45f * a);
-                GL11.glBegin(GL11.GL_LINES);
-                GL11.glVertex2f(x, y + 0.5f); GL11.glVertex2f(x + w, y + 0.5f);
-                GL11.glEnd();
-            } finally {
-                GL11.glPopAttrib();
-            }
-        }
+        heading(t, text, pad);
     }
 
     /** Aligned Label | Value row inside a CustomPanelAPI so right-pane details line up cleanly. */
@@ -1071,34 +1000,7 @@ public final class MultiplayerMenuUI {
         @Override public void positionChanged(PositionAPI position) { this.pos = position; }
         @Override public void renderBelow(float alphaMult) {
             if (pos == null) return;
-            float x = pos.getX(), y = pos.getY(), w = pos.getWidth(), h = pos.getHeight();
-            float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
-            GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
-            try {
-                GL11.glDisable(GL11.GL_TEXTURE_2D);
-                GL11.glEnable(GL11.GL_BLEND);
-                GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-                // Subtle dark tactical plate behind emblem + title
-                GL11.glColor4f(0.05f, 0.12f, 0.18f, 0.72f * a);
-                GL11.glBegin(GL11.GL_QUADS);
-                GL11.glVertex2f(x, y); GL11.glVertex2f(x + w, y);
-                GL11.glVertex2f(x + w, y + h); GL11.glVertex2f(x, y + h);
-                GL11.glEnd();
-                // Left cyan tactical accent bar
-                GL11.glColor4f(0.32f, 0.88f, 0.96f, 0.95f * a);
-                GL11.glBegin(GL11.GL_QUADS);
-                GL11.glVertex2f(x, y); GL11.glVertex2f(x + 3f, y);
-                GL11.glVertex2f(x + 3f, y + h); GL11.glVertex2f(x, y + h);
-                GL11.glEnd();
-                // Crisp bottom divider rule
-                GL11.glLineWidth(1.25f);
-                GL11.glColor4f(0.28f, 0.75f, 0.88f, 0.82f * a);
-                GL11.glBegin(GL11.GL_LINES);
-                GL11.glVertex2f(x, y); GL11.glVertex2f(x + w, y);
-                GL11.glEnd();
-            } finally {
-                GL11.glPopAttrib();
-            }
+            MpUiPrimitives.drawHeaderPlate(pos.getX(), pos.getY(), pos.getWidth(), pos.getHeight(), alphaMult);
         }
     }
 
@@ -1121,11 +1023,10 @@ public final class MultiplayerMenuUI {
                              String[] cells, Color[] colors, float[] widths, float pad) {
         CustomPanelAPI row = Global.getSettings().createCustom(rowW, 24f, new RowActionPlugin());
         TooltipMakerAPI btnHost = row.createUIElement(rowW, 24f, false);
-        ButtonAPI btn = btnHost.addButton("", buttonId,
-                selected ? BTN_ACTIVE_TEXT : BTN_TEXT,
-                selected ? BTN_ACTIVE_BG : BTN_BG,
-                Alignment.LMID, CutStyle.ALL, rowW, 24f, 0f);
-        btn.setChecked(selected);
+        ButtonAPI btn = btnHost.addAreaCheckbox("", buttonId,
+                Misc.getButtonTextColor(), new Color(22, 62, 78, 160), Misc.getHighlightColor(),
+                rowW, 24f, 0f);
+        if (btn != null) btn.setChecked(selected);
         row.addUIElement(btnHost).inTL(0f, 0f);
 
         float x = 4f;
@@ -1531,21 +1432,21 @@ public final class MultiplayerMenuUI {
         float halfW = Math.max(120f, (float) Math.floor((fw - 6f) * 0.5f));
         CustomPanelAPI qolRow1 = Global.getSettings().createCustom(fw, 22f, new RowActionPlugin());
         TooltipMakerAPI q1 = qolRow1.createUIElement(fw, 22f, false);
-        ButtonAPI radar = styledButton(q1, hostSharedRadarLabel(hostRadar), BTN_HOST_SHARED_RADAR,
-                halfW, 22f, 0f, hostRadar, false);
-        radar.setChecked(hostRadar);
+        ButtonAPI radar = q1.addCheckbox(halfW, 22f, hostSharedRadarLabel(hostRadar), BTN_HOST_SHARED_RADAR,
+                ButtonAPI.UICheckboxSize.SMALL, 0f);
+        if (radar != null) radar.setChecked(hostRadar);
         addHoverTooltip(q1, radar, "Share sensor contacts and fleet detections across all players in the same star system.");
-        ButtonAPI surv = styledButton(q1, hostSharedSurveysLabel(hostSurveys), BTN_HOST_SHARED_SURVEYS,
-                Math.max(120f, fw - halfW - 6f), 22f, 0f, hostSurveys, false);
-        surv.setChecked(hostSurveys);
+        ButtonAPI surv = q1.addCheckbox(Math.max(120f, fw - halfW - 6f), 22f, hostSharedSurveysLabel(hostSurveys),
+                BTN_HOST_SHARED_SURVEYS, ButtonAPI.UICheckboxSize.SMALL, 0f);
+        if (surv != null) surv.setChecked(hostSurveys);
         addHoverTooltip(q1, surv, "Share discovered planets and survey data automatically with everyone in the session.");
-        surv.getPosition().rightOfMid(radar, 6f);
+        if (surv != null && radar != null) surv.getPosition().rightOfMid(radar, 6f);
         qolRow1.addUIElement(q1).inTL(0f, 0f);
         right.addCustom(qolRow1, 5f).getPosition().setSize(fw, 22f);
 
-        ButtonAPI loot = styledButton(right, hostLootSplitLabel(hostLoot), BTN_HOST_LOOT_SPLIT,
-                fw, 22f, 5f, hostLoot, false);
-        loot.setChecked(hostLoot);
+        ButtonAPI loot = right.addCheckbox(fw, 22f, hostLootSplitLabel(hostLoot), BTN_HOST_LOOT_SPLIT,
+                ButtonAPI.UICheckboxSize.SMALL, 5f);
+        if (loot != null) loot.setChecked(hostLoot);
         addHoverTooltip(right, loot, "Shared splits post-battle salvage evenly among players in the fight. Finder's Keepers lets each player keep what they collect.");
 
         right.addPara("Room Password (Optional)", Misc.getHighlightColor(), 6f);
@@ -1769,8 +1670,9 @@ public final class MultiplayerMenuUI {
         if (pagerLeft != null) roomNameLabel.getPosition().belowLeft(pagerLeft, 8f);
         roomNameField = addField(t, roomName, 40, 300f);
 
-        ButtonAPI vis = t.addButton("Visibility: " + (hostPublic ? "Public" : "Private"), BTN_VISIBILITY, 180f, 24f, 8f);
-        vis.setChecked(hostPublic);
+        ButtonAPI vis = t.addCheckbox(200f, 24f, "Public Lobby (listed in Lobbies)", BTN_VISIBILITY,
+                ButtonAPI.UICheckboxSize.SMALL, 8f);
+        if (vis != null) vis.setChecked(hostPublic);
 
         t.addPara("Room Password (Optional)", Misc.getHighlightColor(), 6f);
         hostPasswordField = addField(t, hostPassword, MultiplayerConfig.MAX_PASSWORD_CHARS, 240f);
@@ -1826,12 +1728,15 @@ public final class MultiplayerMenuUI {
         boolean hostRadarNow = MultiplayerConfig.get().hostSharedRadar;
         boolean hostSurveysNow = MultiplayerConfig.get().hostSharedSurveys;
         boolean hostLootNow = MultiplayerConfig.get().hostLootSplit;
-        ButtonAPI radarNow = styledButton(t, hostSharedRadarLabel(hostRadarNow), BTN_HOST_SHARED_RADAR, 190f, 24f, 8f, hostRadarNow, false);
-        radarNow.setChecked(hostRadarNow);
-        ButtonAPI survNow = styledButton(t, hostSharedSurveysLabel(hostSurveysNow), BTN_HOST_SHARED_SURVEYS, 190f, 24f, 6f, hostSurveysNow, false);
-        survNow.setChecked(hostSurveysNow);
-        ButtonAPI lootNow = styledButton(t, hostLootSplitLabel(hostLootNow), BTN_HOST_LOOT_SPLIT, 230f, 24f, 6f, hostLootNow, false);
-        lootNow.setChecked(hostLootNow);
+        ButtonAPI radarNow = t.addCheckbox(220f, 24f, hostSharedRadarLabel(hostRadarNow), BTN_HOST_SHARED_RADAR,
+                ButtonAPI.UICheckboxSize.SMALL, 8f);
+        if (radarNow != null) radarNow.setChecked(hostRadarNow);
+        ButtonAPI survNow = t.addCheckbox(220f, 24f, hostSharedSurveysLabel(hostSurveysNow), BTN_HOST_SHARED_SURVEYS,
+                ButtonAPI.UICheckboxSize.SMALL, 6f);
+        if (survNow != null) survNow.setChecked(hostSurveysNow);
+        ButtonAPI lootNow = t.addCheckbox(240f, 24f, hostLootSplitLabel(hostLootNow), BTN_HOST_LOOT_SPLIT,
+                ButtonAPI.UICheckboxSize.SMALL, 6f);
+        if (lootNow != null) lootNow.setChecked(hostLootNow);
         if (MultiplayerSession.get().isLinked()) {
             CustomPanelAPI pingRow = Global.getSettings().createCustom(360f, 26f, new RowActionPlugin());
             TooltipMakerAPI pr = pingRow.createUIElement(360f, 26f, false);
@@ -2295,27 +2200,12 @@ public final class MultiplayerMenuUI {
         private void drawDividers(PositionAPI p) {
             if (p == null || curW <= 0f) return;
             float x = p.getX(), y = p.getY(), w = p.getWidth(), h = p.getHeight();
-            boolean twoPane = findPaneMarker();
-            GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
-            try {
-                GL11.glDisable(GL11.GL_TEXTURE_2D);
-                GL11.glEnable(GL11.GL_BLEND);
-                GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-                GL11.glLineWidth(1f);
-                GL11.glColor4f(0.35f, 0.75f, 0.90f, 0.35f);
-                GL11.glBegin(GL11.GL_LINES);
-                float hy = y + h - 66f;
-                GL11.glVertex2f(x + MARGIN, hy);
-                GL11.glVertex2f(x + w - MARGIN, hy);
-                if (twoPane) {
-                    TwoPaneBounds tp = computeTwoPaneBounds(curW, curH, MARGIN, BODY_TOP);
-                    float dx = x + tp.leftX + tp.leftW + (tp.rightX - tp.leftX - tp.leftW) / 2f;
-                    GL11.glVertex2f(dx, y + h - BODY_TOP);
-                    GL11.glVertex2f(dx, y + 44f);
-                }
-                GL11.glEnd();
-            } finally {
-                GL11.glPopAttrib();
+            float hy = y + h - 66f;
+            MpUiPrimitives.drawDividerLine(x + MARGIN, hy, x + w - MARGIN, hy, 0.85f);
+            if (findPaneMarker()) {
+                TwoPaneBounds tp = computeTwoPaneBounds(curW, curH, MARGIN, BODY_TOP);
+                float dx = x + tp.leftX + tp.leftW + (tp.rightX - tp.leftX - tp.leftW) / 2f;
+                MpUiPrimitives.drawDividerLine(dx, y + h - BODY_TOP, dx, y + 44f, 0.85f);
             }
         }
 
@@ -2472,37 +2362,7 @@ public final class MultiplayerMenuUI {
         @Override public void positionChanged(PositionAPI position) { this.pos = position; }
         @Override public void renderBelow(float alphaMult) {
             if (pos == null) return;
-            float x = pos.getX(), y = pos.getY(), w = pos.getWidth(), h = pos.getHeight();
-            if (w <= 0f || h <= 0f) return;
-            float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
-            org.lwjgl.opengl.GL11.glPushAttrib(org.lwjgl.opengl.GL11.GL_ENABLE_BIT | org.lwjgl.opengl.GL11.GL_COLOR_BUFFER_BIT
-                    | org.lwjgl.opengl.GL11.GL_LINE_BIT | org.lwjgl.opengl.GL11.GL_CURRENT_BIT);
-            try {
-                org.lwjgl.opengl.GL11.glDisable(org.lwjgl.opengl.GL11.GL_TEXTURE_2D);
-                org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_BLEND);
-                org.lwjgl.opengl.GL11.glBlendFunc(org.lwjgl.opengl.GL11.GL_SRC_ALPHA, org.lwjgl.opengl.GL11.GL_ONE_MINUS_SRC_ALPHA);
-                org.lwjgl.opengl.GL11.glColor4f(0.05f, 0.11f, 0.18f, 0.90f * a);
-                org.lwjgl.opengl.GL11.glBegin(org.lwjgl.opengl.GL11.GL_QUADS);
-                org.lwjgl.opengl.GL11.glVertex2f(x, y); org.lwjgl.opengl.GL11.glVertex2f(x + w, y);
-                org.lwjgl.opengl.GL11.glVertex2f(x + w, y + h); org.lwjgl.opengl.GL11.glVertex2f(x, y + h);
-                org.lwjgl.opengl.GL11.glEnd();
-                float fw = Math.max(0f, (w - 2f) * fraction);
-                if (fw > 0.5f) {
-                    org.lwjgl.opengl.GL11.glColor4f(0.28f, 0.78f, 0.92f, 0.92f * a);
-                    org.lwjgl.opengl.GL11.glBegin(org.lwjgl.opengl.GL11.GL_QUADS);
-                    org.lwjgl.opengl.GL11.glVertex2f(x + 1f, y + 1f); org.lwjgl.opengl.GL11.glVertex2f(x + 1f + fw, y + 1f);
-                    org.lwjgl.opengl.GL11.glVertex2f(x + 1f + fw, y + h - 1f); org.lwjgl.opengl.GL11.glVertex2f(x + 1f, y + h - 1f);
-                    org.lwjgl.opengl.GL11.glEnd();
-                }
-                org.lwjgl.opengl.GL11.glLineWidth(1f);
-                org.lwjgl.opengl.GL11.glColor4f(0.35f, 0.75f, 0.90f, 0.85f * a);
-                org.lwjgl.opengl.GL11.glBegin(org.lwjgl.opengl.GL11.GL_LINE_LOOP);
-                org.lwjgl.opengl.GL11.glVertex2f(x + 0.5f, y + 0.5f); org.lwjgl.opengl.GL11.glVertex2f(x + w - 0.5f, y + 0.5f);
-                org.lwjgl.opengl.GL11.glVertex2f(x + w - 0.5f, y + h - 0.5f); org.lwjgl.opengl.GL11.glVertex2f(x + 0.5f, y + h - 0.5f);
-                org.lwjgl.opengl.GL11.glEnd();
-            } finally {
-                org.lwjgl.opengl.GL11.glPopAttrib();
-            }
+            MpUiPrimitives.drawProgressBar(pos.getX(), pos.getY(), pos.getWidth(), pos.getHeight(), fraction * 100f, alphaMult);
         }
     }
 
@@ -2519,27 +2379,7 @@ public final class MultiplayerMenuUI {
         @Override public void positionChanged(PositionAPI position) { this.pos = position; }
         @Override public void renderBelow(float alphaMult) {
             if (pos == null) return;
-            float x = pos.getX(), y = pos.getY(), w = pos.getWidth(), h = pos.getHeight();
-            if (w <= 0f || h <= 0f) return;
-            float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
-            GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
-            try {
-                GL11.glDisable(GL11.GL_TEXTURE_2D);
-                GL11.glEnable(GL11.GL_BLEND);
-                GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-                GL11.glColor4f(0.06f, 0.16f, 0.24f, 0.90f * a);
-                GL11.glBegin(GL11.GL_QUADS);
-                GL11.glVertex2f(x, y); GL11.glVertex2f(x + w, y);
-                GL11.glVertex2f(x + w, y + h); GL11.glVertex2f(x, y + h);
-                GL11.glEnd();
-                GL11.glLineWidth(1f);
-                GL11.glColor4f(0.28f, 0.72f, 0.86f, 0.55f * a);
-                GL11.glBegin(GL11.GL_LINES);
-                GL11.glVertex2f(x, y + 0.5f); GL11.glVertex2f(x + w, y + 0.5f);
-                GL11.glEnd();
-            } finally {
-                GL11.glPopAttrib();
-            }
+            MpUiPrimitives.drawHeaderPlate(pos.getX(), pos.getY(), pos.getWidth(), pos.getHeight(), alphaMult);
         }
     }
 }

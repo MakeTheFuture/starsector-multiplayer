@@ -74,7 +74,6 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
         RiderFleetController.get().beforeSave();
         FollowPartnerController.get().beforeSave();
         MultiplayerHudPanel.get().hide();
-        MultiplayerToastOverlay.get().hide();
         NativeTradeSession.cleanupAllLeaks(Global.getSector());
         LiveCombatGame.cleanupTempFleets();
     }
@@ -127,7 +126,6 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
             if (wasLinked && !linked) {
                 partnerRegistry.reset();
                 NativeTradeSession.cleanupAllLeaks(sector);
-                MultiplayerToastOverlay.get().clear();
             }
             wasLinked = linked;
 
@@ -290,7 +288,6 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
                         + " peers=" + session.getRemotePeers().size()
                         + " ff=" + CampaignSpeedAndPauseController.get().isSpeedUpActive());
             }
-            MultiplayerToastOverlay.get().tick(sector, session, now);
             MultiplayerChatUI.tick();
             updateBanner(sector, session);
         } catch (RuntimeException e) {

@@ -530,8 +530,6 @@ public final class MultiplayerHudPanel {
 
     private UIPanelAPI attachedTo;
     private CustomPanelAPI panel;
-    private CustomPanelAPI tooltipPanel;
-    private CustomPanelAPI tetherLayer;
     /** 0.9.0: Host-only kick confirmation overlay. */
     private CustomPanelAPI kickPromptPanel;
     private String pendingKickPeerId = null;
@@ -539,9 +537,6 @@ public final class MultiplayerHudPanel {
     private boolean pendingKickBlockRejoin = false;
     private String lastSignature = "";
     private PartnerFleetRegistry activeRegistry = null;
-    private String activeTooltipText = null;
-    private float activeTooltipCenterX = 0f;
-    private float activeTooltipTopY = 0f;
     private boolean failed = false;
 
     private MultiplayerHudPanel() {}
@@ -1034,14 +1029,6 @@ public final class MultiplayerHudPanel {
             boolean menuOpen = ui != null && ui.isShowingMenu();
             boolean coreTabOpen = ui != null && ui.getCurrentCoreTab() != null;
 
-            boolean showBattleVisual = LiveCombatController.get().getPhase() == LiveCombatController.Phase.CAN_JOIN
-                    && !LiveCombatController.get().isPvp();
-            boolean showTether = inCampaign && !dialogOpen && !menuOpen && !coreTabOpen && !inCombat
-                    && session != null && session.isLinked()
-                    && (FollowPartnerController.get().shouldShowTether() || showBattleVisual);
-            if (showTether) ensureTetherLayer();
-            else removeTetherLayer();
-
             MultiplayerConfig cfg = MultiplayerConfig.get();
             boolean showSession = session != null && (session.isLinked() || session.isHosting());
             // Host disconnect grace window: keep the Player List visible with the reconnecting status row.
@@ -1083,7 +1070,6 @@ public final class MultiplayerHudPanel {
 
     public void hide() {
         removePanel();
-        removeTetherLayer();
     }
 
     static ScoreSummary captureLocalSummary(SectorAPI sector) {
@@ -1450,27 +1436,42 @@ public final class MultiplayerHudPanel {
     }
 
     private static void addCell(CustomPanelAPI parent, float x, float y, float w, float h, String text, Color color, String font) {
+        addCellWithTooltip(parent, x, y, w, h, text, color, font, null);
+    }
+
+    private static void addCellWithTooltip(CustomPanelAPI parent, float x, float y, float w, float h,
+                                           String text, Color color, String font, String tip) {
         TooltipMakerAPI cell = parent.createUIElement(w, h, false);
         if (font != null) cell.setParaFont(font);
         cell.addPara(text == null ? "" : text, color, 0f);
         parent.addUIElement(cell).inTL(x, y);
+        if (tip != null && !tip.isEmpty()) {
+            MpUiPrimitives.addHoverTooltip(cell, cell, tip, Math.min(340f, tooltipWidth(tip, -1f, 1200f)));
+        }
+    }
+
+    private static void addTooltipZone(CustomPanelAPI parent, float x, float y, float w, float h, String tip) {
+        if (tip == null || tip.isEmpty() || w <= 0f || h <= 0f) return;
+        TooltipMakerAPI zone = parent.createUIElement(w, h, false);
+        parent.addUIElement(zone).inTL(x, y);
+        MpUiPrimitives.addHoverTooltip(zone, zone, tip, Math.min(340f, tooltipWidth(tip, -1f, 1200f)));
     }
 
     private void rebuildMinimizedPanel(UIPanelAPI screen, String sig) {
         removePanel();
         MinimizedPlugin bg = new MinimizedPlugin();
         CustomPanelAPI p = Global.getSettings().createCustom(MINIMIZED_SIZE, MINIMIZED_SIZE, bg);
+        addTooltipZone(p, 0f, 0f, MINIMIZED_SIZE, MINIMIZED_SIZE, "Expand player list");
         p.getPosition().inTR(MARGIN_RIGHT, MARGIN_TOP);
         screen.addComponent(p);
         attachedTo = screen;
         panel = p;
-        raiseTooltip(tooltipPanel);
         lastSignature = sig;
         failed = false;
     }
 
     private void rebuildPanel(UIPanelAPI screen, List<PlayerRow> rows, boolean showLatency, String sig) {
-        removePanel(false);
+        removePanel();
         float sw = Global.getSettings().getScreenWidth();
         float sh = Global.getSettings().getScreenHeight();
         TextWidth tw = hudFontMeasurer();
@@ -1484,24 +1485,36 @@ public final class MultiplayerHudPanel {
         // 0.10.1: shared colony count shown once in the top summary line (colonies are shared by all players).
         int sharedColonies = 0;
         for (PlayerRow r : rows) sharedColonies = Math.max(sharedColonies, r.colonies);
-        addCell(p, lay.xPlayer, y, Math.max(60f, lay.minBtnX - lay.xPlayer - 4f), HEADER_HEIGHT,
-                summaryLine(rows.size(), sharedColonies), COL_HEADER_COLOR, Fonts.DEFAULT_SMALL);
+        addCellWithTooltip(p, lay.xPlayer, y, Math.max(60f, lay.minBtnX - lay.xPlayer - 4f), HEADER_HEIGHT,
+                summaryLine(rows.size(), sharedColonies), COL_HEADER_COLOR, Fonts.DEFAULT_SMALL,
+                "Players in this game");
+        addTooltipZone(p, lay.minBtnX, 0f, Math.max(MINIMIZED_SIZE, b.width - lay.minBtnX), HEADER_HEIGHT + COL_HEADER_HEIGHT,
+                "Minimize player list");
         y += HEADER_HEIGHT;
 
-        addCell(p, lay.xPlayer, y, lay.wPlayer, COL_HEADER_HEIGHT, "Player", COL_HEADER_COLOR, Fonts.DEFAULT_SMALL);
-        addCell(p, lay.xStatus, y, lay.wStatus, COL_HEADER_HEIGHT, "Status", COL_HEADER_COLOR, Fonts.DEFAULT_SMALL);
-        addCell(p, lay.xLoc, y, lay.wLoc, COL_HEADER_HEIGHT, "Location", COL_HEADER_COLOR, Fonts.DEFAULT_SMALL);
-        // Distance column header: drawn dotted-line vector icon in HudBgPlugin
-        // Credits column header: gold "$"
-        addCell(p, lay.xCred + 2f, y, lay.wCred, COL_HEADER_HEIGHT, "$", GOLD_CREDITS, Fonts.DEFAULT_SMALL);
-        addCell(p, lay.xSup, y, lay.wSup, COL_HEADER_HEIGHT, "Supplies", COL_HEADER_COLOR, Fonts.DEFAULT_SMALL);
-        // Ships icon column header drawn in HudBgPlugin
+        addCellWithTooltip(p, lay.xPlayer, y, lay.wPlayer, COL_HEADER_HEIGHT, "Player", COL_HEADER_COLOR, Fonts.DEFAULT_SMALL,
+                hitTestHeaderTooltip(lay.xPlayer + 2f, y + 2f, lay));
+        addCellWithTooltip(p, lay.xStatus, y, lay.wStatus, COL_HEADER_HEIGHT, "Status", COL_HEADER_COLOR, Fonts.DEFAULT_SMALL,
+                hitTestHeaderTooltip(lay.xStatus + 2f, y + 2f, lay));
+        addCellWithTooltip(p, lay.xLoc, y, lay.wLoc, COL_HEADER_HEIGHT, "Location", COL_HEADER_COLOR, Fonts.DEFAULT_SMALL,
+                hitTestHeaderTooltip(lay.xLoc + 2f, y + 2f, lay));
+        addTooltipZone(p, lay.xDist, y, lay.wDist, COL_HEADER_HEIGHT, hitTestHeaderTooltip(lay.xDist + 2f, y + 2f, lay));
+        addCellWithTooltip(p, lay.xCred + 2f, y, lay.wCred, COL_HEADER_HEIGHT, "$", GOLD_CREDITS, Fonts.DEFAULT_SMALL,
+                hitTestHeaderTooltip(lay.xCred + 2f, y + 2f, lay));
+        addCellWithTooltip(p, lay.xSup, y, lay.wSup, COL_HEADER_HEIGHT, "Supplies", COL_HEADER_COLOR, Fonts.DEFAULT_SMALL,
+                hitTestHeaderTooltip(lay.xSup + 2f, y + 2f, lay));
+        addTooltipZone(p, lay.xShip, y, lay.wShip, COL_HEADER_HEIGHT, hitTestHeaderTooltip(lay.xShip + 2f, y + 2f, lay));
+        addTooltipZone(p, lay.xPause, y, lay.wPause, COL_HEADER_HEIGHT, hitTestHeaderTooltip(lay.xPause + 2f, y + 2f, lay));
+        addTooltipZone(p, lay.xSpeed, y, lay.wSpeed, COL_HEADER_HEIGHT, hitTestHeaderTooltip(lay.xSpeed + 2f, y + 2f, lay));
         if (showLatency) {
-            addCell(p, lay.xPing, y, lay.wPing, COL_HEADER_HEIGHT, "Ping", COL_HEADER_COLOR, Fonts.DEFAULT_SMALL);
+            addCellWithTooltip(p, lay.xPing, y, lay.wPing, COL_HEADER_HEIGHT, "Ping", COL_HEADER_COLOR, Fonts.DEFAULT_SMALL,
+                    hitTestHeaderTooltip(lay.xPing + 2f, y + 2f, lay));
         }
         y += COL_HEADER_HEIGHT;
 
-        TimeControlView tv = TimeControlView.capture();
+        boolean localIsHost = MultiplayerSession.get().isHostSide();
+        boolean localRider = RiderFleetController.get().isLocalRider();
+        String localRiderOf = localRider ? RiderFleetController.get().getLocalRiderOf() : "";
         for (PlayerRow r : rows) {
             String statusText = displayStatusText(r);
             String locText = splitLocation(r.locationLine);
@@ -1521,8 +1534,10 @@ public final class MultiplayerHudPanel {
             }
             float nameIndent = nameIndent(r);
             float nameW = Math.max(20f, lay.wPlayer - nameIndent);
-            addCell(p, lay.xPlayer + nameIndent, y, nameW, ROW_HEIGHT, fitText(rowNameText(r), nameW - 4f, tw), rowNameColor(r), Fonts.DEFAULT_SMALL);
-            addCell(p, lay.xStatus, y, lay.wStatus, ROW_HEIGHT, fitText(clip(statusText, 12), lay.wStatus - 4f, tw), displayStatusColor(r), Fonts.DEFAULT_SMALL);
+            String nameTip = playerRowHoverTooltip(r, true, localRider, localRiderOf);
+            String rowTip = playerRowHoverTooltip(r, false, localRider, localRiderOf);
+            addCellWithTooltip(p, lay.xPlayer + nameIndent, y, nameW, ROW_HEIGHT, fitText(rowNameText(r), nameW - 4f, tw), rowNameColor(r), Fonts.DEFAULT_SMALL, nameTip);
+            addCellWithTooltip(p, lay.xStatus, y, lay.wStatus, ROW_HEIGHT, fitText(clip(statusText, 12), lay.wStatus - 4f, tw), displayStatusColor(r), Fonts.DEFAULT_SMALL, rowTip);
             addCell(p, lay.xLoc, y, lay.wLoc, ROW_HEIGHT, fitText(clip(locText, 12), lay.wLoc - 4f, tw), locationColor(r.isAuthority), Fonts.DEFAULT_SMALL);
             addCell(p, lay.xDist, y, lay.wDist, ROW_HEIGHT, fitText(clip(distText, 8), lay.wDist - 2f, tw), DIST_COLOR, Fonts.DEFAULT_SMALL);
             addCell(p, lay.xCred, y, lay.wCred, ROW_HEIGHT, fitText(clip(credText, 6), lay.wCred - 2f, tw), GOLD_CREDITS, Fonts.DEFAULT_SMALL);
@@ -1532,20 +1547,19 @@ public final class MultiplayerHudPanel {
                 addCell(p, lay.xPing, y, lay.wPing, ROW_HEIGHT, fitText(clip(pingText, 7), lay.wPing - 2f, tw),
                         r.isLocal ? new Color(130, 195, 175) : latencyColor(r.level), Fonts.DEFAULT_SMALL);
             }
+            if (shouldShowKickButton(r, localIsHost)) {
+                addTooltipZone(p, lay.minBtnX, y, lay.minBtnW, ROW_HEIGHT, "Remove " + r.name + " from the game");
+            }
             y += ROW_HEIGHT;
         }
-        // Duplicate consensus footer removed in 1.1.0 (bottom-center status banner + per-player icons cover time state).
 
         p.getPosition().inTR(MARGIN_RIGHT, MARGIN_TOP);
         screen.addComponent(p);
         attachedTo = screen;
         panel = p;
-        raiseTooltip(tooltipPanel);
         lastSignature = sig;
         failed = false;
     }
-
-    private static final Color FOOTER_COLOR = new Color(170, 200, 215);
 
     /** True when this Player List row belongs to a ride-along co-pilot. */
     public static boolean isRiderRow(PlayerRow r) {
@@ -1653,96 +1667,6 @@ public final class MultiplayerHudPanel {
         return TOOLTIP_LINE_H + (lines - 1) * 16f;
     }
 
-    private void showHeaderTooltip(String text, float screenCenterX, float screenTopY) {
-        if (text == null || text.isEmpty()) {
-            removeTooltipPanel();
-            return;
-        }
-        if (text.equals(activeTooltipText) && tooltipPanel != null
-                && Math.abs(screenCenterX - activeTooltipCenterX) < 4f) {
-            return;
-        }
-        removeTooltipPanel();
-        if (attachedTo == null) return;
-        try {
-            float sw = Global.getSettings().getScreenWidth();
-            float sh = Global.getSettings().getScreenHeight();
-            float measured = -1f;
-            try {
-                CustomPanelAPI probe = panel != null ? panel : Global.getSettings().createCustom(10f, 10f, new BaseCustomUIPanelPlugin());
-                TooltipMakerAPI pm = probe.createUIElement(10f, 10f, false);
-                pm.setParaFont(Fonts.DEFAULT_SMALL);
-                measured = pm.computeStringWidth(text);
-            } catch (Throwable ignored) {
-                measured = -1f;
-            }
-            float sw0 = Global.getSettings().getScreenWidth();
-            float tw = tooltipWidth(text, measured, sw0);
-            float th = tooltipHeight(text, measured, tw);
-            float contentH = -1f;
-            CustomPanelAPI probePanel = null;
-            try {
-                // Measure the real wrapped height: populate a scratch tooltip at the final text width.
-                probePanel = Global.getSettings().createCustom(tw, 600f, new BaseCustomUIPanelPlugin());
-                TooltipMakerAPI pm = probePanel.createUIElement(tw - 12f, 600f, false);
-                pm.setParaFont(Fonts.DEFAULT_SMALL);
-                pm.addPara(text, Misc.getHighlightColor(), 0f);
-                contentH = pm.getHeightSoFar();
-            } catch (Throwable ignored) {
-                contentH = -1f;
-            }
-            if (contentH > 0f && !Float.isNaN(contentH) && !Float.isInfinite(contentH)) {
-                th = Math.max(TOOLTIP_LINE_H, contentH + TOOLTIP_PAD_TOP + TOOLTIP_PAD_BOTTOM);
-            }
-            // Keep every hover tooltip below the Player List so it never overlaps the panel's own rows,
-            // headers, or icons (header tooltips used to open over the player rows).
-            float pb = panelBottomY();
-            if (!Float.isNaN(pb) && pb - 2f < screenTopY) screenTopY = pb - 2f;
-            float left = Math.max(8f, Math.min(sw - tw - 8f, screenCenterX - tw * 0.5f));
-            float topOffset = Math.min(sh - th - 8f, Math.max(8f, sh - screenTopY + 4f));
-
-            CustomPanelAPI tp = Global.getSettings().createCustom(tw, th, new TooltipBgPlugin());
-            TooltipMakerAPI tm = tp.createUIElement(tw - 12f, Math.max(4f, th - TOOLTIP_PAD_TOP), false);
-            tm.setParaFont(Fonts.DEFAULT_SMALL);
-            tm.addPara(text, Misc.getHighlightColor(), 0f);
-            tp.addUIElement(tm).inTL(6f, TOOLTIP_PAD_TOP);
-            tp.getPosition().inTL(left, topOffset);
-            attachedTo.addComponent(tp);
-            raiseTooltip(tp);
-            tooltipPanel = tp;
-            activeTooltipText = text;
-            activeTooltipCenterX = screenCenterX;
-            activeTooltipTopY = screenTopY;
-        } catch (RuntimeException ignored) {
-            removeTooltipPanel();
-        }
-    }
-
-
-    /**
-     * Keeps the hover tooltip above every other screen child. The Player List panel is removed and re-added on
-     * routine data updates (status, ping, time icons) while a tooltip stays open, which put the re-added panel
-     * (and its row text) on top of the tooltip.
-     */
-    private void raiseTooltip(CustomPanelAPI tp) {
-        if (tp == null || attachedTo == null) return;
-        // NOTE: the panel API's raise-to-top call is unusable here: in 0.98.5a it re-parents the component into the
-        // screen panel's parent (it recurses with the child instead of itself), which left the tooltip UNDER the
-        // Player List. Removing and re-adding on the same parent appends it last, so it renders on top.
-        try {
-            attachedTo.removeComponent(tp);
-            attachedTo.addComponent(tp);
-        } catch (RuntimeException ignored) {}
-    }
-
-    /** Bottom edge (UI y) of the Player List panel, or NaN when it is not attached. */
-    private float panelBottomY() {
-        try {
-            if (panel != null && panel.getPosition() != null) return panel.getPosition().getY();
-        } catch (RuntimeException ignored) {}
-        return Float.NaN;
-    }
-
     /** Font measurer for the small HUD font, or null when unavailable (falls back to an estimate). */
     private static TextWidth hudFontMeasurer() {
         try {
@@ -1773,14 +1697,6 @@ public final class MultiplayerHudPanel {
         String t = text;
         while (t.length() > 1 && measure(tw, t + "..") > avail) t = t.substring(0, t.length() - 1);
         return t + "..";
-    }
-
-    private void removeTooltipPanel() {
-        if (tooltipPanel != null && attachedTo != null) {
-            try { attachedTo.removeComponent(tooltipPanel); } catch (RuntimeException ignored) {}
-        }
-        tooltipPanel = null;
-        activeTooltipText = null;
     }
 
     public void closeKickConfirmPrompt() {
@@ -1828,7 +1744,6 @@ public final class MultiplayerHudPanel {
                 @Override public void buttonPressed(Object buttonId) {
                     if ("toggle_block".equals(buttonId)) {
                         pendingKickBlockRejoin = !pendingKickBlockRejoin;
-                        rebuildKickPrompt(screen);
                     } else if ("confirm_kick".equals(buttonId)) {
                         String pid = pendingKickPeerId;
                         boolean block = pendingKickBlockRejoin;
@@ -1858,12 +1773,14 @@ public final class MultiplayerHudPanel {
             body.addPara("Remove Player", new Color(255, 130, 115), 2f);
             body.setParaFontDefault();
             body.addPara("Are you sure you want to kick " + pendingKickName + "?", Color.WHITE, 6f);
-            String chkLabel = (pendingKickBlockRejoin ? "[x] " : "[ ] ") + "Block from rejoining this session";
-            com.fs.starfarer.api.ui.ButtonAPI blockBtn = body.addButton(chkLabel, "toggle_block", mw - 32f, 24f, 8f);
-            blockBtn.setHighlightBrightness(pendingKickBlockRejoin ? 0.5f : 0f);
-            com.fs.starfarer.api.ui.ButtonAPI kickBtn = body.addButton("Kick Player", "confirm_kick",
-                    new Color(255, 160, 150), new Color(115, 28, 28), 140f, 26f, 10f);
-            com.fs.starfarer.api.ui.ButtonAPI cancelBtn = body.addButton("Cancel", "cancel_kick", 110f, 26f, 0f);
+            com.fs.starfarer.api.ui.ButtonAPI blockChk = body.addCheckbox(mw - 32f, 24f,
+                    "Block from rejoining this session", "toggle_block",
+                    com.fs.starfarer.api.ui.ButtonAPI.UICheckboxSize.SMALL, 8f);
+            if (blockChk != null) blockChk.setChecked(pendingKickBlockRejoin);
+            com.fs.starfarer.api.ui.ButtonAPI kickBtn = MpUiPrimitives.addDestructiveButton(
+                    body, "Kick Player", "confirm_kick", 140f, 26f, 10f);
+            com.fs.starfarer.api.ui.ButtonAPI cancelBtn = MpUiPrimitives.addVanillaButton(
+                    body, "Cancel", "cancel_kick", 110f, 26f, 0f, false);
             cancelBtn.getPosition().rightOfMid(kickBtn, 12f);
             prompt.addUIElement(body).inTL(12f, 8f);
 
@@ -1878,16 +1795,6 @@ public final class MultiplayerHudPanel {
     }
 
     private void removePanel() {
-        removePanel(true);
-    }
-
-    /**
-     * Removes the Player List panel. {@code dropTooltip} is false for routine rebuilds caused by data updates
-     * (status, supplies, ping, time-control icons), so a hover tooltip the player is reading is not torn down
-     * and recreated every time the rows change, which made it flicker.
-     */
-    private void removePanel(boolean dropTooltip) {
-        if (dropTooltip) removeTooltipPanel();
         if (panel != null && attachedTo != null) {
             try { attachedTo.removeComponent(panel); } catch (RuntimeException ignored) {}
         }
@@ -1895,46 +1802,13 @@ public final class MultiplayerHudPanel {
         lastSignature = "";
     }
 
-    private void ensureTetherLayer() {
-        UIPanelAPI screen = Global.getSettings().getScreenPanel();
-        if (screen == null) return;
-        if (tetherLayer != null && attachedTo == screen) return;
-        removeTetherLayer();
-        float sw = Global.getSettings().getScreenWidth();
-        float sh = Global.getSettings().getScreenHeight();
-        CustomPanelAPI layer = Global.getSettings().createCustom(sw, sh, new TetherPlugin());
-        layer.getPosition().inBL(0f, 0f);
-        screen.addComponent(layer);
-        attachedTo = screen;
-        tetherLayer = layer;
-    }
-
-    private void removeTetherLayer() {
-        if (tetherLayer != null && attachedTo != null) {
-            try { attachedTo.removeComponent(tetherLayer); } catch (RuntimeException ignored) {}
-        }
-        tetherLayer = null;
-    }
-
-    private static float uiScale() {
-        try {
-            float s = Global.getSettings().getScreenScaleMult();
-            if (s > 0.01f && !Float.isNaN(s) && !Float.isInfinite(s)) return s;
-        } catch (RuntimeException ignored) {}
-        return 1f;
-    }
-
-    /** Translucent dark Starsector navy card with cyan border, vector column icons, hover tooltips, and minimize triangle. */
+    /** Vanilla nine-slice Player List panel with vanilla icon sprites and click handlers. */
     private final class HudBgPlugin extends BaseCustomUIPanelPlugin {
         private PositionAPI pos;
         private final ColumnLayout lay;
         private final float iconTopOffset;
         private final List<PlayerRow> rows;
         private final TimeControlView time;
-
-        HudBgPlugin(ColumnLayout lay, float iconTopOffset, List<PlayerRow> rows) {
-            this(lay, iconTopOffset, rows, TimeControlView.capture());
-        }
 
         HudBgPlugin(ColumnLayout lay, float iconTopOffset, List<PlayerRow> rows, TimeControlView time) {
             this.lay = lay;
@@ -1950,71 +1824,44 @@ public final class MultiplayerHudPanel {
             float px = pos.getX(), py = pos.getY(), pw = pos.getWidth(), ph = pos.getHeight();
             for (InputEventAPI e : events) {
                 if (e == null || e.isConsumed()) continue;
-                if (e.isMouseMoveEvent() || e.isMouseDownEvent()) {
+                if (e.isMouseDownEvent() && e.isLMBDownEvent()) {
                     float mx = e.getX(); // InputEventAPI coords are already UI-scaled by the game
                     float my = e.getY();
                     float localX = mx - px;
                     float localTopY = (py + ph) - my;
                     boolean insidePanel = localX >= 0f && localX <= pw && localTopY >= 0f && localTopY <= ph;
+                    if (!insidePanel) continue;
 
-                    if (e.isMouseDownEvent() && e.isLMBDownEvent() && insidePanel
-                            && localX >= lay.minBtnX && localX <= pw && localTopY <= HEADER_HEIGHT + COL_HEADER_HEIGHT + 4f) {
+                    if (localX >= lay.minBtnX && localX <= pw && localTopY <= HEADER_HEIGHT + COL_HEADER_HEIGHT + 4f) {
                         e.consume();
-                        removeTooltipPanel();
                         MultiplayerConfig.setHudMinimized(true);
                         lastSignature = "";
                         return;
                     }
 
-                    if (insidePanel) {
-                        boolean localIsHost = MultiplayerSession.get().isHostSide();
-                        int kickIdx = hitTestKickButtonRow(localX, localTopY, lay, rows, localIsHost);
-                        if (kickIdx >= 0) {
-                            PlayerRow targetRow = rows.get(kickIdx);
-                            if (e.isMouseDownEvent() && e.isLMBDownEvent()) {
-                                e.consume();
-                                removeTooltipPanel();
-                                openKickConfirmPrompt(attachedTo, targetRow.peerId, targetRow.name);
-                                return;
-                            }
-                            float rowBottomY = py + ph - (rowsTopOffset() + (kickIdx + 1) * ROW_HEIGHT) - 4f;
-                            showHeaderTooltip("Remove " + targetRow.name + " from the game", mx, rowBottomY);
-                            continue;
-                        }
-                        int rowIdx = hitTestPlayerRowIndex(localX, localTopY, lay, rows.size());
-                        if (rowIdx >= 0 && rowIdx < rows.size()) {
-                            PlayerRow clicked = rows.get(rowIdx);
-                            boolean overName = isOverPlayerNameCell(localX, lay);
-                            boolean localRider = RiderFleetController.get().isLocalRider();
-                            String localRiderOf = localRider ? RiderFleetController.get().getLocalRiderOf() : "";
-                            if (e.isMouseDownEvent() && e.isLMBDownEvent() && overName
-                                    && !clicked.isLocal && !"_waiting".equals(clicked.peerId)) {
-                                e.consume();
-                                if (localRider) {
-                                    RiderTradeLockController.get().onRiderHudClick(Global.getSector(), clicked.peerId, activeRegistry);
-                                } else {
-                                    navigateToPeer(Global.getSector(), MultiplayerSession.get(), activeRegistry, clicked.peerId);
-                                }
-                                return;
-                            }
-                            String rowTip = playerRowHoverTooltip(clicked, overName, localRider, localRiderOf);
-                            if (rowTip != null) {
-                                float rowBottomY = py + ph - (rowsTopOffset() + (rowIdx + 1) * ROW_HEIGHT) - 4f;
-                                showHeaderTooltip(rowTip, mx, rowBottomY);
+                    boolean localIsHost = MultiplayerSession.get().isHostSide();
+                    int kickIdx = hitTestKickButtonRow(localX, localTopY, lay, rows, localIsHost);
+                    if (kickIdx >= 0) {
+                        PlayerRow targetRow = rows.get(kickIdx);
+                        e.consume();
+                        openKickConfirmPrompt(attachedTo, targetRow.peerId, targetRow.name);
+                        return;
+                    }
+
+                    int rowIdx = hitTestPlayerRowIndex(localX, localTopY, lay, rows.size());
+                    if (rowIdx >= 0 && rowIdx < rows.size()) {
+                        PlayerRow clicked = rows.get(rowIdx);
+                        boolean overName = isOverPlayerNameCell(localX, lay);
+                        boolean localRider = RiderFleetController.get().isLocalRider();
+                        if (overName && !clicked.isLocal && !"_waiting".equals(clicked.peerId)) {
+                            e.consume();
+                            if (localRider) {
+                                RiderTradeLockController.get().onRiderHudClick(Global.getSector(), clicked.peerId, activeRegistry);
                             } else {
-                                removeTooltipPanel();
+                                navigateToPeer(Global.getSector(), MultiplayerSession.get(), activeRegistry, clicked.peerId);
                             }
-                        } else {
-                            String tip = hitTestHeaderTooltip(localX, localTopY, lay);
-                            if (tip == null) tip = hitTestSummaryTooltip(localTopY);
-                            if (tip != null) {
-                                showHeaderTooltip(tip, mx, py + ph - HEADER_HEIGHT - COL_HEADER_HEIGHT - 6f);
-                            } else {
-                                removeTooltipPanel();
-                            }
+                            return;
                         }
-                    } else if (activeTooltipText != null) {
-                        removeTooltipPanel();
                     }
                 }
             }
@@ -2025,86 +1872,51 @@ public final class MultiplayerHudPanel {
             float x = pos.getX(), y = pos.getY(), w = pos.getWidth(), h = pos.getHeight();
             if (w <= 0f || h <= 0f) return;
             float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
-            GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
-            try {
-                GL11.glDisable(GL11.GL_TEXTURE_2D);
-                GL11.glEnable(GL11.GL_BLEND);
-                GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-                GL11.glColor4f(0.04f, 0.08f, 0.13f, 0.84f * a);
-                GL11.glBegin(GL11.GL_QUADS);
-                GL11.glVertex2f(x, y); GL11.glVertex2f(x + w, y);
-                GL11.glVertex2f(x + w, y + h); GL11.glVertex2f(x, y + h);
-                GL11.glEnd();
-                GL11.glLineWidth(1f);
-                GL11.glColor4f(0.35f, 0.75f, 0.90f, 0.72f * a);
-                GL11.glBegin(GL11.GL_LINE_LOOP);
-                GL11.glVertex2f(x + 0.5f, y + 0.5f); GL11.glVertex2f(x + w - 0.5f, y + 0.5f);
-                GL11.glVertex2f(x + w - 0.5f, y + h - 0.5f); GL11.glVertex2f(x + 0.5f, y + h - 0.5f);
-                GL11.glEnd();
 
-                float cy = y + h - iconTopOffset;
+            MpUiPrimitives.drawNineSlicePanel(x, y, w, h, a, null);
 
-                // Distance dotted-line / range marker icon
-                float dx0 = x + lay.xDist + 4f;
-                float dx1 = x + lay.xDist + 24f;
-                GL11.glColor4f(0.65f, 0.82f, 0.92f, 0.95f * a);
-                GL11.glLineWidth(1.5f);
-                GL11.glBegin(GL11.GL_LINES);
-                for (float d = dx0 + 3f; d < dx1 - 3f; d += 4.5f) {
-                    GL11.glVertex2f(d, cy);
-                    GL11.glVertex2f(Math.min(d + 2.2f, dx1 - 3f), cy);
+            float cy = y + h - iconTopOffset;
+            // Column header vanilla sprites: Distance, Ship count, Pause, Speed-Up
+            MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_DISTANCE, x + lay.xDist + 14f, cy, 14f, a);
+            MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_SHIP, x + lay.xShip + 7f, cy, 14f, a);
+
+            // Host-only red close icon on each guest row
+            boolean localIsHost = MultiplayerSession.get().isHostSide();
+            if (localIsHost && rows != null) {
+                Color kickTint = new Color(242, 76, 71);
+                for (int ri = 0; ri < rows.size(); ri++) {
+                    PlayerRow kr = rows.get(ri);
+                    if (!shouldShowKickButton(kr, true)) continue;
+                    float rCenterY = (y + h) - (rowsTopOffset() + ri * ROW_HEIGHT + ROW_HEIGHT * 0.5f);
+                    float kx = x + lay.minBtnX + lay.minBtnW * 0.5f;
+                    MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_CLOSE_X, kx, rCenterY, 12f, 12f, a, kickTint);
                 }
-                GL11.glEnd();
-                // Two small endpoint diamonds
-                drawDiamond(dx0, cy, 2.2f);
-                drawDiamond(dx1, cy, 2.2f);
+            }
 
-                // Ship chevron icon (cyan)
-                float sx = x + lay.xShip + 7f;
-                GL11.glColor4f(0.65f, 0.88f, 0.96f, 0.95f * a);
-                GL11.glBegin(GL11.GL_TRIANGLES);
-                GL11.glVertex2f(sx, cy + 5.5f);
-                GL11.glVertex2f(sx - 4.5f, cy - 4.5f);
-                GL11.glVertex2f(sx, cy - 2.0f);
-                GL11.glVertex2f(sx, cy + 5.5f);
-                GL11.glVertex2f(sx, cy - 2.0f);
-                GL11.glVertex2f(sx + 4.5f, cy - 4.5f);
-                GL11.glEnd();
+            // Role icons + Pause/Play and Speed-Up vanilla sprites
+            if (rows != null) {
+                float headerCy = (y + h) - (HEADER_HEIGHT + COL_HEADER_HEIGHT * 0.5f) - 1f;
+                Color headerTint = new Color(125, 199, 224);
+                MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_PAUSE, x + lay.xPause + lay.wPause * 0.5f, headerCy, 12f, 12f, a, headerTint);
+                MpUiPrimitives.drawFastForward(x + lay.xSpeed + lay.wSpeed * 0.5f, headerCy, 11f, a, headerTint);
 
-                // 0.9.0: Host-only red × kick button on the right edge of each guest row
-                boolean localIsHost = MultiplayerSession.get().isHostSide();
-                if (localIsHost && rows != null) {
-                    GL11.glLineWidth(1.6f);
-                    for (int ri = 0; ri < rows.size(); ri++) {
-                        PlayerRow kr = rows.get(ri);
-                        if (!shouldShowKickButton(kr, true)) continue;
-                        float rCenterY = (y + h) - (rowsTopOffset() + ri * ROW_HEIGHT + ROW_HEIGHT * 0.5f);
-                        float kx = x + lay.minBtnX + lay.minBtnW * 0.5f;
-                        float hs = 4.0f;
-                        GL11.glColor4f(0.95f, 0.30f, 0.28f, 0.88f * a);
-                        GL11.glBegin(GL11.GL_LINES);
-                        GL11.glVertex2f(kx - hs, rCenterY - hs); GL11.glVertex2f(kx + hs, rCenterY + hs);
-                        GL11.glVertex2f(kx - hs, rCenterY + hs); GL11.glVertex2f(kx + hs, rCenterY - hs);
-                        GL11.glEnd();
-                    }
-                    GL11.glLineWidth(1f);
-                }
-
-                // 1.1.0: role icons left of each name, plus Pause/Play and Speed-Up icon columns.
-                if (rows != null) {
-                    float headerCy = (y + h) - (HEADER_HEIGHT + COL_HEADER_HEIGHT * 0.5f) - 1f;
-                    GL11.glColor4f(0.49f, 0.78f, 0.88f, 0.9f * a);
-                    drawPauseBars(x + lay.xPause + lay.wPause * 0.5f, headerCy, 0.8f);
-                    drawFastForward(x + lay.xSpeed + lay.wSpeed * 0.5f, headerCy, 0.8f);
-                    for (int ri = 0; ri < rows.size(); ri++) {
-                        PlayerRow rr = rows.get(ri);
-                        if (rr == null || isHostDisconnectStatusRow(rr) || "_waiting".equals(rr.peerId)) continue;
-                        float rcy = (y + h) - (rowsTopOffset() + ri * ROW_HEIGHT + ROW_HEIGHT * 0.5f);
-                        boolean rider = isRiderRow(rr);
-                        float ix = x + lay.xPlayer + 5f + (rider ? RIDER_INDENT : 0f);
-                        if (rider) {
-                            // Crisp GL right-angle tree connector (└) under parent fleet row
-                            float spineX = x + lay.xPlayer + 5f;
+                Color pauseAmber = new Color(255, 184, 64);
+                Color playGreen = new Color(90, 255, 115);
+                Color speedCyan = new Color(90, 230, 255);
+                for (int ri = 0; ri < rows.size(); ri++) {
+                    PlayerRow rr = rows.get(ri);
+                    if (rr == null || isHostDisconnectStatusRow(rr) || "_waiting".equals(rr.peerId)) continue;
+                    float rcy = (y + h) - (rowsTopOffset() + ri * ROW_HEIGHT + ROW_HEIGHT * 0.5f);
+                    boolean rider = isRiderRow(rr);
+                    float ix = x + lay.xPlayer + 5f + (rider ? RIDER_INDENT : 0f);
+                    if (rider) {
+                        // Crisp right-angle tree connector under parent fleet row
+                        float spineX = x + lay.xPlayer + 5f;
+                        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
+                        try {
+                            GL11.glDisable(GL11.GL_TEXTURE_2D);
+                            GL11.glEnable(GL11.GL_BLEND);
+                            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
                             GL11.glColor4f(0.45f, 0.68f, 0.78f, 0.80f * a);
                             GL11.glLineWidth(1.25f);
                             GL11.glBegin(GL11.GL_LINE_STRIP);
@@ -2112,141 +1924,41 @@ public final class MultiplayerHudPanel {
                             GL11.glVertex2f(spineX, rcy);
                             GL11.glVertex2f(ix - RIDER_CONNECTOR_END_INSET, rcy);
                             GL11.glEnd();
-                            // Vanilla officer sprite for Ride-Along Co-Pilot (GL double-chevron fallback)
-                            if (!drawVanillaRoleSprite(SPRITE_ROLE_RIDER, ix, rcy, 14f, a)) {
-                                GL11.glColor4f(0.55f, 0.78f, 0.88f, 0.92f * a);
-                                GL11.glLineWidth(1.4f);
-                                GL11.glBegin(GL11.GL_LINE_STRIP);
-                                GL11.glVertex2f(ix - 3.5f, rcy - 3.5f); GL11.glVertex2f(ix, rcy + 0.5f); GL11.glVertex2f(ix + 3.5f, rcy - 3.5f);
-                                GL11.glEnd();
-                                GL11.glBegin(GL11.GL_LINE_STRIP);
-                                GL11.glVertex2f(ix - 3.5f, rcy + 0.5f); GL11.glVertex2f(ix, rcy + 4.5f); GL11.glVertex2f(ix + 3.5f, rcy + 0.5f);
-                                GL11.glEnd();
-                            }
-                        } else if (isRoomHost(rr)) {
-                            // Vanilla mission star sprite for Room Host (GL gold crown fallback)
-                            if (!drawVanillaRoleSprite(SPRITE_ROLE_HOST, ix, rcy, 14f, a)) {
-                                drawHostCrown(ix, rcy, a);
-                            }
-                        } else {
-                            // Vanilla fleet sprite for Own-Fleet Guest (GL cyan chevron fallback)
-                            if (!drawVanillaRoleSprite(SPRITE_ROLE_OWN_FLEET, ix, rcy, 14f, a)) {
-                                GL11.glColor4f(0.50f, 0.88f, 1.0f, 0.95f * a);
-                                GL11.glBegin(GL11.GL_TRIANGLES);
-                                GL11.glVertex2f(ix, rcy + 5f);
-                                GL11.glVertex2f(ix - 4f, rcy - 4f);
-                                GL11.glVertex2f(ix + 4f, rcy - 4f);
-                                GL11.glEnd();
-                            }
+                        } finally {
+                            GL11.glPopAttrib();
                         }
-                        int pi = pauseColumnIcon(rider, time.paused, time.pauseVote(rr.peerId));
-                        float pcx = x + lay.xPause + lay.wPause * 0.5f;
-                        if (pi == ICON_PAUSE) {
-                            GL11.glColor4f(1.0f, 0.72f, 0.25f, 0.98f * a);
-                            drawPauseBars(pcx, rcy, 1f);
-                        } else if (pi == ICON_PLAY) {
-                            GL11.glColor4f(0.35f, 1.0f, 0.45f, 0.98f * a);
-                            GL11.glBegin(GL11.GL_TRIANGLES);
-                            GL11.glVertex2f(pcx - 3.5f, rcy + 5f); GL11.glVertex2f(pcx - 3.5f, rcy - 5f); GL11.glVertex2f(pcx + 4.5f, rcy);
-                            GL11.glEnd();
-                        } else if (pi == ICON_DASH) {
-                            GL11.glColor4f(0.55f, 0.62f, 0.68f, 0.7f * a);
-                            drawDash(pcx, rcy);
-                        }
-                        int si = speedColumnIcon(rider, time.speeding(rr.peerId));
-                        float scx = x + lay.xSpeed + lay.wSpeed * 0.5f;
-                        if (si == ICON_SPEED) {
-                            GL11.glColor4f(0.35f, 0.90f, 1.0f, 0.98f * a);
-                            drawFastForward(scx, rcy, 1f);
-                        } else if (si == ICON_DASH) {
-                            GL11.glColor4f(0.55f, 0.62f, 0.68f, 0.7f * a);
-                            drawDash(scx, rcy);
-                        }
+                        MpUiPrimitives.drawSprite(SPRITE_ROLE_RIDER, ix, rcy, 14f, a);
+                    } else if (isRoomHost(rr)) {
+                        MpUiPrimitives.drawSprite(SPRITE_ROLE_HOST, ix, rcy, 14f, a);
+                    } else {
+                        MpUiPrimitives.drawSprite(SPRITE_ROLE_OWN_FLEET, ix, rcy, 14f, a);
                     }
-                    GL11.glLineWidth(1f);
+
+                    int pi = pauseColumnIcon(rider, time.paused, time.pauseVote(rr.peerId));
+                    float pcx = x + lay.xPause + lay.wPause * 0.5f;
+                    if (pi == ICON_PAUSE) {
+                        MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_PAUSE, pcx, rcy, 13f, 13f, a, pauseAmber);
+                    } else if (pi == ICON_PLAY) {
+                        MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_PLAY, pcx, rcy, 13f, 13f, a, playGreen);
+                    } else if (pi == ICON_DASH) {
+                        MpUiPrimitives.drawDash(pcx, rcy, a);
+                    }
+
+                    int si = speedColumnIcon(rider, time.speeding(rr.peerId));
+                    float scx = x + lay.xSpeed + lay.wSpeed * 0.5f;
+                    if (si == ICON_SPEED) {
+                        MpUiPrimitives.drawFastForward(scx, rcy, 12f, a, speedCyan);
+                    } else if (si == ICON_DASH) {
+                        MpUiPrimitives.drawDash(scx, rcy, a);
+                    }
                 }
-
-                // Top-right minimize triangle: aligned vertically with MinimizedPlugin's 22x22 top-right button so toggling never shifts vertically
-                float mx = (x + w) - MINIMIZED_SIZE * 0.5f;
-                float minCy = (y + h) - MINIMIZED_SIZE * 0.5f;
-                GL11.glColor4f(0.60f, 0.88f, 0.98f, 0.92f * a);
-                GL11.glBegin(GL11.GL_TRIANGLES);
-                GL11.glVertex2f(mx - 4.5f, minCy + 3.5f);
-                GL11.glVertex2f(mx + 4.5f, minCy + 3.5f);
-                GL11.glVertex2f(mx + 4.5f, minCy - 4.5f);
-                GL11.glEnd();
-            } finally {
-                GL11.glPopAttrib();
             }
+
+            // Top-right minimize icon (vanilla arrow) aligned with MinimizedPlugin's 22x22 square
+            float mx = (x + w) - MINIMIZED_SIZE * 0.5f;
+            float minCy = (y + h) - MINIMIZED_SIZE * 0.5f;
+            MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_ARROW_UP, mx, minCy, 12f, 12f, a, new Color(153, 224, 250));
         }
-    }
-
-    /**
-     * Draws a vanilla Starsector icon sprite centered at (cx, cy), scaled to {@code size}x{@code size} UI units.
-     * Re-enables GL_TEXTURE_2D for the sprite draw and restores GL_TEXTURE_2D disabled for subsequent GL primitives.
-     * Returns false if the sprite is unavailable (e.g. headless unit tests), allowing the GL fallback to run.
-     */
-    private static boolean drawVanillaRoleSprite(String path, float cx, float cy, float size, float alpha) {
-        if (path == null || path.isEmpty()) return false;
-        try {
-            com.fs.starfarer.api.graphics.SpriteAPI sp = Global.getSettings().getSprite(path);
-            if (sp == null) return false;
-            sp.setSize(size, size);
-            sp.setAlphaMult(alpha);
-            GL11.glEnable(GL11.GL_TEXTURE_2D);
-            try {
-                sp.renderAtCenter(cx, cy);
-            } finally {
-                GL11.glDisable(GL11.GL_TEXTURE_2D);
-            }
-            return true;
-        } catch (Throwable ignored) {
-            GL11.glDisable(GL11.GL_TEXTURE_2D);
-            return false;
-        }
-    }
-
-    /** Crisp gold crown icon fallback for the Room Host in the 3-icon role system. */
-    private static void drawHostCrown(float cx, float cy, float a) {
-        GL11.glColor4f(1.0f, 0.82f, 0.29f, 0.96f * a);
-        // Base band
-        GL11.glBegin(GL11.GL_QUADS);
-        GL11.glVertex2f(cx - 4.5f, cy - 4.0f);
-        GL11.glVertex2f(cx + 4.5f, cy - 4.0f);
-        GL11.glVertex2f(cx + 4.5f, cy - 1.5f);
-        GL11.glVertex2f(cx - 4.5f, cy - 1.5f);
-        GL11.glEnd();
-        // Three crown points (left, center tall, right)
-        GL11.glBegin(GL11.GL_TRIANGLES);
-        GL11.glVertex2f(cx - 4.5f, cy - 1.5f); GL11.glVertex2f(cx - 4.5f, cy + 3.0f); GL11.glVertex2f(cx - 1.5f, cy - 1.5f);
-        GL11.glVertex2f(cx - 2.2f, cy - 1.5f); GL11.glVertex2f(cx, cy + 4.8f);       GL11.glVertex2f(cx + 2.2f, cy - 1.5f);
-        GL11.glVertex2f(cx + 1.5f, cy - 1.5f); GL11.glVertex2f(cx + 4.5f, cy + 3.0f); GL11.glVertex2f(cx + 4.5f, cy - 1.5f);
-        GL11.glEnd();
-    }
-
-    private static void drawPauseBars(float cx, float cy, float k) {
-        float bw = 2.2f * k, bh = 5f * k, gap = 1.6f * k;
-        GL11.glBegin(GL11.GL_QUADS);
-        GL11.glVertex2f(cx - gap - bw, cy - bh); GL11.glVertex2f(cx - gap, cy - bh);
-        GL11.glVertex2f(cx - gap, cy + bh); GL11.glVertex2f(cx - gap - bw, cy + bh);
-        GL11.glVertex2f(cx + gap, cy - bh); GL11.glVertex2f(cx + gap + bw, cy - bh);
-        GL11.glVertex2f(cx + gap + bw, cy + bh); GL11.glVertex2f(cx + gap, cy + bh);
-        GL11.glEnd();
-    }
-
-    private static void drawFastForward(float cx, float cy, float k) {
-        float tw = 4.5f * k, th = 4.5f * k;
-        GL11.glBegin(GL11.GL_TRIANGLES);
-        GL11.glVertex2f(cx - tw, cy + th); GL11.glVertex2f(cx - tw, cy - th); GL11.glVertex2f(cx, cy);
-        GL11.glVertex2f(cx, cy + th); GL11.glVertex2f(cx, cy - th); GL11.glVertex2f(cx + tw, cy);
-        GL11.glEnd();
-    }
-
-    private static void drawDash(float cx, float cy) {
-        GL11.glLineWidth(1.5f);
-        GL11.glBegin(GL11.GL_LINES);
-        GL11.glVertex2f(cx - 3.5f, cy); GL11.glVertex2f(cx + 3.5f, cy);
-        GL11.glEnd();
     }
 
     /** Compact square shown when the Player List HUD is minimized; click to restore. */
@@ -2259,22 +1971,16 @@ public final class MultiplayerHudPanel {
             float px = pos.getX(), py = pos.getY(), pw = pos.getWidth(), ph = pos.getHeight();
             for (InputEventAPI e : events) {
                 if (e == null || e.isConsumed()) continue;
-                if (e.isMouseMoveEvent() || e.isMouseDownEvent()) {
+                if (e.isMouseDownEvent() && e.isLMBDownEvent()) {
                     float mx = e.getX(); // InputEventAPI coords are already UI-scaled by the game
                     float my = e.getY();
                     boolean inside = mx >= px && mx <= px + pw && my >= py && my <= py + ph;
-                    if (e.isMouseDownEvent() && e.isLMBDownEvent() && inside) {
+                    if (inside) {
                         e.consume();
-                        removeTooltipPanel();
                         MultiplayerConfig.setHudMinimized(false);
                         lastSignature = "";
                         return;
                     }
-                    if (inside) {
-                        showHeaderTooltip("Expand player list", px + pw * 0.5f, py - 2f);
-                    } else if (activeTooltipText != null) {
-                        removeTooltipPanel();
-                    }
                 }
             }
         }
@@ -2283,130 +1989,9 @@ public final class MultiplayerHudPanel {
             if (pos == null) return;
             float x = pos.getX(), y = pos.getY(), w = pos.getWidth(), h = pos.getHeight();
             float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
-            GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
-            try {
-                GL11.glDisable(GL11.GL_TEXTURE_2D);
-                GL11.glEnable(GL11.GL_BLEND);
-                GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-                GL11.glColor4f(0.04f, 0.08f, 0.13f, 0.84f * a);
-                GL11.glBegin(GL11.GL_QUADS);
-                GL11.glVertex2f(x, y); GL11.glVertex2f(x + w, y);
-                GL11.glVertex2f(x + w, y + h); GL11.glVertex2f(x, y + h);
-                GL11.glEnd();
-                GL11.glLineWidth(1f);
-                GL11.glColor4f(0.35f, 0.75f, 0.90f, 0.78f * a);
-                GL11.glBegin(GL11.GL_LINE_LOOP);
-                GL11.glVertex2f(x + 0.5f, y + 0.5f); GL11.glVertex2f(x + w - 0.5f, y + 0.5f);
-                GL11.glVertex2f(x + w - 0.5f, y + h - 0.5f); GL11.glVertex2f(x + 0.5f, y + h - 0.5f);
-                GL11.glEnd();
-
-                // Expand triangle pointing down-left
-                float cx = x + w * 0.5f, cy = y + h * 0.5f;
-                GL11.glColor4f(0.65f, 0.90f, 1.0f, 0.95f * a);
-                GL11.glBegin(GL11.GL_TRIANGLES);
-                GL11.glVertex2f(cx - 4.5f, cy - 4.5f);
-                GL11.glVertex2f(cx + 4.5f, cy - 4.5f);
-                GL11.glVertex2f(cx - 4.5f, cy + 4.5f);
-                GL11.glEnd();
-            } finally {
-                GL11.glPopAttrib();
-            }
+            MpUiPrimitives.drawNineSlicePanel(x, y, w, h, a, null);
+            MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_ARROW_DOWN, x + w * 0.5f, y + h * 0.5f,
+                    12f, 12f, a, new Color(166, 230, 255));
         }
-    }
-
-    /** Crisp dark navy/cyan background for the column-header hover tooltip box. */
-    private static final class TooltipBgPlugin extends BaseCustomUIPanelPlugin {
-        private PositionAPI pos;
-        @Override public void positionChanged(PositionAPI position) { this.pos = position; }
-
-        @Override public void renderBelow(float alphaMult) {
-            if (pos == null) return;
-            float x = pos.getX(), y = pos.getY(), w = pos.getWidth(), h = pos.getHeight();
-            float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
-            GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
-            try {
-                GL11.glDisable(GL11.GL_TEXTURE_2D);
-                GL11.glEnable(GL11.GL_BLEND);
-                GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-                GL11.glColor4f(0.03f, 0.07f, 0.12f, 1.0f * a);
-                GL11.glBegin(GL11.GL_QUADS);
-                GL11.glVertex2f(x, y); GL11.glVertex2f(x + w, y);
-                GL11.glVertex2f(x + w, y + h); GL11.glVertex2f(x, y + h);
-                GL11.glEnd();
-                GL11.glLineWidth(1f);
-                GL11.glColor4f(0.45f, 0.85f, 0.98f, 0.85f * a);
-                GL11.glBegin(GL11.GL_LINE_LOOP);
-                GL11.glVertex2f(x + 0.5f, y + 0.5f); GL11.glVertex2f(x + w - 0.5f, y + 0.5f);
-                GL11.glVertex2f(x + w - 0.5f, y + h - 0.5f); GL11.glVertex2f(x + 0.5f, y + h - 0.5f);
-                GL11.glEnd();
-            } finally {
-                GL11.glPopAttrib();
-            }
-        }
-    }
-
-    private static void drawDiamond(float cx, float cy, float r) {
-        GL11.glBegin(GL11.GL_QUADS);
-        GL11.glVertex2f(cx, cy + r);
-        GL11.glVertex2f(cx + r, cy);
-        GL11.glVertex2f(cx, cy - r);
-        GL11.glVertex2f(cx - r, cy);
-        GL11.glEnd();
-    }
-
-    /**
-     * Legacy subtle translucent light-gray dashed tether line from player fleet to current follow target.
-     * While a multiplayer session is linked this layer draws nothing: every active follow link is drawn by
-     * FollowLinesRenderer instead, identically for the Host, Own-Fleet guests and riders. It draws no chevrons
-     * or animated triangles, so an animated chevron line seen in play is not produced here.
-     */
-
-    private static final class TetherPlugin extends BaseCustomUIPanelPlugin {
-        @Override public void renderBelow(float alphaMult) {
-            try {
-                SectorAPI sector = Global.getSector();
-                if (sector == null) return;
-                ViewportAPI vp = sector.getViewport();
-                if (vp == null) return;
-                // Follow lines for every active link are drawn by FollowLinesRenderer (campaign UI render listener).
-                if (MultiplayerSession.get().isLinked()) return;
-                float scale = uiScale();
-                // 0.10.0: campaign skirmish visuals are driven natively via BattleAPI in LiveCombatGame.
-
-                CampaignFleetAPI me = sector.getPlayerFleet();
-                SectorEntityToken target = FollowPartnerController.get().getCurrentTetherTarget();
-                if (me == null || target == null || me.getLocation() == null || target.getLocation() == null) return;
-                if (me.getContainingLocation() != target.getContainingLocation()) return;
-                float sx1 = vp.convertWorldXtoScreenX(me.getLocation().x) / scale;
-                float sy1 = vp.convertWorldYtoScreenY(me.getLocation().y) / scale;
-                float sx2 = vp.convertWorldXtoScreenX(target.getLocation().x) / scale;
-                float sy2 = vp.convertWorldYtoScreenY(target.getLocation().y) / scale;
-                float dx = sx2 - sx1, dy = sy2 - sy1;
-                float len = (float) Math.sqrt(dx * dx + dy * dy);
-                if (len < 12f) return;
-                float ux = dx / len, uy = dy / len;
-                float a = (alphaMult <= 0f ? 1f : Math.min(1f, alphaMult)) * 0.45f;
-                float dash = 10f, gap = 7f, step = dash + gap;
-
-                GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
-                try {
-                    GL11.glDisable(GL11.GL_TEXTURE_2D);
-                    GL11.glEnable(GL11.GL_BLEND);
-                    GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-                    GL11.glLineWidth(1.5f);
-                    GL11.glColor4f(0.80f, 0.85f, 0.90f, a);
-                    GL11.glBegin(GL11.GL_LINES);
-                    for (float d = 14f; d < len - 10f; d += step) {
-                        float e = Math.min(d + dash, len - 10f);
-                        GL11.glVertex2f(sx1 + ux * d, sy1 + uy * d);
-                        GL11.glVertex2f(sx1 + ux * e, sy1 + uy * e);
-                    }
-                    GL11.glEnd();
-                } finally {
-                    GL11.glPopAttrib();
-                }
-            } catch (RuntimeException ignored) {}
-        }
-
     }
 }
