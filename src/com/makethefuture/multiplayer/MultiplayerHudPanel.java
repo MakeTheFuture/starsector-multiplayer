@@ -21,6 +21,7 @@ import com.fs.starfarer.api.campaign.SectorEntityToken;
 import com.fs.starfarer.api.campaign.econ.MarketAPI;
 import com.fs.starfarer.api.combat.ViewportAPI;
 import com.fs.starfarer.api.input.InputEventAPI;
+import com.fs.starfarer.api.ui.ButtonAPI;
 import com.fs.starfarer.api.ui.CustomPanelAPI;
 import com.fs.starfarer.api.ui.Fonts;
 import com.fs.starfarer.api.ui.PositionAPI;
@@ -43,12 +44,15 @@ public final class MultiplayerHudPanel {
     public static final float PANEL_WIDTH = 736f;
     public static final float MINIMIZED_SIZE = 22f;
     /** 0.10.1: top summary line ("Players (N)  |  Colonies: K") above the column headings. */
-    public static final float HEADER_HEIGHT = 16f;
-    public static final float COL_HEADER_HEIGHT = 18f;
-    public static final float ROW_HEIGHT = 20f;
-    public static final float ROW_HEIGHT_COMPACT = 20f;
+    public static final float TOP_PAD = 10f;
+    public static final float HEADER_HEIGHT = 26f;
+    public static final float COL_HEADER_HEIGHT = 24f;
+    public static final float ROW_HEIGHT = 36f;
+    public static final float ROW_HEIGHT_COMPACT = 36f;
+    public static final float PORTRAIT_SIZE = 28f;
+    public static final float PORTRAIT_SLOT = 34f;
     public static final float SUMMARY_HEIGHT = 0f;
-    public static final float PAD_TOP_BOTTOM = 10f;
+    public static final float PAD_TOP_BOTTOM = 20f;
     /** 1.1.0: duplicate time-control footer removed; bottom-center banner + per-player icons carry time state. */
     public static final float FOOTER_HEIGHT = 0f;
     /** 1.1.0: width of each narrow time-control icon column (Pause/Play and Speed-Up). */
@@ -56,7 +60,7 @@ public final class MultiplayerHudPanel {
     /** 1.1.0: width reserved left of each player name for the vanilla role sprite icon. */
     public static final float ROLE_ICON_W = 16f;
     /** 1.1.0: vanilla Starsector role sprites for the 3-icon role system in the Players HUD. */
-    public static final String SPRITE_ROLE_HOST = "graphics/icons/intel/important_accepted_mission20.png";
+    public static final String SPRITE_ROLE_HOST = "graphics/icons/insignia/16x_star.png";
     public static final String SPRITE_ROLE_OWN_FLEET = "graphics/icons/fleet_triangle.png";
     public static final String SPRITE_ROLE_RIDER = "graphics/ui/icons/fleettab/crew_24x.png";
     /** 1.1.0: extra indent for ride-along co-pilot rows (leaves room for crisp GL right-angle tree connector). */
@@ -293,12 +297,12 @@ public final class MultiplayerHudPanel {
 
     /** 0.10.1: distance from the top edge of the expanded panel to the first player row. */
     public static float rowsTopOffset() {
-        return 5f + HEADER_HEIGHT + COL_HEADER_HEIGHT;
+        return TOP_PAD + HEADER_HEIGHT + COL_HEADER_HEIGHT;
     }
 
     /** Pure column geometry for the Player List HUD (also used for hit-testing tooltips & scaling tests). */
     public static final class ColumnLayout {
-        public final float padX = 8f;
+        public final float padX = 14f;
         public final float xPlayer, wPlayer;
         public final float xStatus, wStatus;
         public final float xLoc, wLoc;
@@ -386,9 +390,9 @@ public final class MultiplayerHudPanel {
     }
 
     /** Horizontal slack added to each text column beyond its widest header/cell text. */
-    public static final float COL_TEXT_PAD = 10f;
+    public static final float COL_TEXT_PAD = 16f;
     /** Gap between the last column and the minimize button, plus the button's right margin. */
-    private static final float PANEL_RIGHT_CHROME = 6f + 16f + 6f;
+    private static final float PANEL_RIGHT_CHROME = 10f + 20f + 12f;
 
     /** Headless-safe fallback width estimate for the small HUD font (used when no font measurement is available). */
     public static float estimateTextWidth(String text) {
@@ -447,7 +451,7 @@ public final class MultiplayerHudPanel {
                     continue;
                 }
                 if ("_waiting".equals(r.peerId)) continue;
-                player = Math.max(player, nameIndent(r) + (rowPortrait(r).isEmpty() ? 0f : 22f) + measure(tw, rowNameText(r)));
+                player = Math.max(player, nameIndent(r) + (rowPortrait(r).isEmpty() ? 0f : PORTRAIT_SLOT) + measure(tw, rowNameText(r)));
                 status = Math.max(status, measure(tw, clip(displayStatusText(r), 12)));
                 loc = Math.max(loc, measure(tw, clip(splitLocation(r.locationLine), 12)));
                 dist = Math.max(dist, measure(tw, clip(r.distanceText, 8)));
@@ -463,10 +467,10 @@ public final class MultiplayerHudPanel {
         float wDist = clamp(dist + COL_TEXT_PAD, 40f, 90f);
         float wCred = clamp(cred + COL_TEXT_PAD, 30f, 70f);
         float wSup = clamp(sup + COL_TEXT_PAD, 56f, 110f);
-        float wShip = clamp(ship + COL_TEXT_PAD, 26f, 44f);
+        float wShip = clamp(ship + COL_TEXT_PAD, 32f, 48f);
         float wPing = showLatency ? clamp(ping + COL_TEXT_PAD, 36f, 70f) : 0f;
 
-        float chrome = 8f + PANEL_RIGHT_CHROME + TIME_ICON_W * 2f;
+        float chrome = 14f + PANEL_RIGHT_CHROME + TIME_ICON_W * 2f;
         float fixed = wDist + wCred + wSup + wShip + wPing;
         float maxPanel = screenW > 64f ? screenW - MARGIN_RIGHT * 2f : PANEL_WIDTH;
         float avail = maxPanel - chrome - fixed;
@@ -1027,7 +1031,7 @@ public final class MultiplayerHudPanel {
             if (inCampaign) PlayerProfileConfig.applyCampaign(sector, session, activeRegistry);
             CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
             boolean dialogOpen = ui != null && (ui.isShowingDialog() || ui.getCurrentInteractionDialog() != null);
-            boolean menuOpen = ui != null && ui.isShowingMenu();
+            boolean menuOpen = (ui != null && ui.isShowingMenu()) || MultiplayerMenuUI.isMenuOpen();
             boolean coreTabOpen = ui != null && ui.getCurrentCoreTab() != null;
 
             MultiplayerConfig cfg = MultiplayerConfig.get();
@@ -1040,7 +1044,6 @@ public final class MultiplayerHudPanel {
                     inCampaign, dialogOpen, menuOpen, coreTabOpen, inCombat);
             if (!show) {
                 removePanel();
-                HostBlockedPlayersPanel.get().hide();
                 return;
             }
             UIPanelAPI screen = Global.getSettings().getScreenPanel();
@@ -1053,7 +1056,6 @@ public final class MultiplayerHudPanel {
                 if (panel == null || !sig.equals(lastSignature)) {
                     rebuildMinimizedPanel(screen, sig);
                 }
-                HostBlockedPlayersPanel.get().tick(screen, session, MINIMIZED_SIZE);
                 return;
             }
 
@@ -1064,8 +1066,6 @@ public final class MultiplayerHudPanel {
             if (panel == null || !sig.equals(lastSignature)) {
                 rebuildPanel(screen, rows, cfg.isShowConnectionQuality(), sig);
             }
-            float hudH = panel != null && panel.getPosition() != null ? panel.getPosition().getHeight() : 0f;
-            HostBlockedPlayersPanel.get().tick(screen, session, hudH);
         } catch (RuntimeException e) {
             if (!failed) log.warn("Multiplayer: HUD panel error", e);
             failed = true;
@@ -1075,7 +1075,6 @@ public final class MultiplayerHudPanel {
 
     public void hide() {
         removePanel();
-        HostBlockedPlayersPanel.get().hide();
     }
 
     static ScoreSummary captureLocalSummary(SectorAPI sector) {
@@ -1450,11 +1449,22 @@ public final class MultiplayerHudPanel {
                                            String text, Color color, String font, String tip) {
         TooltipMakerAPI cell = parent.createUIElement(w, h, false);
         if (font != null) cell.setParaFont(font);
-        cell.addPara(text == null ? "" : text, color, 0f);
+        float topPad = Math.max(0f, Math.round((h - 14f) * 0.5f));
+        cell.addPara(text == null ? "" : text, color, topPad);
         parent.addUIElement(cell).inTL(x, y);
         if (tip != null && !tip.isEmpty()) {
             MpUiPrimitives.addHoverTooltip(cell, cell, tip, Math.min(340f, tooltipWidth(tip, -1f, 1200f)));
         }
+    }
+
+    private static void addCenteredCell(CustomPanelAPI parent, float x, float y, float w, float h,
+                                        String text, Color color, String font) {
+        TooltipMakerAPI cell = parent.createUIElement(w, h, false);
+        if (font != null) cell.setParaFont(font);
+        float topPad = Math.max(0f, Math.round((h - 14f) * 0.5f));
+        com.fs.starfarer.api.ui.LabelAPI lbl = cell.addPara(text == null ? "" : text, color, topPad);
+        if (lbl != null) lbl.setAlignment(com.fs.starfarer.api.ui.Alignment.MID);
+        parent.addUIElement(cell).inTL(x, y);
     }
 
     private static void addTooltipZone(CustomPanelAPI parent, float x, float y, float w, float h, String tip) {
@@ -1485,16 +1495,44 @@ public final class MultiplayerHudPanel {
         PanelBounds b = computeContentPanelBounds(sw, sh, rows, showLatency, tw);
         ColumnLayout lay = computeContentColumnLayout(rows, showLatency, sw, tw);
 
-        float y = 5f;
-        HudBgPlugin bg = new HudBgPlugin(lay, y + HEADER_HEIGHT + 8f, rows, TimeControlView.capture());
+        float y = TOP_PAD;
+        HudBgPlugin bg = new HudBgPlugin(lay, TOP_PAD + HEADER_HEIGHT + COL_HEADER_HEIGHT * 0.5f, rows, TimeControlView.capture());
         CustomPanelAPI p = Global.getSettings().createCustom(b.width, b.height, bg);
 
         // 0.10.1: shared colony count shown once in the top summary line (colonies are shared by all players).
         int sharedColonies = 0;
         for (PlayerRow r : rows) sharedColonies = Math.max(sharedColonies, r.colonies);
-        addCellWithTooltip(p, lay.xPlayer, y, Math.max(60f, lay.minBtnX - lay.xPlayer - 4f), HEADER_HEIGHT,
-                summaryLine(rows.size(), sharedColonies), COL_HEADER_COLOR, Fonts.DEFAULT_SMALL,
+        float btnGap = 6f;
+        float btnH = 20f;
+        float btnY = y + Math.round((HEADER_HEIGHT - btnH) * 0.5f);
+        float menuBtnW = 54f;
+        float distressBtnW = 70f;
+        float pingBtnW = 50f;
+        float menuBtnX = lay.minBtnX - menuBtnW - 8f;
+        float distressBtnX = menuBtnX - distressBtnW - btnGap;
+        float pingBtnX = distressBtnX - pingBtnW - btnGap;
+        float summaryW = Math.max(64f, pingBtnX - lay.xPlayer - 8f);
+        addCellWithTooltip(p, lay.xPlayer, y, summaryW, HEADER_HEIGHT,
+                fitText(summaryLine(rows.size(), sharedColonies), summaryW - 4f, tw), COL_HEADER_COLOR, Fonts.DEFAULT_SMALL,
                 "Players in this game");
+        if (pingBtnX >= lay.xPlayer + 68f) {
+            TooltipMakerAPI pingWrap = p.createUIElement(pingBtnW + 8f, btnH + 4f, false);
+            ButtonAPI pingBtn = MpUiPrimitives.addVanillaButton(pingWrap, "Ping", "hud_ping_location",
+                    pingBtnW, btnH, 0f, false);
+            MpUiPrimitives.addHoverTooltip(pingWrap, pingBtn, "Ping your current location for all teammates.", 260f);
+            p.addUIElement(pingWrap).inTL(pingBtnX, btnY);
+
+            TooltipMakerAPI distressWrap = p.createUIElement(distressBtnW + 8f, btnH + 4f, false);
+            ButtonAPI distressBtn = MpUiPrimitives.addVanillaButton(distressWrap, "Distress", "hud_distress_beacon",
+                    distressBtnW, btnH, 0f, false);
+            MpUiPrimitives.addHoverTooltip(distressWrap, distressBtn, "Send a Distress Beacon to all teammates.", 260f);
+            p.addUIElement(distressWrap).inTL(distressBtnX, btnY);
+        }
+        TooltipMakerAPI menuBtnWrap = p.createUIElement(menuBtnW + 8f, btnH + 4f, false);
+        ButtonAPI openMenuBtn = MpUiPrimitives.addVanillaButton(menuBtnWrap, "Menu", "open_mp_menu",
+                menuBtnW, btnH, 0f, false);
+        MpUiPrimitives.addHoverTooltip(menuBtnWrap, openMenuBtn, "Open Multiplayer window (players, room code, profile, debug bundle).", 280f);
+        p.addUIElement(menuBtnWrap).inTL(menuBtnX, btnY);
         addTooltipZone(p, lay.minBtnX, 0f, Math.max(MINIMIZED_SIZE, b.width - lay.minBtnX), HEADER_HEIGHT + COL_HEADER_HEIGHT,
                 "Minimize player list");
         y += HEADER_HEIGHT;
@@ -1541,9 +1579,10 @@ public final class MultiplayerHudPanel {
             }
             float nameIndent = nameIndent(r);
             String portrait = rowPortrait(r);
-            if (!portrait.isEmpty() && lay.wPlayer - nameIndent >= 44f) {
-                PlayerPortraitPicker.addPreview(p, portrait, lay.xPlayer + nameIndent, y + 1f, 18f);
-                nameIndent += 22f;
+            if (!portrait.isEmpty() && lay.wPlayer - nameIndent >= PORTRAIT_SLOT + 24f) {
+                float py = y + Math.round((ROW_HEIGHT - PORTRAIT_SIZE) * 0.5f);
+                PlayerPortraitPicker.addPreview(p, portrait, lay.xPlayer + nameIndent, py, PORTRAIT_SIZE);
+                nameIndent += PORTRAIT_SLOT;
             }
             float nameW = Math.max(20f, lay.wPlayer - nameIndent);
             String nameTip = playerRowHoverTooltip(r, true, localRider, localRiderOf);
@@ -1554,7 +1593,7 @@ public final class MultiplayerHudPanel {
             addCell(p, lay.xDist, y, lay.wDist, ROW_HEIGHT, fitText(clip(distText, 8), lay.wDist - 2f, tw), DIST_COLOR, Fonts.DEFAULT_SMALL);
             addCell(p, lay.xCred, y, lay.wCred, ROW_HEIGHT, fitText(clip(credText, 6), lay.wCred - 2f, tw), GOLD_CREDITS, Fonts.DEFAULT_SMALL);
             addCell(p, lay.xSup, y, lay.wSup, ROW_HEIGHT, fitText(clip(formatSuppliesCell(r), 14), lay.wSup - 2f, tw), suppliesColor(r), Fonts.DEFAULT_SMALL);
-            addCell(p, lay.xShip, y, lay.wShip, ROW_HEIGHT, fitText(clip(shipText, 3), lay.wShip - 2f, tw), SHIPS_COLOR, Fonts.DEFAULT_SMALL);
+            addCenteredCell(p, lay.xShip, y, lay.wShip, ROW_HEIGHT, fitText(clip(shipText, 3), lay.wShip - 2f, tw), SHIPS_COLOR, Fonts.DEFAULT_SMALL);
             if (showLatency) {
                 addCell(p, lay.xPing, y, lay.wPing, ROW_HEIGHT, fitText(clip(pingText, 7), lay.wPing - 2f, tw),
                         r.isLocal ? new Color(130, 195, 175) : latencyColor(r.level), Fonts.DEFAULT_SMALL);
@@ -1579,10 +1618,13 @@ public final class MultiplayerHudPanel {
     }
 
     private static String rowPortrait(PlayerRow r) {
-        if (r == null || r.peerId == null || r.peerId.isEmpty() || "_waiting".equals(r.peerId)
-                || isHostDisconnectStatusRow(r)) return "";
-        String p = MultiplayerSession.get().portraitForPeer(r.peerId);
-        return PlayerProfileConfig.isAllowedPortrait(p) ? p : "";
+        if (r == null || "_waiting".equals(r.peerId) || isHostDisconnectStatusRow(r)) return "";
+        String p = (r.peerId != null && !r.peerId.isEmpty()) ? MultiplayerSession.get().portraitForPeer(r.peerId) : "";
+        if (!PlayerProfileConfig.isAllowedPortrait(p) && r.isLocal) {
+            PlayerProfileConfig.Profile local = PlayerProfileConfig.get();
+            if (local != null) p = local.portraitPath;
+        }
+        return PlayerProfileConfig.isAllowedPortrait(p) ? p : PlayerProfileConfig.DEFAULT_PORTRAIT;
     }
 
     /** Left offset of the name text: room for the role icon, plus a subtle indent for co-pilots. */
@@ -1823,6 +1865,18 @@ public final class MultiplayerHudPanel {
 
     /** Vanilla nine-slice Player List panel with vanilla icon sprites and click handlers. */
     private final class HudBgPlugin extends BaseCustomUIPanelPlugin {
+        @Override
+        public void buttonPressed(Object buttonId) {
+            if ("open_mp_menu".equals(buttonId)) {
+                MultiplayerMenuUI.openInSession();
+            } else if ("hud_ping_location".equals(buttonId)) {
+                try { MapPingController.get().sendLocalPing(Global.getSector(), MultiplayerSession.get(), false, ""); }
+                catch (RuntimeException ignored) {}
+            } else if ("hud_distress_beacon".equals(buttonId)) {
+                try { MapPingController.get().sendLocalPing(Global.getSector(), MultiplayerSession.get(), true, ""); }
+                catch (RuntimeException ignored) {}
+            }
+        }
         private PositionAPI pos;
         private final ColumnLayout lay;
         private final float iconTopOffset;
@@ -1897,7 +1951,7 @@ public final class MultiplayerHudPanel {
             float cy = y + h - iconTopOffset;
             // Column header vanilla sprites: Distance, Ship count, Pause, Speed-Up
             MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_DISTANCE, x + lay.xDist + 14f, cy, 14f, a);
-            MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_SHIP, x + lay.xShip + 7f, cy, 14f, a);
+            MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_SHIP, x + lay.xShip + lay.wShip * 0.5f, cy, 13f, a);
 
             // Host-only red close icon on each guest row
             boolean localIsHost = MultiplayerSession.get().isHostSide();
@@ -1914,7 +1968,7 @@ public final class MultiplayerHudPanel {
 
             // Role icons + Pause/Play and Speed-Up vanilla sprites
             if (rows != null) {
-                float headerCy = (y + h) - (HEADER_HEIGHT + COL_HEADER_HEIGHT * 0.5f) - 1f;
+                float headerCy = cy;
                 Color headerTint = new Color(125, 199, 224);
                 MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_PAUSE, x + lay.xPause + lay.wPause * 0.5f, headerCy, 12f, 12f, a, headerTint);
                 MpUiPrimitives.drawFastForward(x + lay.xSpeed + lay.wSpeed * 0.5f, headerCy, 11f, a, headerTint);
@@ -1927,10 +1981,10 @@ public final class MultiplayerHudPanel {
                     if (rr == null || isHostDisconnectStatusRow(rr) || "_waiting".equals(rr.peerId)) continue;
                     float rcy = (y + h) - (rowsTopOffset() + ri * ROW_HEIGHT + ROW_HEIGHT * 0.5f);
                     boolean rider = isRiderRow(rr);
-                    float ix = x + lay.xPlayer + 5f + (rider ? RIDER_INDENT : 0f);
+                    float ix = x + lay.xPlayer + 6f + (rider ? RIDER_INDENT : 0f);
                     if (rider) {
                         // Crisp right-angle tree connector under parent fleet row
-                        float spineX = x + lay.xPlayer + 5f;
+                        float spineX = x + lay.xPlayer + 6f;
                         GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
                         try {
                             GL11.glDisable(GL11.GL_TEXTURE_2D);
@@ -1948,7 +2002,7 @@ public final class MultiplayerHudPanel {
                         }
                         MpUiPrimitives.drawSprite(SPRITE_ROLE_RIDER, ix, rcy, 14f, a);
                     } else if (isRoomHost(rr)) {
-                        MpUiPrimitives.drawSprite(SPRITE_ROLE_HOST, ix, rcy, 14f, a);
+                        MpUiPrimitives.drawSprite(SPRITE_ROLE_HOST, ix, rcy, 14f, 14f, a, GOLD_CREDITS);
                     } else {
                         MpUiPrimitives.drawSprite(SPRITE_ROLE_OWN_FLEET, ix, rcy, 14f, a);
                     }
@@ -1973,9 +2027,9 @@ public final class MultiplayerHudPanel {
                 }
             }
 
-            // Top-right minimize icon (vanilla arrow) aligned with MinimizedPlugin's 22x22 square
-            float mx = (x + w) - MINIMIZED_SIZE * 0.5f;
-            float minCy = (y + h) - MINIMIZED_SIZE * 0.5f;
+            // Top-right minimize icon cleanly inset inside the inner right margin (never overlapping nine-slice border)
+            float mx = x + lay.minBtnX + lay.minBtnW * 0.5f;
+            float minCy = (y + h) - (TOP_PAD + HEADER_HEIGHT * 0.5f);
             MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_ARROW_UP, mx, minCy, 12f, 12f, a, new Color(153, 224, 250));
         }
     }

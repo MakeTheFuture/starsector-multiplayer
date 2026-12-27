@@ -16,28 +16,42 @@ import com.fs.starfarer.api.util.Misc;
 
 /**
  * Shared vanilla-first UI rendering and button helpers for Starsector Multiplayer.
- * Uses vanilla nine-slice panel sprites ({@code graphics/ui/bgs/panel00_*.png}),
- * vanilla icons, and {@code VANILLA_BUTTON_SPEC.md} styling:
- * default vanilla cyan for all standard buttons, destructive red ONLY for
- * Concede, Kick Player, and Return to Main Menu.
+ * Uses vanilla window border sprites ({@code ui_border1_*} and {@code ui_border4_*})
+ * over {@code scanline11.png} with subtle teal tint, vanilla icons, and
+ * {@code VANILLA_BUTTON_SPEC.md} styling: default vanilla cyan for all standard buttons,
+ * destructive red ONLY for Concede, Kick Player, and Return to Main Menu.
  */
 public final class MpUiPrimitives {
-    // Verified preloaded vanilla nine-slice panel sprites (data/config/settings.json).
-    public static final String PANEL_TL = "graphics/ui/bgs/panel00_top_left.png";
-    public static final String PANEL_T  = "graphics/ui/bgs/panel00_top.png";
-    public static final String PANEL_TR = "graphics/ui/bgs/panel00_top_right.png";
-    public static final String PANEL_L  = "graphics/ui/bgs/panel00_left.png";
-    public static final String PANEL_C  = "graphics/ui/bgs/panel00_center.png";
-    public static final String PANEL_R  = "graphics/ui/bgs/panel00_right.png";
-    public static final String PANEL_BL = "graphics/ui/bgs/panel00_bot_left.png";
-    public static final String PANEL_B  = "graphics/ui/bgs/panel00_bot.png";
-    public static final String PANEL_BR = "graphics/ui/bgs/panel00_bot_right.png";
+    // Verified vanilla outer window border sprites (ui_border1, 7-unit inset).
+    public static final String BORDER1_NW = "graphics/ui/bgs/ui_border1_nw.png";
+    public static final String BORDER1_N  = "graphics/ui/bgs/ui_border1_n.png";
+    public static final String BORDER1_NE = "graphics/ui/bgs/ui_border1_ne.png";
+    public static final String BORDER1_W  = "graphics/ui/bgs/ui_border1_w.png";
+    public static final String BORDER1_E  = "graphics/ui/bgs/ui_border1_e.png";
+    public static final String BORDER1_SW = "graphics/ui/bgs/ui_border1_sw.png";
+    public static final String BORDER1_S  = "graphics/ui/bgs/ui_border1_s.png";
+    public static final String BORDER1_SE = "graphics/ui/bgs/ui_border1_se.png";
+
+    // Verified vanilla inner pane border sprites (ui_border4).
+    public static final String BORDER4_NW = "graphics/ui/bgs/ui_border4_nw.png";
+    public static final String BORDER4_N  = "graphics/ui/bgs/ui_border4_n.png";
+    public static final String BORDER4_NE = "graphics/ui/bgs/ui_border4_ne.png";
+    public static final String BORDER4_W  = "graphics/ui/bgs/ui_border4_w.png";
+    public static final String BORDER4_E  = "graphics/ui/bgs/ui_border4_e.png";
+    public static final String BORDER4_SW = "graphics/ui/bgs/ui_border4_sw.png";
+    public static final String BORDER4_S  = "graphics/ui/bgs/ui_border4_s.png";
+    public static final String BORDER4_SE = "graphics/ui/bgs/ui_border4_se.png";
+
+    public static final String SCANLINE_BG       = "graphics/fx/scanline11.png";
+    public static final String LOADING_WIDGET    = "graphics/ui/loading_widget.png";
+    public static final String ICON_MOD_OK       = "graphics/icons/intel/log_checkmark.png";
+    public static final String ICON_MOD_MISMATCH = "graphics/icons/intel/log_x_mark.png";
 
     // Verified vanilla icon sprites.
     public static final String ICON_CLOSE_X    = "graphics/ui/icons/codex_close_x.png";
     public static final String ICON_PAUSE      = "graphics/warroom/pause_34x.png";
     public static final String ICON_PLAY       = "graphics/warroom/play_34x.png";
-    public static final String ICON_SHIP       = "graphics/icons/reports/fleet24b.png";
+    public static final String ICON_SHIP       = "graphics/icons/fleet_triangle.png";
     public static final String ICON_DISTANCE   = "graphics/icons/intel/log_go_here.png";
     public static final String ICON_ARROW_DOWN = "graphics/ui/buttons/arrow_down2.png";
     public static final String ICON_ARROW_UP   = "graphics/ui/icons/codex_arrow_up.png";
@@ -47,105 +61,183 @@ public final class MpUiPrimitives {
     public static final Color DESTRUCTIVE_TEXT = new Color(255, 175, 165);
     public static final Color DESTRUCTIVE_BG   = new Color(135, 32, 30, 210);
 
-    // Vanilla panel tint & dark opaque fill behind nine-slice so map/stars stay readable.
-    private static final Color PANEL_BACKDROP = new Color(10, 20, 33, 238);
+    // Vanilla main-menu window backdrop: subtle teal tint (10, 38, 44) over dark scanlines.
+    public static final Color WINDOW_TINT  = new Color(10, 38, 44, 238);
+    public static final Color INNER_FILL   = new Color(6, 22, 28, 195);
+    public static final float BORDER1_INSET = 7f;
+
+    /** Title-screen-safe vanilla cyan colors (Misc.get*PlayerColor NPEs when Global.getSector() is null). */
+    public static Color safeBrightPlayerColor() {
+        try { if (Global.getSector() != null) return safeBrightPlayerColor(); } catch (Throwable ignored) {}
+        return new Color(170, 222, 255);
+    }
+    public static Color safeBasePlayerColor() {
+        try { if (Global.getSector() != null) return safeBasePlayerColor(); } catch (Throwable ignored) {}
+        return new Color(71, 184, 219);
+    }
+    public static Color safeDarkPlayerColor() {
+        try { if (Global.getSector() != null) return safeDarkPlayerColor(); } catch (Throwable ignored) {}
+        return new Color(31, 94, 112);
+    }
+    public static Color safeButtonTextColor() {
+        try { if (Global.getSector() != null) return Misc.getButtonTextColor(); } catch (Throwable ignored) {}
+        return new Color(170, 222, 255);
+    }
 
     private MpUiPrimitives() {}
 
-    /** Lazily fetches a vanilla sprite; returns null safely in headless unit tests. */
+    private static final java.util.Set<String> LOADED_TEXTURES = java.util.Collections.newSetFromMap(
+            new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+
+    /** Lazily fetches a vanilla sprite (loading its texture once if needed); returns null safely in headless unit tests. */
     public static SpriteAPI getSprite(String path) {
         if (path == null || path.isEmpty()) return null;
+        if (!LOADED_TEXTURES.contains(path)) {
+            try { Global.getSettings().loadTexture(path); } catch (Throwable ignored) {}
+            LOADED_TEXTURES.add(path);
+        }
         try {
             SpriteAPI sp = Global.getSettings().getSprite(path);
             if (sp != null) return sp;
         } catch (Throwable ignored) {}
-        try {
-            Global.getSettings().loadTexture(path);
-            return Global.getSettings().getSprite(path);
-        } catch (Throwable ignored) {
-            return null;
-        }
+        return null;
     }
 
     /**
-     * Draws a vanilla Starsector nine-slice panel ({@code panel00_*}) at {@code pos}.
-     * Falls back cleanly to a dark panel + border if sprites are unavailable (headless tests).
+     * Draws a vanilla Starsector window frame ({@code ui_border1_*} with 7-unit inset over
+     * {@code scanline11} + subtle teal tint {@code (10, 38, 44)}).
      */
-    public static void drawNineSlicePanel(PositionAPI pos, float alphaMult) {
+    public static void drawVanillaWindowFrame(PositionAPI pos, float alphaMult) {
         if (pos == null) return;
-        drawNineSlicePanel(pos.getX(), pos.getY(), pos.getWidth(), pos.getHeight(), alphaMult, null);
+        drawVanillaWindowFrame(pos.getX(), pos.getY(), pos.getWidth(), pos.getHeight(), alphaMult, null);
     }
 
-    /** Draws a vanilla nine-slice panel with optional border tint (null = default vanilla cyan). */
-    public static void drawNineSlicePanel(float x, float y, float w, float h, float alphaMult, Color tint) {
+    public static void drawVanillaWindowFrame(float x, float y, float w, float h, float alphaMult, Color tint) {
         if (w <= 0f || h <= 0f) return;
         float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
-
-        SpriteAPI tl = getSprite(PANEL_TL);
-        SpriteAPI t  = getSprite(PANEL_T);
-        SpriteAPI tr = getSprite(PANEL_TR);
-        SpriteAPI l  = getSprite(PANEL_L);
-        SpriteAPI c  = getSprite(PANEL_C);
-        SpriteAPI r  = getSprite(PANEL_R);
-        SpriteAPI bl = getSprite(PANEL_BL);
-        SpriteAPI b  = getSprite(PANEL_B);
-        SpriteAPI br = getSprite(PANEL_BR);
+        float in = Math.min(BORDER1_INSET, Math.min(w, h) * 0.1f);
+        float ix = x + in, iy = y + in, iw = Math.max(0f, w - in * 2f), ih = Math.max(0f, h - in * 2f);
 
         GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
         try {
             GL11.glEnable(GL11.GL_BLEND);
             GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
 
-            // Solid dark navy backdrop so campaign map/stars never bleed through modal chrome.
+            // Base subtle teal fill inside the 7-unit border inset.
             GL11.glDisable(GL11.GL_TEXTURE_2D);
-            GL11.glColor4f(PANEL_BACKDROP.getRed() / 255f, PANEL_BACKDROP.getGreen() / 255f,
-                    PANEL_BACKDROP.getBlue() / 255f, (PANEL_BACKDROP.getAlpha() / 255f) * a);
+            GL11.glColor4f(WINDOW_TINT.getRed() / 255f, WINDOW_TINT.getGreen() / 255f,
+                    WINDOW_TINT.getBlue() / 255f, (WINDOW_TINT.getAlpha() / 255f) * a);
             GL11.glBegin(GL11.GL_QUADS);
-            GL11.glVertex2f(x, y);
-            GL11.glVertex2f(x + w, y);
-            GL11.glVertex2f(x + w, y + h);
-            GL11.glVertex2f(x, y + h);
+            GL11.glVertex2f(ix, iy);
+            GL11.glVertex2f(ix + iw, iy);
+            GL11.glVertex2f(ix + iw, iy + ih);
+            GL11.glVertex2f(ix, iy + ih);
             GL11.glEnd();
 
-            if (tl != null && t != null && tr != null && l != null && c != null
-                    && r != null && bl != null && b != null && br != null) {
+            // Subtle vanilla scanline11 overlay inside the frame.
+            SpriteAPI scan = getSprite(SCANLINE_BG);
+            if (scan != null && iw > 0f && ih > 0f) {
                 GL11.glEnable(GL11.GL_TEXTURE_2D);
-                float cw = Math.min(Math.max(4f, tl.getWidth()), w * 0.5f);
-                float ch = Math.min(Math.max(4f, tl.getHeight()), h * 0.5f);
-                float midW = Math.max(0f, w - cw * 2f);
-                float midH = Math.max(0f, h - ch * 2f);
-                Color col = tint != null ? tint : Color.WHITE;
-
-                renderSlice(bl, x, y, cw, ch, a, col);
-                renderSlice(br, x + w - cw, y, cw, ch, a, col);
-                renderSlice(tl, x, y + h - ch, cw, ch, a, col);
-                renderSlice(tr, x + w - cw, y + h - ch, cw, ch, a, col);
-                if (midW > 0f) {
-                    renderSlice(b, x + cw, y, midW, ch, a, col);
-                    renderSlice(t, x + cw, y + h - ch, midW, ch, a, col);
-                }
-                if (midH > 0f) {
-                    renderSlice(l, x, y + ch, cw, midH, a, col);
-                    renderSlice(r, x + w - cw, y + ch, cw, midH, a, col);
-                }
-                if (midW > 0f && midH > 0f) {
-                    renderSlice(c, x + cw, y + ch, midW, midH, a, col);
-                }
-            } else {
-                // Headless fallback border when textures are absent.
-                Color bc = tint != null ? tint : new Color(71, 184, 219);
-                GL11.glLineWidth(1f);
-                GL11.glColor4f(bc.getRed() / 255f, bc.getGreen() / 255f, bc.getBlue() / 255f, 0.90f * a);
-                GL11.glBegin(GL11.GL_LINE_LOOP);
-                GL11.glVertex2f(x + 0.5f, y + 0.5f);
-                GL11.glVertex2f(x + w - 0.5f, y + 0.5f);
-                GL11.glVertex2f(x + w - 0.5f, y + h - 0.5f);
-                GL11.glVertex2f(x + 0.5f, y + h - 0.5f);
-                GL11.glEnd();
+                scan.setColor(new Color(40, 140, 165));
+                scan.setAlphaMult(0.14f * a);
+                scan.setSize(iw, ih);
+                scan.render(ix, iy);
             }
+
+            // Vanilla ui_border1 8-piece border.
+            drawEightSliceBorder(
+                    BORDER1_NW, BORDER1_N, BORDER1_NE, BORDER1_W, BORDER1_E, BORDER1_SW, BORDER1_S, BORDER1_SE,
+                    x, y, w, h, a, tint != null ? tint : safeBasePlayerColor());
         } finally {
             GL11.glPopAttrib();
         }
+    }
+
+    /** Draws a vanilla inner sub-panel ({@code ui_border4_*}) over a dark translucent fill. */
+    public static void drawVanillaInnerPanel(PositionAPI pos, float alphaMult) {
+        if (pos == null) return;
+        drawVanillaInnerPanel(pos.getX(), pos.getY(), pos.getWidth(), pos.getHeight(), alphaMult, null);
+    }
+
+    public static void drawVanillaInnerPanel(float x, float y, float w, float h, float alphaMult, Color tint) {
+        if (w <= 0f || h <= 0f) return;
+        float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
+        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
+        try {
+            GL11.glEnable(GL11.GL_BLEND);
+            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+            GL11.glDisable(GL11.GL_TEXTURE_2D);
+            GL11.glColor4f(INNER_FILL.getRed() / 255f, INNER_FILL.getGreen() / 255f,
+                    INNER_FILL.getBlue() / 255f, (INNER_FILL.getAlpha() / 255f) * a);
+            GL11.glBegin(GL11.GL_QUADS);
+            GL11.glVertex2f(x + 2f, y + 2f);
+            GL11.glVertex2f(x + w - 2f, y + 2f);
+            GL11.glVertex2f(x + w - 2f, y + h - 2f);
+            GL11.glVertex2f(x + 2f, y + h - 2f);
+            GL11.glEnd();
+
+            drawEightSliceBorder(
+                    BORDER4_NW, BORDER4_N, BORDER4_NE, BORDER4_W, BORDER4_E, BORDER4_SW, BORDER4_S, BORDER4_SE,
+                    x, y, w, h, a, tint != null ? tint : safeDarkPlayerColor());
+        } finally {
+            GL11.glPopAttrib();
+        }
+    }
+
+    private static void drawEightSliceBorder(
+            String pNw, String pN, String pNe, String pW, String pE, String pSw, String pS, String pSe,
+            float x, float y, float w, float h, float alpha, Color tint) {
+        SpriteAPI nw = getSprite(pNw);
+        SpriteAPI n  = getSprite(pN);
+        SpriteAPI ne = getSprite(pNe);
+        SpriteAPI we = getSprite(pW);
+        SpriteAPI ea = getSprite(pE);
+        SpriteAPI sw = getSprite(pSw);
+        SpriteAPI so = getSprite(pS);
+        SpriteAPI se = getSprite(pSe);
+        if (nw != null && n != null && ne != null && we != null && ea != null && sw != null && so != null && se != null) {
+            GL11.glEnable(GL11.GL_TEXTURE_2D);
+            float cw = Math.min(Math.max(6f, nw.getWidth()), w * 0.5f);
+            float ch = Math.min(Math.max(6f, nw.getHeight()), h * 0.5f);
+            float midW = Math.max(0f, w - cw * 2f);
+            float midH = Math.max(0f, h - ch * 2f);
+            Color col = tint != null ? tint : Color.WHITE;
+
+            renderSlice(sw, x, y, cw, ch, alpha, col);
+            renderSlice(se, x + w - cw, y, cw, ch, alpha, col);
+            renderSlice(nw, x, y + h - ch, cw, ch, alpha, col);
+            renderSlice(ne, x + w - cw, y + h - ch, cw, ch, alpha, col);
+            if (midW > 0f) {
+                renderSlice(so, x + cw, y, midW, ch, alpha, col);
+                renderSlice(n,  x + cw, y + h - ch, midW, ch, alpha, col);
+            }
+            if (midH > 0f) {
+                renderSlice(we, x, y + ch, cw, midH, alpha, col);
+                renderSlice(ea, x + w - cw, y + ch, cw, midH, alpha, col);
+            }
+        } else {
+            // Headless fallback border when textures are absent.
+            GL11.glDisable(GL11.GL_TEXTURE_2D);
+            Color bc = tint != null ? tint : new Color(71, 184, 219);
+            GL11.glLineWidth(1f);
+            GL11.glColor4f(bc.getRed() / 255f, bc.getGreen() / 255f, bc.getBlue() / 255f, 0.90f * alpha);
+            GL11.glBegin(GL11.GL_LINE_LOOP);
+            GL11.glVertex2f(x + 0.5f, y + 0.5f);
+            GL11.glVertex2f(x + w - 0.5f, y + 0.5f);
+            GL11.glVertex2f(x + w - 0.5f, y + h - 0.5f);
+            GL11.glVertex2f(x + 0.5f, y + h - 0.5f);
+            GL11.glEnd();
+        }
+    }
+
+    /** Alias kept for HUD/chat callers; routes directly to the vanilla {@code ui_border1} window frame. */
+    public static void drawNineSlicePanel(PositionAPI pos, float alphaMult) {
+        drawVanillaWindowFrame(pos, alphaMult);
+    }
+
+    /** Alias kept for HUD/chat callers; routes directly to the vanilla {@code ui_border1} window frame. */
+    public static void drawNineSlicePanel(float x, float y, float w, float h, float alphaMult, Color tint) {
+        drawVanillaWindowFrame(x, y, w, h, alphaMult, tint);
     }
 
     private static void renderSlice(SpriteAPI sp, float x, float y, float w, float h, float alpha, Color tint) {

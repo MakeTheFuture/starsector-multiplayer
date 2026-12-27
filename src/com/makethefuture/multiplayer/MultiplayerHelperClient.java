@@ -47,6 +47,11 @@ public final class MultiplayerHelperClient {
 
     /** 0.9.0: Tells the local Helper (when hosting) to block an iroh node ID for the rest of this session. */
     public static void blockNodeAsync(final String nodeId) {
+        blockNodeAsync(nodeId, null);
+    }
+
+    /** M4.5: Tells the local Helper (when hosting) to block an iroh node ID with validated display metadata. */
+    public static void blockNodeAsync(final String nodeId, final MultiplayerMetadata.BlockedMeta meta) {
         if (nodeId == null || nodeId.trim().isEmpty()) return;
         final String clean = nodeId.trim();
         extras().submit(new Runnable() {
@@ -54,6 +59,7 @@ public final class MultiplayerHelperClient {
                 try {
                     JSONObject o = new JSONObject();
                     o.put("nodeId", clean);
+                    if (meta != null) o.put("metadata", meta.toJson());
                     request(MultiplayerConfig.get().helperPort, "POST", "/host/block", o.toString(), READ_TIMEOUT_MS);
                 } catch (Exception ignored) {
                     // Best effort when Helper is not running (e.g., direct LAN).
@@ -149,6 +155,12 @@ public final class MultiplayerHelperClient {
         public final int playerCount, maxPlayers;
         /** Ping in ms, or -1 if unknown. */
         public final int pingMs;
+        /** Validated Host portrait path, or the Multiplayer emblem when missing/invalid. */
+        public final String hostPortrait;
+        /** Optional advertised enabled mod IDs from the lobby's modProfile (empty if not provided). */
+        public final List<String> enabledMods;
+        public final String advertisedGameVersion;
+        public final String advertisedModVersion;
 
         Lobby(JSONObject o) {
             roomId = o.optString("roomId", "");
@@ -166,6 +178,26 @@ public final class MultiplayerHelperClient {
             playerCount = o.optInt("playerCount", 0);
             maxPlayers = o.optInt("maxPlayers", 2);
             pingMs = o.has("pingMs") && !o.isNull("pingMs") ? o.optInt("pingMs", -1) : -1;
+            hostPortrait = MultiplayerMetadata.validatePortraitOrEmblem(o.opt("hostPortrait"));
+            List<String> mods = new ArrayList<String>();
+            String gv = "";
+            String mv = "";
+            JSONObject mp = o.optJSONObject("modProfile");
+            if (mp != null) {
+                gv = mp.optString("gameVersion", "");
+                mv = mp.optString("modVersion", "");
+                JSONArray arr = mp.optJSONArray("enabledMods");
+                if (arr != null) {
+                    int lim = Math.min(arr.length(), 256);
+                    for (int i = 0; i < lim; i++) {
+                        String s = arr.optString(i, "").trim();
+                        if (!s.isEmpty() && s.length() <= 160) mods.add(s);
+                    }
+                }
+            }
+            enabledMods = Collections.unmodifiableList(mods);
+            advertisedGameVersion = gv;
+            advertisedModVersion = mv;
         }
 
         Lobby(String roomId, String roomCode, String roomName, String hostName, boolean hasPassword,
@@ -196,6 +228,10 @@ public final class MultiplayerHelperClient {
             this.maxPlayers = maxPlayers;
             this.pingMs = pingMs;
             this.campaignId = "";
+            this.hostPortrait = MultiplayerMetadata.EMBLEM;
+            this.enabledMods = Collections.emptyList();
+            this.advertisedGameVersion = "";
+            this.advertisedModVersion = "";
         }
     }
 
@@ -426,6 +462,12 @@ public final class MultiplayerHelperClient {
         o.put("lootSplit", lootSplit);
         o.put("maxPlayers", Math.max(2, Math.min(8, maxPlayers)));
         if (holdPublish) o.put("holdPublish", true);
+        try {
+            PlayerProfileConfig.Profile prof = PlayerProfileConfig.get();
+            if (prof != null && PlayerProfileConfig.isAllowedPortrait(prof.portraitPath)) {
+                o.put("hostPortrait", prof.portraitPath);
+            }
+        } catch (RuntimeException ignored) {}
         attachLocalModParityFields(o, starsectorVersion);
         return o.toString();
     }

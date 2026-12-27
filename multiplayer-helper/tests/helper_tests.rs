@@ -413,6 +413,8 @@ fn sample_ad(id: iroh::EndpointId, room: &str, ts: u64) -> LobbyAd {
         shared_radar: true,
         shared_surveys: true,
         loot_split: true,
+        host_portrait: Default::default(),
+        mod_profile: Default::default(),
     }
 }
 

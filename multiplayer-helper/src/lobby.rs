@@ -72,6 +72,12 @@ pub struct LobbyAd {
     /// True when co-op battle bounties and salvage are split evenly in this lobby.
     #[serde(default = "default_true")]
     pub loot_split: bool,
+    /// Host's verified portrait. Retained unchanged only until signature verification.
+    #[serde(default, skip_serializing_if = "crate::metadata::AdValue::is_missing")]
+    pub host_portrait: crate::metadata::AdValue,
+    /// Bounded public mod list used to compare mods before joining.
+    #[serde(default, skip_serializing_if = "crate::metadata::AdValue::is_missing")]
+    pub mod_profile: crate::metadata::AdValue,
 }
 
 fn default_true() -> bool {
@@ -149,6 +155,9 @@ pub struct LobbyView {
     pub node_id: String,
     pub last_seen_ms: u64,
     pub ping_ms: Option<u32>,
+    pub host_portrait: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mod_profile: Option<crate::parity::ModProfile>,
 }
 
 #[derive(Debug, Default)]
@@ -163,7 +172,17 @@ impl LobbyTable {
 
     /// Inserts or updates a lobby. Older advertisements never replace newer ones.
     /// Returns true if the table changed.
-    pub fn upsert(&mut self, ad: LobbyAd, now: u64) -> bool {
+    pub fn upsert(&mut self, mut ad: LobbyAd, now: u64) -> bool {
+        let portrait = crate::metadata::portrait(ad.host_portrait.0.as_ref());
+        ad.host_portrait = if portrait.is_empty() {
+            Default::default()
+        } else {
+            crate::metadata::AdValue::new(serde_json::Value::String(portrait))
+        };
+        ad.mod_profile = match crate::metadata::mod_profile(ad.mod_profile.0.as_ref()) {
+            Some(p) => crate::metadata::AdValue::new(serde_json::to_value(p).unwrap_or_default()),
+            None => Default::default(),
+        };
         let key = ad.node_addr.id.to_string();
         if ad.closed {
             return self.entries.remove(&key).is_some();
@@ -257,6 +276,8 @@ impl LobbyTable {
                 node_id: e.ad.node_addr.id.to_string(),
                 last_seen_ms: e.seen_ms,
                 ping_ms: None,
+                host_portrait: crate::metadata::portrait(e.ad.host_portrait.0.as_ref()),
+                mod_profile: crate::metadata::mod_profile(e.ad.mod_profile.0.as_ref()),
             })
             .collect();
         v.sort_by(|a, b| a.room_name.cmp(&b.room_name).then(a.room_id.cmp(&b.room_id)));

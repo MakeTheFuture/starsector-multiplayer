@@ -12,6 +12,7 @@ pub mod bridge;
 pub mod bundle;
 pub mod diag;
 pub mod lobby;
+pub mod metadata;
 pub mod parity;
 pub mod ping;
 pub mod extras;

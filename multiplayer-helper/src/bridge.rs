@@ -282,10 +282,17 @@ pub async fn route(app: &SharedApp, req: &Request) -> (u16, Value) {
             let node_id = body.get("nodeId").and_then(|t| t.as_str()).unwrap_or("");
             if node_id.trim().is_empty() {
                 err(400, "Missing nodeId")
+            } else if let Some(meta) = body.get("metadata") {
+                let clean = crate::metadata::BlockedMetadata::from_json_for(meta, node_id.trim());
+                let blocked = app.block_node_with_metadata(node_id, clean);
+                (200, json!({ "ok": true, "blocked": blocked }))
             } else {
                 let blocked = app.block_node(node_id);
                 (200, json!({ "ok": true, "blocked": blocked }))
             }
+        }
+        ("GET", "/host/blocked") => {
+            (200, json!({ "ok": true, "blockedPlayers": app.blocked_players() }))
         }
         ("POST", "/host/unblock") => {
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));

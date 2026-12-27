@@ -236,19 +236,35 @@ public final class MultiplayerSession {
     /** 0.9.0: Host-only session-scoped rejoin blocklist (cleared when hosting starts/stops). */
     private final Set<String> blockedNodeIds = new LinkedHashSet<String>();
     private final Set<String> blockedNames = new LinkedHashSet<String>();
-    /** M4.3: display names for the Host's Blocked Players list, keyed by "n:<nodeId>" or "c:<lowercase name>". */
-    private final Map<String, String> blockedDisplayNames = new LinkedHashMap<String, String>();
+    /** M4.5: validated rich metadata for the Host's Blocked Players list, keyed by "n:<nodeId>" or "c:<lowercase name>". */
+    private final Map<String, MultiplayerMetadata.BlockedMeta> blockedEntries =
+            new LinkedHashMap<String, MultiplayerMetadata.BlockedMeta>();
 
-    /** M4.3: one entry in the Host-only Blocked Players list. */
+    /** M4.3 / M4.5: one entry in the Host-only Blocked Players list (zero raw node IDs exposed to UI). */
     public static final class BlockedPlayer {
         private final String key;
         private final String name;
+        private final String portrait;
+        private final long blockedAt;
+        private final String reason;
+
         BlockedPlayer(String key, String name) {
-            this.key = key == null ? "" : key;
-            this.name = name == null || name.trim().isEmpty() ? "Player" : name.trim();
+            this(key, name, MultiplayerMetadata.EMBLEM, 0L, "");
         }
+
+        BlockedPlayer(String key, String name, String portrait, long blockedAt, String reason) {
+            this.key = key == null ? "" : key;
+            this.name = MultiplayerMetadata.sanitizeBlockedName(name);
+            this.portrait = MultiplayerMetadata.validatePortraitOrEmblem(portrait);
+            this.blockedAt = blockedAt > 0L ? blockedAt : 0L;
+            this.reason = MultiplayerMetadata.sanitizeReason(reason);
+        }
+
         public String key() { return key; }
         public String name() { return name; }
+        public String portrait() { return portrait; }
+        public long blockedAt() { return blockedAt; }
+        public String reason() { return reason; }
     }
 
     static final String BLOCK_KEY_NODE = "n:";
@@ -266,19 +282,27 @@ public final class MultiplayerSession {
         return true;
     }
 
-    /** M4.3: Host-only snapshot of currently blocked players, in block order. Guests always get an empty list. */
+    /** M4.3 / M4.5: Host-only snapshot of currently blocked players, in block order. Guests always get an empty list. */
     public synchronized List<BlockedPlayer> blockedPlayersForHost() {
         List<BlockedPlayer> out = new ArrayList<BlockedPlayer>();
         if (!isHostSide()) return out;
         for (String nid : blockedNodeIds) {
             String key = BLOCK_KEY_NODE + nid;
-            String name = blockedDisplayNames.get(key);
-            out.add(new BlockedPlayer(key, name == null ? "Blocked player" : name));
+            MultiplayerMetadata.BlockedMeta meta = blockedEntries.get(key);
+            if (meta != null) {
+                out.add(new BlockedPlayer(key, meta.name, meta.portrait, meta.blockedAt, meta.reason));
+            } else {
+                out.add(new BlockedPlayer(key, MultiplayerMetadata.DEFAULT_BLOCKED_NAME));
+            }
         }
         for (String nm : blockedNames) {
             String key = BLOCK_KEY_NAME + nm;
-            String name = blockedDisplayNames.get(key);
-            out.add(new BlockedPlayer(key, name == null ? nm : name));
+            MultiplayerMetadata.BlockedMeta meta = blockedEntries.get(key);
+            if (meta != null) {
+                out.add(new BlockedPlayer(key, meta.name, meta.portrait, meta.blockedAt, meta.reason));
+            } else {
+                out.add(new BlockedPlayer(key, nm));
+            }
         }
         return out;
     }
@@ -303,8 +327,8 @@ public final class MultiplayerSession {
         if (k.startsWith(BLOCK_KEY_NAME)) {
             String nm = k.substring(BLOCK_KEY_NAME.length());
             if (!blockedNames.remove(nm)) return false;
-            String name = blockedDisplayNames.remove(k);
-            announceUnblockLocked(name == null ? nm : name);
+            MultiplayerMetadata.BlockedMeta meta = blockedEntries.remove(k);
+            announceUnblockLocked(meta == null ? nm : meta.name);
             return true;
         }
         log.warn("Multiplayer: rejected unknown unblock id");
@@ -326,9 +350,9 @@ public final class MultiplayerSession {
         }
         String nid = nodeId.trim();
         if (!blockedNodeIds.remove(nid)) return false;
-        String name = blockedDisplayNames.remove(BLOCK_KEY_NODE + nid);
+        MultiplayerMetadata.BlockedMeta meta = blockedEntries.remove(BLOCK_KEY_NODE + nid);
         MultiplayerHelperClient.unblockNodeAsync(nid);
-        announceUnblockLocked(name == null ? "A blocked player" : name);
+        announceUnblockLocked(meta == null ? "A blocked player" : meta.name);
         return true;
     }
 
@@ -352,7 +376,7 @@ public final class MultiplayerSession {
     public synchronized void clearSessionBlocks() {
         blockedNodeIds.clear();
         blockedNames.clear();
-        blockedDisplayNames.clear();
+        blockedEntries.clear();
     }
 
     public synchronized ModMismatchReport getLastModMismatchReport() { return lastModMismatchReport; }
@@ -1024,6 +1048,13 @@ public final class MultiplayerSession {
      * system chat message to all remaining players.
      */
     public synchronized boolean kickPeer(String peerId, boolean blockRejoin) {
+        return kickPeer(peerId, blockRejoin, "");
+    }
+
+    /**
+     * M4.5: Host-only kick with optional session-scoped rejoin block and optional short reason (max 60 chars).
+     */
+    public synchronized boolean kickPeer(String peerId, boolean blockRejoin, String reason) {
         if (!isHostSide() || peerId == null || peerId.trim().isEmpty() || HOST_PEER_ID.equals(peerId)) {
             return false;
         }
@@ -1032,20 +1063,25 @@ public final class MultiplayerSession {
         String targetName = target.displayName();
         String hostName = localPlayerDisplayName();
         String nid = target.nodeId == null ? "" : target.nodeId.trim();
+        String cleanReason = MultiplayerMetadata.sanitizeReason(reason);
         if (blockRejoin) {
+            MultiplayerMetadata.BlockedMeta meta = new MultiplayerMetadata.BlockedMeta(
+                    targetName, target.portraitPath, System.currentTimeMillis(), cleanReason);
             if (!nid.isEmpty()) {
                 blockedNodeIds.add(nid);
-                blockedDisplayNames.put(BLOCK_KEY_NODE + nid, targetName);
-                MultiplayerHelperClient.blockNodeAsync(nid);
+                blockedEntries.put(BLOCK_KEY_NODE + nid, meta);
+                MultiplayerHelperClient.blockNodeAsync(nid, meta);
             } else if (!targetName.isEmpty()) {
                 String lower = targetName.toLowerCase(java.util.Locale.ROOT);
                 blockedNames.add(lower);
-                blockedDisplayNames.put(BLOCK_KEY_NAME + lower, targetName);
+                blockedEntries.put(BLOCK_KEY_NAME + lower, meta);
             }
         }
         String directReason = blockRejoin
-                ? ("You were removed from the game by " + hostName + " and blocked from rejoining this session.")
-                : ("You were removed from the game by " + hostName + ".");
+                ? ("You were removed from the game by " + hostName + " and blocked from rejoining this session."
+                        + (cleanReason.isEmpty() ? "" : (" Reason: " + cleanReason)))
+                : ("You were removed from the game by " + hostName + "."
+                        + (cleanReason.isEmpty() ? "" : (" Reason: " + cleanReason)));
         if (target.transport != null && target.transport.isOpen()) {
             target.transport.send(MultiplayerProtocol.kickMessage(hostName, blockRejoin, directReason).put("to", peerId));
         }

@@ -108,6 +108,8 @@ pub struct HostStats {
     pub active_conns: std::sync::Mutex<Vec<Connection>>,
     /// 0.9.0: iroh node IDs blocked from rejoining the current hosted session.
     pub blocked_nodes: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Display details captured when the Host blocked each player; cleared with the session.
+    pub blocked_details: std::sync::Mutex<std::collections::BTreeMap<String, crate::metadata::BlockedMetadata>>,
     /// 1.1.0: active game tunnels per remote node and in total.
     pub tunnel_counts: std::sync::Mutex<TunnelCounts>,
     /// 1.1.0: active SAVE_SYNC streams.
@@ -348,6 +350,7 @@ impl Default for HostStats {
             active_tunnels: AtomicU64::new(0),
             active_conns: Default::default(),
             blocked_nodes: Default::default(),
+            blocked_details: Default::default(),
             tunnel_counts: Default::default(),
             active_save_syncs: Default::default(),
             published: std::sync::atomic::AtomicBool::new(true),
@@ -388,7 +391,10 @@ impl HostStats {
             return false;
         }
         match self.blocked_nodes.lock() {
-            Ok(mut set) => set.remove(id),
+            Ok(mut set) => {
+                if let Ok(mut details) = self.blocked_details.lock() { details.remove(id); }
+                set.remove(id)
+            }
             Err(_) => {
                 tracing::warn!("blocked node set lock poisoned; could not unblock node");
                 false
@@ -406,7 +412,34 @@ impl HostStats {
     pub fn clear_blocked(&self) {
         if let Ok(mut set) = self.blocked_nodes.lock() {
             set.clear();
+            if let Ok(mut details) = self.blocked_details.lock() { details.clear(); }
         }
+    }
+
+    /// Stores display details only for a player who is currently blocked.
+    pub fn set_blocked_metadata(&self, node_id: &str, metadata: crate::metadata::BlockedMetadata) -> bool {
+        let id = node_id.trim();
+        let Ok(set) = self.blocked_nodes.lock() else { return false };
+        if !set.contains(id) { return false; }
+        let value = serde_json::to_value(&metadata).unwrap_or_default();
+        let clean = crate::metadata::BlockedMetadata::from_json_for(&value, id);
+        match self.blocked_details.lock() {
+            Ok(mut details) => { details.insert(id.to_string(), clean); true }
+            Err(_) => false,
+        }
+    }
+
+    pub fn blocked_metadata(&self, node_id: &str) -> Option<crate::metadata::BlockedMetadata> {
+        self.blocked_details.lock().ok()?.get(node_id.trim()).cloned()
+    }
+
+    pub fn blocked_metadata_list(&self) -> Vec<crate::metadata::BlockedMetadata> {
+        let Ok(set) = self.blocked_nodes.lock() else { return Vec::new() };
+        let Ok(details) = self.blocked_details.lock() else { return Vec::new() };
+        let mut out: Vec<_> = set.iter().map(|id| details.get(id).cloned().unwrap_or_else(||
+            crate::metadata::BlockedMetadata::from_json(&serde_json::Value::Null))).collect();
+        out.sort_by(|a, b| a.blocked_at.cmp(&b.blocked_at).then(a.name.cmp(&b.name)));
+        out
     }
 
     /// 1.1.0: advances the host epoch and clears all peer tunnel admissions so tokens/admissions

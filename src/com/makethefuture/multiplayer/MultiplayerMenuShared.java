@@ -1,0 +1,277 @@
+package com.makethefuture.multiplayer;
+
+import java.awt.Color;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+import org.lwjgl.input.Keyboard;
+
+import com.fs.starfarer.api.Global;
+import com.fs.starfarer.api.campaign.BaseCustomUIPanelPlugin;
+import com.fs.starfarer.api.ui.Alignment;
+import com.fs.starfarer.api.ui.ButtonAPI;
+import com.fs.starfarer.api.ui.CustomPanelAPI;
+import com.fs.starfarer.api.ui.CutStyle;
+import com.fs.starfarer.api.ui.Fonts;
+import com.fs.starfarer.api.ui.LabelAPI;
+import com.fs.starfarer.api.ui.PositionAPI;
+import com.fs.starfarer.api.ui.TextFieldAPI;
+import com.fs.starfarer.api.ui.TooltipMakerAPI;
+import com.fs.starfarer.api.ui.UIComponentAPI;
+import com.fs.starfarer.api.util.Misc;
+
+/**
+ * Shared vanilla-styled UI builders, pure layout metrics, and formatting helpers
+ * for the redesigned 1120 x 660 Multiplayer window.
+ */
+final class MultiplayerMenuShared {
+    static final Color HEAD_BG = new Color(16, 56, 72, 220);
+    static final Color COL_HEAD_TEXT = new Color(135, 215, 238);
+    static final Color SUB_TEXT = new Color(175, 208, 222);
+    static final Color ACTIVE_BG = new Color(36, 114, 142, 235);
+    static final Color ACTIVE_TEXT = new Color(235, 255, 255);
+    static final Color CARD_SEL_BORDER = new Color(110, 228, 255);
+
+    private MultiplayerMenuShared() {}
+
+    static String clean(String s) {
+        return s == null ? "" : s;
+    }
+
+    /** Creates an inner vanilla ui_border4 pane inside parent at (x, y) with size (w, h). */
+    interface ButtonSink { void onButton(Object buttonId); }
+    static volatile ButtonSink activeButtonSink;
+
+    static CustomPanelAPI createInnerPane(CustomPanelAPI parent, float x, float y, float w, float h, final boolean selected) {
+        CustomPanelAPI pane = Global.getSettings().createCustom(w, h, new BaseCustomUIPanelPlugin() {
+            private PositionAPI pos;
+            @Override public void positionChanged(PositionAPI position) { this.pos = position; }
+            @Override public void renderBelow(float alphaMult) {
+                if (pos == null) return;
+                MpUiPrimitives.drawVanillaInnerPanel(pos.getX(), pos.getY(), pos.getWidth(), pos.getHeight(),
+                        alphaMult, selected ? CARD_SEL_BORDER : null);
+            }
+            @Override public void buttonPressed(Object buttonId) {
+                ButtonSink sink = activeButtonSink;
+                if (sink != null) sink.onButton(buttonId);
+            }
+        });
+        parent.addComponent(pane).inTL(x, y);
+        return pane;
+    }
+
+    private static final class PortraitSpritePlugin extends BaseCustomUIPanelPlugin {
+        private final String path;
+        PositionAPI pos;
+        PortraitSpritePlugin(String path) { this.path = path; }
+        @Override public void positionChanged(PositionAPI position) { this.pos = position; }
+        @Override public void renderBelow(float alphaMult) {
+            if (pos == null) return;
+            try {
+                float sh = Global.getSettings().getScreenHeight();
+                if (pos.getY() + pos.getHeight() < -8f || pos.getY() > sh + 8f) return;
+            } catch (Throwable ignored) {}
+            MpUiPrimitives.drawNativeSprite(path, pos.getX() + pos.getWidth() * 0.5f,
+                    pos.getY() + pos.getHeight() * 0.5f, pos.getWidth(), pos.getHeight(), alphaMult);
+        }
+    }
+
+    /** Draws either a validated vanilla portrait or the Multiplayer emblem inside a CustomPanelAPI. */
+    static CustomPanelAPI addPortraitOrEmblem(CustomPanelAPI parent, String rawPath, float x, float y, float size) {
+        PortraitSpritePlugin plug = new PortraitSpritePlugin(MultiplayerMetadata.validatePortraitOrEmblem(rawPath));
+        CustomPanelAPI p = Global.getSettings().createCustom(size, size, plug);
+        plug.pos = p.getPosition();
+        parent.addComponent(p).inTL(x, y);
+        return p;
+    }
+
+    /** Draws a small vanilla sprite icon (e.g. log_checkmark.png or log_x_mark.png) inline inside a CustomPanelAPI. */
+    static CustomPanelAPI addIconPanel(CustomPanelAPI parent, final String spritePath, float x, float y, float size) {
+        CustomPanelAPI p = Global.getSettings().createCustom(size, size, new BaseCustomUIPanelPlugin() {
+            private PositionAPI pos;
+            @Override public void positionChanged(PositionAPI position) { this.pos = position; }
+            @Override public void renderBelow(float alphaMult) {
+                if (pos == null) return;
+                MpUiPrimitives.drawNativeSprite(spritePath, pos.getX() + pos.getWidth() * 0.5f,
+                        pos.getY() + pos.getHeight() * 0.5f, pos.getWidth(), pos.getHeight(), alphaMult);
+            }
+        });
+        parent.addComponent(p).inTL(x, y);
+        return p;
+    }
+
+    /** Standard vanilla cyan button. Never uses destructive red fill. */
+    /**
+     * Adds a full-row/card clickable area checkbox UNDERNEATH portraits and text so the
+     * vanilla hover/selection highlight never covers labels or portraits.
+     */
+    static ButtonAPI addRowHitArea(CustomPanelAPI box, Object id, float w, float h, boolean selected) {
+        TooltipMakerAPI hit = box.createUIElement(w + 10f, h + 4f, false);
+        Color base = MpUiPrimitives.safeBasePlayerColor();
+        Color bg = selected ? new Color(26, 86, 108, 130) : new Color(8, 28, 34, 40);
+        Color bright = MpUiPrimitives.safeBrightPlayerColor();
+        ButtonAPI b = hit.addAreaCheckbox("", id, base, bg, bright, Math.max(20f, w - 2f), Math.max(16f, h - 2f), 0f);
+        b.setChecked(selected);
+        b.getPosition().inTL(1f, 1f);
+        box.addUIElement(hit).inTL(0f, 0f);
+        return b;
+    }
+
+    static ButtonAPI vanillaBtn(TooltipMakerAPI t, String text, Object id, float w, float h, float pad,
+                                CutStyle cut, boolean active, boolean primary) {
+        Color fg = active ? ACTIVE_TEXT : MpUiPrimitives.safeButtonTextColor();
+        Color bg = active ? ACTIVE_BG : (primary ? MpUiPrimitives.safeDarkPlayerColor().brighter() : MpUiPrimitives.safeDarkPlayerColor());
+        ButtonAPI b = t.addButton(text, id, fg, bg, Alignment.MID, cut, w, h, pad);
+        b.setShortcut(Keyboard.KEY_NONE, false);
+        if (primary) b.highlight();
+        return b;
+    }
+
+    /** Standard vanilla cyan checkbox button. */
+    static ButtonAPI checkboxBtn(TooltipMakerAPI t, String label, Object id, float w, float h, float pad, boolean checked) {
+        ButtonAPI b = t.addAreaCheckbox(label, id, MpUiPrimitives.safeBasePlayerColor(), MpUiPrimitives.safeDarkPlayerColor(),
+                MpUiPrimitives.safeBrightPlayerColor(), w, h, pad);
+        b.setChecked(checked);
+        b.setShortcut(Keyboard.KEY_NONE, false);
+        return b;
+    }
+
+    /** Destructive red button — ONLY for Kick Player and Return to Main Menu. */
+    static ButtonAPI destructiveBtn(TooltipMakerAPI t, String text, Object id, float w, float h, float pad) {
+        return MpUiPrimitives.addDestructiveButton(t, text, id, w, h, pad);
+    }
+
+    static TextFieldAPI addTextField(TooltipMakerAPI t, String value, float w, float pad) {
+        TextFieldAPI f = Global.getSettings().createTextField(clean(value), Fonts.DEFAULT_SMALL);
+        f.setBgColor(new Color(8, 22, 32, 235));
+        f.setBorderColor(MpUiPrimitives.safeBasePlayerColor());
+        t.addCustom(f, pad).getPosition().setSize(w, 24f);
+        return f;
+    }
+
+    static TextFieldAPI addLabeledField(TooltipMakerAPI t, String label, String value, float w, float pad) {
+        LabelAPI l = t.addPara(label, SUB_TEXT, pad);
+        l.setAlignment(Alignment.LMID);
+        return addTextField(t, value, w, 3f);
+    }
+
+    static void addHover(TooltipMakerAPI t, UIComponentAPI c, String tip) {
+        if (tip != null && !tip.isEmpty()) {
+            MpUiPrimitives.addHoverTooltip(t, c, tip, 300f);
+        }
+    }
+
+    /** Pure layout metrics for the 6-column scrolling portrait grid. */
+    static final class PortraitGridMetrics {
+        final int cols;
+        final float tileSize;
+        final float gap;
+        PortraitGridMetrics(int cols, float tileSize, float gap) {
+            this.cols = cols;
+            this.tileSize = tileSize;
+            this.gap = gap;
+        }
+    }
+
+    static PortraitGridMetrics computePortraitGridMetrics(float paneW) {
+        int cols = 6;
+        float gap = 6f;
+        float avail = Math.max(240f, paneW - 28f);
+        float tile = Math.min(96f, Math.max(36f, (float) Math.floor((avail - gap * (cols - 1)) / cols)));
+        return new PortraitGridMetrics(cols, tile, gap);
+    }
+
+    /** Pure column widths for the inline Compare Mods table inside the 1120 x 660 frame. */
+    static float[] computeCompareModsColumns(float innerW) {
+        float w = Math.max(300f, innerW);
+        float c0 = Math.round(w * 0.44f);
+        float c1 = Math.round(w * 0.28f);
+        float c2 = Math.max(80f, w - c0 - c1);
+        return new float[] { c0, c1, c2 };
+    }
+
+    /** Local enabled mod IDs (lowercased) for pre-join lobby compatibility ticks. */
+    static List<String> localEnabledModIds() {
+        List<String> out = new ArrayList<String>();
+        try {
+            if (Global.getSettings() != null && Global.getSettings().getModManager() != null) {
+                for (com.fs.starfarer.api.ModSpecAPI m : Global.getSettings().getModManager().getEnabledModsCopy()) {
+                    if (m != null && m.getId() != null && !m.getId().trim().isEmpty()) {
+                        out.add(m.getId().trim());
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        return out;
+    }
+
+    /**
+     * Compares local enabled mods against a lobby's advertised mod list.
+     * Returns true when they match (or when the lobby did not advertise a mod list yet).
+     */
+    static boolean modListMatchesHost(MultiplayerHelperClient.Lobby lobby) {
+        if (lobby == null || lobby.enabledMods == null || lobby.enabledMods.isEmpty()) return true;
+        List<String> local = localEnabledModIds();
+        if (local.isEmpty()) return true;
+        Set<String> a = new HashSet<String>();
+        for (String s : local) a.add(s.toLowerCase(Locale.ROOT));
+        Set<String> b = new HashSet<String>();
+        for (String s : lobby.enabledMods) b.add(s.toLowerCase(Locale.ROOT));
+        return a.equals(b);
+    }
+
+    /** Builds plain-English mod diff rows (Mod, Yours, Host) for Compare Mods view. */
+    static List<String[]> buildModDiffRows(MultiplayerHelperClient.Lobby lobby, MultiplayerSession.ModMismatchReport report) {
+        List<String[]> rows = new ArrayList<String[]>();
+        if (report != null && report.rows != null && !report.rows.isEmpty()) {
+            for (com.makethefuture.multiplayer.net.MultiplayerProtocol.ModCompareRow r : report.rows) {
+                rows.add(new String[] {
+                    r.modId,
+                    r.clientVersion != null && !r.clientVersion.isEmpty() ? r.clientVersion : "Not enabled",
+                    r.hostVersion != null && !r.hostVersion.isEmpty() ? r.hostVersion : "Not enabled"
+                });
+            }
+            return rows;
+        }
+        if (lobby != null && lobby.enabledMods != null && !lobby.enabledMods.isEmpty()) {
+            Set<String> localSet = new HashSet<String>();
+            for (String s : localEnabledModIds()) localSet.add(s.toLowerCase(Locale.ROOT));
+            Set<String> hostSet = new HashSet<String>();
+            for (String s : lobby.enabledMods) hostSet.add(s.toLowerCase(Locale.ROOT));
+            Set<String> all = new HashSet<String>();
+            all.addAll(localSet);
+            all.addAll(hostSet);
+            List<String> sorted = new ArrayList<String>(all);
+            java.util.Collections.sort(sorted);
+            for (String id : sorted) {
+                boolean hasLocal = localSet.contains(id);
+                boolean hasHost = hostSet.contains(id);
+                if (hasLocal != hasHost) {
+                    rows.add(new String[] { id, hasLocal ? "Enabled" : "Missing", hasHost ? "Enabled" : "Not used" });
+                }
+            }
+        }
+        return rows;
+    }
+
+    /** Plain-English rules description for a lobby (zero programmer jargon). */
+    static String rulesSummary(MultiplayerHelperClient.Lobby l) {
+        if (l == null) return "";
+        StringBuilder sb = new StringBuilder();
+        sb.append(l.pvpEnabled ? "Co-op & duels" : "Co-op");
+        if (l.sharedRadar) sb.append(" - Shared radar");
+        if (l.sharedSurveys) sb.append(" - Shared surveys");
+        if (l.lootSplit) sb.append(" - Split loot");
+        if (l.hasPassword) sb.append(" - Password");
+        return sb.toString();
+    }
+
+    /** Short rule tag for the lobby list row. */
+    static String rulesTag(MultiplayerHelperClient.Lobby l) {
+        if (l == null) return "Co-op";
+        return l.pvpEnabled ? "Co-op & duels" : "Co-op";
+    }
+}

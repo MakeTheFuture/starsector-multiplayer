@@ -827,7 +827,17 @@ impl App {
         let addr = self.my_addr().await;
     if is_public {
         let app = self.clone();
+        let advertised = ModProfile::from_request(
+            req.enabled_mods.clone(),
+            req.game_version.clone().or_else(|| req.starsector_version.clone()),
+            req.mod_version.clone(),
+        ).fill_from_install(&self.config.saves_dir);
+        let portrait = crate::metadata::portrait(req.host_portrait.as_ref());
         let ad_base = LobbyAd {
+            host_portrait: if portrait.is_empty() { Default::default() } else {
+                crate::metadata::AdValue::new(serde_json::Value::String(portrait))
+            },
+            mod_profile: crate::metadata::advertised_profile(&advertised),
             campaign_id: String::new(),
             room_id: room_id.clone(),
             room_name: req
@@ -1100,6 +1110,18 @@ impl App {
     /// 0.9.0: Host-only session rejoin block by iroh node ID (cleared when hosting ends).
     pub fn block_node(&self, node_id: &str) -> bool {
         self.host_stats.block_node(node_id)
+    }
+
+    pub fn block_node_with_metadata(&self, node_id: &str, metadata: crate::metadata::BlockedMetadata) -> bool {
+        let blocked = self.host_stats.block_node(node_id);
+        if blocked {
+            self.host_stats.set_blocked_metadata(node_id, metadata);
+        }
+        blocked
+    }
+
+    pub fn blocked_players(&self) -> Vec<crate::metadata::BlockedMetadata> {
+        self.host_stats.blocked_metadata_list()
     }
 
     /// M4.3: Host-only mid-session unblock of one iroh node ID.
@@ -1661,6 +1683,13 @@ pub struct HostStartRequest {
     /// 1.1.0: prepare the room locally without publishing it to the lobby or sharing
     /// the room code online (Host New Game flow). Publish later with /host/publish.
     pub hold_publish: bool,
+    /// Host profile portrait; validated again before it is advertised.
+    #[serde(deserialize_with = "deserialize_optional_value")]
+    pub host_portrait: Option<serde_json::Value>,
+}
+
+fn deserialize_optional_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
+    <serde_json::Value as Deserialize>::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Clone, Serialize)]
