@@ -1,6 +1,8 @@
 package com.makethefuture.multiplayer;
 
-import java.lang.reflect.Method;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.List;
 import java.util.Map;
 
@@ -194,29 +196,91 @@ public final class VanillaScreenRefreshBridge {
         return res instanceof Map ? (Map<?, ?>) res : null;
     }
 
+    private static final MethodHandles.Lookup PUBLIC_LOOKUP = MethodHandles.publicLookup();
+
     private static Object invokeZeroArg(Object target, String methodName) {
-        try {
-            Method m = target.getClass().getMethod(methodName);
-            return m.invoke(target);
-        } catch (Throwable ignored) {
-            return null;
+        if (target == null || methodName == null) return null;
+        Class<?> cls = target.getClass();
+        // Try common concrete return types (void is handled by invokeBoolean)
+        Class<?>[] returnTypes = new Class<?>[] {
+            Object.class, Map.class, SubmarketAPI.class, List.class
+        };
+        for (Class<?> rt : returnTypes) {
+            try {
+                MethodHandle mh = PUBLIC_LOOKUP.findVirtual(cls, methodName, MethodType.methodType(rt));
+                return mh.invoke(target);
+            } catch (NoSuchMethodException | IllegalAccessException ignored) {
+                // try next return type
+            } catch (Throwable ignored) {
+                return null;
+            }
         }
+        // Fallback: try exact return types via privateLookupIn when the method returns a package/obf UI type
+        try {
+            MethodHandle mh = findZeroArgObjectHandle(cls, methodName);
+            if (mh != null) return mh.invoke(target);
+        } catch (Throwable ignored) {
+            // safe no-op
+        }
+        return null;
+    }
+
+    private static MethodHandle findZeroArgObjectHandle(Class<?> cls, String methodName) {
+        // Known vanilla CoreUI/Refit/Fleet getter return classes (obf or API)
+        String[] knownReturnClasses = new String[] {
+            "com.fs.starfarer.api.ui.UIPanelAPI",
+            "com.fs.starfarer.coreui.j",
+            "com.fs.starfarer.coreui.refit.Objectsuper",
+            "com.fs.starfarer.api.campaign.econ.SubmarketAPI",
+            "java.util.Map"
+        };
+        for (String name : knownReturnClasses) {
+            try {
+                Class<?> rt = Class.forName(name, false, cls.getClassLoader());
+                return PUBLIC_LOOKUP.findVirtual(cls, methodName, MethodType.methodType(rt));
+            } catch (Throwable ignored) {
+                // try next
+            }
+        }
+        Class<?> enc = cls.getEnclosingClass();
+        if (enc != null) {
+            for (Class<?> sibling : enc.getDeclaredClasses()) {
+                try {
+                    return PUBLIC_LOOKUP.findVirtual(cls, methodName, MethodType.methodType(sibling));
+                } catch (Throwable ignored) {
+                    // try next
+                }
+            }
+        }
+        return null;
     }
 
     private static boolean invokeBoolean(Object target, String methodName) {
+        if (target == null || methodName == null) return false;
+        Class<?> cls = target.getClass();
         try {
-            Method m = target.getClass().getMethod(methodName);
-            m.invoke(target);
+            MethodHandle mh = PUBLIC_LOOKUP.findVirtual(cls, methodName, MethodType.methodType(void.class));
+            mh.invoke(target);
             return true;
+        } catch (NoSuchMethodException | IllegalAccessException ignored) {
+            try {
+                MethodHandle mh = PUBLIC_LOOKUP.findVirtual(cls, methodName, MethodType.methodType(boolean.class));
+                mh.invoke(target);
+                return true;
+            } catch (Throwable ignored2) {
+                return false;
+            }
         } catch (Throwable ignored) {
             return false;
         }
     }
 
     private static boolean invokeOneBoolArg(Object target, String methodName, boolean val) {
+        if (target == null || methodName == null) return false;
         try {
-            Method m = target.getClass().getMethod(methodName, boolean.class);
-            m.invoke(target, Boolean.valueOf(val));
+            MethodHandle mh = PUBLIC_LOOKUP.findVirtual(target.getClass(), methodName,
+                    MethodType.methodType(void.class, boolean.class));
+            mh.invoke(target, val);
             return true;
         } catch (Throwable ignored) {
             return false;
@@ -224,33 +288,34 @@ public final class VanillaScreenRefreshBridge {
     }
 
     private static boolean invokeOneArg(Object target, String methodName, Object arg) {
-        if (arg == null) return false;
-        try {
-            for (Method m : target.getClass().getMethods()) {
-                if (methodName.equals(m.getName()) && m.getParameterCount() == 1
-                        && m.getParameterTypes()[0].isAssignableFrom(arg.getClass())) {
-                    m.invoke(target, arg);
-                    return true;
-                }
+        if (target == null || methodName == null || arg == null) return false;
+        Class<?> cls = target.getClass();
+        Class<?> argCls = arg.getClass();
+        // Try exact class, SubmarketAPI interface, and Object
+        Class<?>[] candidates = new Class<?>[] { argCls, SubmarketAPI.class, Object.class };
+        for (Class<?> param : candidates) {
+            if (!param.isAssignableFrom(argCls)) continue;
+            try {
+                MethodHandle mh = PUBLIC_LOOKUP.findVirtual(cls, methodName, MethodType.methodType(void.class, param));
+                mh.invoke(target, arg);
+                return true;
+            } catch (NoSuchMethodException | IllegalAccessException ignored) {
+                // try next
+            } catch (Throwable e) {
+                log.debug("Multiplayer: MethodHandle skip: " + e.getMessage());
+                return false;
             }
-        } catch (Throwable e) { log.debug("Multiplayer: reflection skip: " + e.getMessage()); }
+        }
         return false;
     }
 
     private static Object findMethodReturningMatching(Object parent, String targetMethod) {
-        try {
-            for (Method m : parent.getClass().getMethods()) {
-                if (m.getParameterCount() == 0 && m.getName().startsWith("get")) {
-                    Class<?> rt = m.getReturnType();
-                    if (rt == null || rt.isPrimitive() || rt == String.class || rt == Object.class) continue;
-                    for (Method innerM : rt.getMethods()) {
-                        if (targetMethod.equals(innerM.getName())) {
-                            return m.invoke(parent);
-                        }
-                    }
-                }
-            }
-        } catch (Throwable e) { log.debug("Multiplayer: reflection skip: " + e.getMessage()); }
+        if (parent == null || targetMethod == null) return null;
+        // Known wrapper getters (e.g. RefitTab -> getRefitPanel / getPanel)
+        for (String getter : new String[] { "getRefitPanel", "getPanel", "getInner", "getContent" }) {
+            Object child = invokeZeroArg(parent, getter);
+            if (child != null) return child;
+        }
         return null;
     }
 }

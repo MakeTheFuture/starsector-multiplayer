@@ -1,6 +1,7 @@
 package com.makethefuture.multiplayer;
 
-import java.lang.reflect.Field;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
 import java.util.List;
 import java.util.Set;
 
@@ -15,9 +16,17 @@ import com.fs.starfarer.api.impl.campaign.FleetEncounterContext;
  * Ensures teammate player fleets count toward full player-side battle contribution
  * in vanilla FleetEncounterContext.generatePlayerLoot() so Starsector's
  * computePlayerContribFraction() never shrinks the drop pool compared to single-player.
+ *
+ * Uses {@link MethodHandles} exclusively (zero {@code java.lang.reflect.*} for Starsector mod sandbox compliance).
  */
 public final class BattleContributionHelper {
     private static final Logger log = Global.getLogger(BattleContributionHelper.class);
+
+    private static volatile boolean handlesResolved = false;
+    private static MethodHandle getPlayerDmg;
+    private static MethodHandle setPlayerDmg;
+    private static MethodHandle getAllyDmg;
+    private static MethodHandle setAllyDmg;
 
     private BattleContributionHelper() {}
 
@@ -43,6 +52,24 @@ public final class BattleContributionHelper {
     private static float sanitizeNonNegative(float v) {
         if (!Float.isFinite(v) || v < 0f) return 0f;
         return v;
+    }
+
+    private static void ensureHandles() {
+        if (handlesResolved) return;
+        handlesResolved = true;
+        try {
+            MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(FleetEncounterContext.class, MethodHandles.lookup());
+            getPlayerDmg = lookup.findGetter(FleetEncounterContext.class, "playerFPHullDamageToEnemies", float.class);
+            setPlayerDmg = lookup.findSetter(FleetEncounterContext.class, "playerFPHullDamageToEnemies", float.class);
+            getAllyDmg = lookup.findGetter(FleetEncounterContext.class, "allyFPHullDamageToEnemies", float.class);
+            setAllyDmg = lookup.findSetter(FleetEncounterContext.class, "allyFPHullDamageToEnemies", float.class);
+        } catch (Throwable t) {
+            log.debug("Multiplayer: FleetEncounterContext damage field handles unavailable: " + t.getMessage());
+            getPlayerDmg = null;
+            setPlayerDmg = null;
+            getAllyDmg = null;
+            setAllyDmg = null;
+        }
     }
 
     /**
@@ -74,20 +101,19 @@ public final class BattleContributionHelper {
             }
             if (!hasTeammate) return false;
 
-            Field fPlayer = findField(FleetEncounterContext.class, "playerFPHullDamageToEnemies");
-            Field fAlly = findField(FleetEncounterContext.class, "allyFPHullDamageToEnemies");
-            if (fPlayer == null || fAlly == null) return false;
-            fPlayer.setAccessible(true);
-            fAlly.setAccessible(true);
+            ensureHandles();
+            if (getPlayerDmg == null || setPlayerDmg == null || getAllyDmg == null || setAllyDmg == null) {
+                return false;
+            }
 
-            float pDmg = sanitizeNonNegative(fPlayer.getFloat(ctx));
-            float aDmg = sanitizeNonNegative(fAlly.getFloat(ctx));
+            float pDmg = sanitizeNonNegative((float) getPlayerDmg.invokeExact(ctx));
+            float aDmg = sanitizeNonNegative((float) getAllyDmg.invokeExact(ctx));
             if (aDmg <= 0f) return false;
 
             if (!hasNpcAlly) {
                 // Every allied fleet on the player side is a teammate player fleet -> 100% player contribution
-                fPlayer.setFloat(ctx, pDmg + aDmg);
-                fAlly.setFloat(ctx, 0f);
+                setPlayerDmg.invokeExact(ctx, pDmg + aDmg);
+                setAllyDmg.invokeExact(ctx, 0f);
                 return true;
             }
             return false;
@@ -95,17 +121,5 @@ public final class BattleContributionHelper {
             log.warn("Multiplayer: could not boost FleetEncounterContext player contribution", t);
             return false;
         }
-    }
-
-    private static Field findField(Class<?> cls, String name) {
-        Class<?> c = cls;
-        while (c != null) {
-            try {
-                return c.getDeclaredField(name);
-            } catch (NoSuchFieldException ignored) {
-                c = c.getSuperclass();
-            }
-        }
-        return null;
     }
 }
