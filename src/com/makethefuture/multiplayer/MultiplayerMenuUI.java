@@ -60,7 +60,7 @@ public final class MultiplayerMenuUI {
     static final float PANEL_W = 1120f;
     static final float PANEL_H = 660f;
     private static final float MARGIN = 18f;
-    private static final float HEADER_H = 42f;
+    private static final float HEADER_H = 54f;
     private static final float TAB_BAR_H = 30f;
     private static final float FOOTER_H = 44f;
     private static final float BODY_TOP = MARGIN + HEADER_H + TAB_BAR_H + 8f;
@@ -714,47 +714,64 @@ public final class MultiplayerMenuUI {
             hostSaveDefaultApplied = true;
         }
 
-        // 1. Header: [emblem] Multiplayer on left, clickable profile chip on right
+        // In-Session: captain identity is locked on join — never allow TAB_PROFILE mid-session.
+        if (inSessionMode && tab == TAB_PROFILE) {
+            tab = TAB_SESSION;
+        }
+
+        // 1. Header: enlarged 46px Multiplayer emblem + title + framed Helper status pill + Main-Menu-Only Profile chip
         float hdrY = MARGIN - 2f;
-        MultiplayerMenuShared.addPortraitOrEmblem(overlay, EMBLEM_SPRITE, MARGIN, hdrY + 3f, 32f);
-        TooltipMakerAPI titleEl = overlay.createUIElement(180f, 34f, false);
+        MultiplayerMenuShared.addPortraitOrEmblem(overlay, EMBLEM_SPRITE, MARGIN, hdrY + 2f, 46f);
+        TooltipMakerAPI titleEl = overlay.createUIElement(184f, 34f, false);
         titleEl.setParaFont(Fonts.ORBITRON_20AABOLD);
         titleEl.addPara("Multiplayer", MpUiPrimitives.safeBrightPlayerColor(), 4f);
-        overlay.addUIElement(titleEl).inTL(MARGIN + 40f, hdrY + 2f);
+        overlay.addUIElement(titleEl).inTL(MARGIN + 56f, hdrY + 10f);
 
-        // Compact Helper connection status badge in the top header bar
+        // Framed Helper connection status pill in the top header bar
+        boolean checking = (snap != null && !snap.checked);
         String helperBadgeText = on ? "Helper: Connected"
-                : ((snap != null && !snap.checked) ? "Helper: Checking..." : "Helper: Not Running");
+                : (checking ? "Helper: Checking..." : "Helper: Not Running");
         Color helperBadgeColor = on ? Misc.getPositiveHighlightColor()
-                : ((snap != null && !snap.checked) ? Misc.getGrayColor() : Misc.getNegativeHighlightColor());
-        TooltipMakerAPI helperBadge = overlay.createUIElement(220f, 26f, false);
-        helperBadge.addPara(helperBadgeText, helperBadgeColor, 6f);
-        overlay.addUIElement(helperBadge).inTL(MARGIN + 226f, hdrY + 6f);
+                : (checking ? Misc.getGrayColor() : Misc.getNegativeHighlightColor());
+        Color helperBorderColor = on ? new Color(90, 210, 130, 195)
+                : (checking ? new Color(110, 135, 145, 170) : new Color(215, 105, 85, 200));
+        Color helperFillColor = on ? new Color(14, 52, 34, 210)
+                : (checking ? new Color(22, 36, 44, 200) : new Color(56, 22, 20, 210));
+        MultiplayerMenuShared.createStatusPill(overlay, MARGIN + 240f, hdrY + 11f, 176f, 28f,
+                helperBadgeText, helperBadgeColor, helperBorderColor, helperFillColor);
 
-        float chipW = 240f;
-        CustomPanelAPI chip = MultiplayerMenuShared.createInnerPane(overlay, curW - MARGIN - chipW, hdrY, chipW, 36f, tab == TAB_PROFILE);
-        MultiplayerMenuShared.addRowHitArea(chip, BTN_EDIT_PROFILE, chipW, 36f, tab == TAB_PROFILE);
-        MultiplayerMenuShared.addPortraitOrEmblem(chip, profilePortrait, 6f, 4f, 28f);
-        TooltipMakerAPI ct = chip.createUIElement(chipW - 44f, 30f, false);
-        String shownName = PlayerProfileConfig.sanitizeDisplayName(playerName, PlayerProfileConfig.localCaptainName(), null);
-        ct.addPara(shownName + "  -  Edit profile", MpUiPrimitives.safeBrightPlayerColor(), 6f);
-        chip.addUIElement(ct).inTL(40f, 2f);
+        // Top-right Profile chip: Main-Menu ONLY, sole entry point to Profile (no "- Edit profile" suffix, no duplicate tab)
+        if (!inSessionMode) {
+            float chipW = 248f;
+            float chipH = 50f;
+            float chipX = curW - MARGIN - chipW;
+            String shownName = PlayerProfileConfig.sanitizeDisplayName(playerName, PlayerProfileConfig.localCaptainName(), null);
+            // Put the clickable ButtonAPI directly on overlay (same as addTopTab) so OverlayPlugin.buttonPressed always fires
+            TooltipMakerAPI bt = overlay.createUIElement(chipW + 6f, chipH + 2f, false);
+            Color fg = tab == TAB_PROFILE ? MultiplayerMenuShared.ACTIVE_TEXT : MpUiPrimitives.safeBrightPlayerColor();
+            Color bg = tab == TAB_PROFILE ? MultiplayerMenuShared.ACTIVE_BG : MultiplayerMenuShared.CHECK_OFF_BG;
+            ButtonAPI chipBtn = bt.addButton(shownName, BTN_EDIT_PROFILE, fg, bg, Alignment.MID, CutStyle.ALL, chipW, chipH, 0f);
+            chipBtn.setShortcut(Keyboard.KEY_NONE, false);
+            chipBtn.getPosition().inTL(0f, 0f);
+            MultiplayerMenuShared.addHover(bt, chipBtn, "Edit captain profile (name & portrait)");
+            overlay.addUIElement(bt).inTL(chipX, hdrY);
+            MultiplayerMenuShared.addFramedPortrait(overlay, profilePortrait, chipX + 4f, hdrY + 4f, 42f,
+                    tab == TAB_PROFILE ? MultiplayerMenuShared.CARD_SEL_BORDER : MpUiPrimitives.safeBasePlayerColor());
+        }
 
         boolean pendingJoin = isPendingJoin(snap);
         if (pendingJoin && subView == SUB_NONE && !inSessionMode) {
             subView = SUB_DOWNLOAD;
         }
 
-        // 2. Vanilla CutStyle.TOP tab bar (hidden during modal sub-views such as download progress)
+        // 2. Vanilla CutStyle.TOP tab bar (Main Menu: Join Game + Host Game only; In-Session: Session only)
         float tabY = MARGIN + HEADER_H;
         if (subView == SUB_NONE) {
             if (inSessionMode) {
                 addTopTab(MARGIN, tabY, 150f, "Session", BTN_TAB_SESSION, tab == TAB_SESSION);
-                addTopTab(MARGIN + 156f, tabY, 140f, "Profile", BTN_TAB_PROFILE, tab == TAB_PROFILE);
             } else {
                 addTopTab(MARGIN, tabY, 150f, "Join Game", BTN_TAB_JOIN, tab == TAB_JOIN);
                 addTopTab(MARGIN + 156f, tabY, 150f, "Host Game", BTN_TAB_HOST, tab == TAB_HOST);
-                addTopTab(MARGIN + 312f, tabY, 140f, "Profile", BTN_TAB_PROFILE, tab == TAB_PROFILE);
             }
         }
 
@@ -782,7 +799,7 @@ public final class MultiplayerMenuUI {
             MultiplayerJoinView.buildDownloadProgress(body, bodyW, bodyH, snap == null ? null : snap.status, joinNote, joinNoteError);
         } else if (subView == SUB_NOTICE) {
             MultiplayerJoinView.buildNotice(body, bodyW, bodyH, noticeTitle, noticeMessage);
-        } else if (tab == TAB_PROFILE) {
+        } else if (!inSessionMode && tab == TAB_PROFILE) {
             playerNameField = MultiplayerProfileView.build(body, bodyW, bodyH, playerName, profilePortrait, profilePortraits, profileNote);
         } else if (tab == TAB_SESSION || inSessionMode) {
             String code = !hostedRoomCode.isEmpty() ? hostedRoomCode
@@ -855,23 +872,27 @@ public final class MultiplayerMenuUI {
             overlay.addUIElement(fr).inTR(MARGIN, fy);
         } else if (subView == SUB_CHOOSE_PLAY_MODE) {
             TooltipMakerAPI fr = overlay.createUIElement(166f, 30f, false);
-            ButtonAPI b = MultiplayerMenuShared.vanillaBtn(fr, "Join Game", BTN_CONFIRM_JOIN, 156f, 28f, 0f, CutStyle.ALL, false, true);
+            ButtonAPI b = MultiplayerMenuShared.footerActionBtn(fr, "Join Game", BTN_CONFIRM_JOIN, 156f, 28f, on && !busy, false);
             b.getPosition().inTL(0f, 0f);
-            b.setEnabled(on && !busy);
             overlay.addUIElement(fr).inTR(MARGIN, fy);
         } else if (!inSub && !inSessionMode && tab == TAB_JOIN) {
+            boolean canJoin = on && !busy && !clean(joinCode).trim().isEmpty();
             TooltipMakerAPI fr = overlay.createUIElement(166f, 30f, false);
-            ButtonAPI b = MultiplayerMenuShared.vanillaBtn(fr, "Join Game", BTN_PRIMARY_JOIN, 156f, 28f, 0f, CutStyle.ALL, false, true);
+            ButtonAPI b = MultiplayerMenuShared.footerActionBtn(fr, "Join Game", BTN_PRIMARY_JOIN, 156f, 28f, canJoin, false);
             b.getPosition().inTL(0f, 0f);
-            b.setEnabled(on && !busy && !clean(joinCode).trim().isEmpty());
             overlay.addUIElement(fr).inTR(MARGIN, fy);
         } else if (!inSub && !inSessionMode && tab == TAB_HOST) {
             boolean hosting = isHosting();
+            boolean canAct = on && !busy;
             TooltipMakerAPI fr = overlay.createUIElement(174f, 30f, false);
-            ButtonAPI b = MultiplayerMenuShared.vanillaBtn(fr, hosting ? "Stop Hosting" : "Start Hosting",
-                    BTN_PRIMARY_HOST, 164f, 28f, 0f, CutStyle.ALL, false, !hosting);
+            ButtonAPI b = MultiplayerMenuShared.footerActionBtn(fr, hosting ? "Stop Hosting" : "Start Hosting",
+                    BTN_PRIMARY_HOST, 164f, 28f, canAct, hosting);
             b.getPosition().inTL(0f, 0f);
-            b.setEnabled(on && !busy);
+            overlay.addUIElement(fr).inTR(MARGIN, fy);
+        } else if (!inSub && !inSessionMode && tab == TAB_PROFILE) {
+            TooltipMakerAPI fr = overlay.createUIElement(166f, 30f, false);
+            ButtonAPI b = MultiplayerMenuShared.footerActionBtn(fr, "Save Profile", MultiplayerProfileView.BTN_SAVE_PROFILE, 156f, 28f, true, false);
+            b.getPosition().inTL(0f, 0f);
             overlay.addUIElement(fr).inTR(MARGIN, fy);
         }
     }
@@ -892,6 +913,7 @@ public final class MultiplayerMenuUI {
         if (BTN_TAB_JOIN.equals(buttonId)) { tab = TAB_JOIN; subView = SUB_NONE; buildOverlayContents(); return; }
         if (BTN_TAB_HOST.equals(buttonId)) { tab = TAB_HOST; subView = SUB_NONE; buildOverlayContents(); return; }
         if (BTN_TAB_PROFILE.equals(buttonId) || BTN_EDIT_PROFILE.equals(buttonId)) {
+            if (inSessionMode) return;
             tab = TAB_PROFILE; subView = SUB_NONE; buildOverlayContents(); return;
         }
         if (BTN_TAB_SESSION.equals(buttonId)) { tab = TAB_SESSION; subView = SUB_NONE; buildOverlayContents(); return; }
@@ -1304,11 +1326,11 @@ public final class MultiplayerMenuUI {
     }
 
     private void saveProfileFromMenu(boolean explicit) {
+        if (inSessionMode) return;
         PlayerProfileConfig.Profile saved = PlayerProfileConfig.save(playerName, profilePortrait);
         if (saved != null) {
             playerName = saved.displayName;
             profilePortrait = saved.portraitPath;
-            try { MultiplayerSession.get().publishLocalProfile(); } catch (RuntimeException ignored) {}
             if (explicit) profileNote = "Profile saved.";
         }
     }

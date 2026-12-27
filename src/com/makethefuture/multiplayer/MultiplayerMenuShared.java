@@ -8,6 +8,7 @@ import java.util.Locale;
 import java.util.Set;
 
 import org.lwjgl.input.Keyboard;
+import org.lwjgl.opengl.GL11;
 
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.campaign.BaseCustomUIPanelPlugin;
@@ -28,11 +29,16 @@ import com.fs.starfarer.api.util.Misc;
  * for the redesigned 1120 x 660 Multiplayer window.
  */
 public final class MultiplayerMenuShared {
-    static final Color HEAD_BG = new Color(16, 56, 72, 220);
-    static final Color COL_HEAD_TEXT = new Color(135, 215, 238);
+    static final Color HEAD_BG = new Color(16, 56, 72, 225);
+    static final Color COL_HEAD_TEXT = new Color(145, 220, 242);
     static final Color SUB_TEXT = new Color(175, 208, 222);
     static final Color ACTIVE_BG = new Color(36, 114, 142, 235);
     static final Color ACTIVE_TEXT = new Color(235, 255, 255);
+    static final Color PRIMARY_BG = new Color(30, 108, 136, 235);
+    static final Color MUTED_BG = new Color(18, 40, 48, 180);
+    static final Color MUTED_TEXT = new Color(115, 140, 152);
+    static final Color CHECK_ON_BG = new Color(26, 86, 108, 230);
+    static final Color CHECK_OFF_BG = new Color(14, 44, 56, 225);
     static final Color CARD_SEL_BORDER = new Color(110, 228, 255);
 
     private MultiplayerMenuShared() {}
@@ -122,20 +128,185 @@ public final class MultiplayerMenuShared {
 
     static ButtonAPI vanillaBtn(TooltipMakerAPI t, String text, Object id, float w, float h, float pad,
                                 CutStyle cut, boolean active, boolean primary) {
-        Color fg = active ? ACTIVE_TEXT : MpUiPrimitives.safeButtonTextColor();
-        Color bg = active ? ACTIVE_BG : (primary ? MpUiPrimitives.safeDarkPlayerColor().brighter() : MpUiPrimitives.safeDarkPlayerColor());
+        Color fg = (active || primary) ? ACTIVE_TEXT : MpUiPrimitives.safeButtonTextColor();
+        Color bg = active ? ACTIVE_BG : (primary ? PRIMARY_BG : MpUiPrimitives.safeDarkPlayerColor());
         ButtonAPI b = t.addButton(text, id, fg, bg, Alignment.MID, cut, w, h, pad);
         b.setShortcut(Keyboard.KEY_NONE, false);
-        if (primary) b.highlight();
         return b;
     }
 
-    /** Standard vanilla cyan checkbox button. */
-    static ButtonAPI checkboxBtn(TooltipMakerAPI t, String label, Object id, float w, float h, float pad, boolean checked) {
-        ButtonAPI b = t.addAreaCheckbox(label, id, MpUiPrimitives.safeBasePlayerColor(), MpUiPrimitives.safeDarkPlayerColor(),
-                MpUiPrimitives.safeBrightPlayerColor(), w, h, pad);
-        b.setChecked(checked);
+    /** Footer primary/destructive button with clean muted disabled state. */
+    static ButtonAPI footerActionBtn(TooltipMakerAPI t, String text, Object id, float w, float h,
+                                     boolean enabled, boolean destructive) {
+        if (destructive) {
+            ButtonAPI b = destructiveBtn(t, text, id, w, h, 0f);
+            b.setEnabled(enabled);
+            return b;
+        }
+        if (!enabled) {
+            ButtonAPI b = t.addButton(text, id, MUTED_TEXT, MUTED_BG, Alignment.MID, CutStyle.ALL, w, h, 0f);
+            b.setShortcut(Keyboard.KEY_NONE, false);
+            b.setEnabled(false);
+            return b;
+        }
+        return vanillaBtn(t, text, id, w, h, 0f, CutStyle.ALL, false, true);
+    }
+
+    /** Crisp 1px inset GL outline helper (never blurs or overflows). */
+    static void drawCrispRectOutline(float x, float y, float w, float h, float lineW, Color col, float alphaMult) {
+        if (w <= 0f || h <= 0f || col == null) return;
+        float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
+        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
+        try {
+            GL11.glEnable(GL11.GL_BLEND);
+            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+            GL11.glDisable(GL11.GL_TEXTURE_2D);
+            GL11.glLineWidth(lineW);
+            GL11.glColor4f(col.getRed() / 255f, col.getGreen() / 255f, col.getBlue() / 255f, (col.getAlpha() / 255f) * a);
+            float o = lineW * 0.5f;
+            GL11.glBegin(GL11.GL_LINE_LOOP);
+            GL11.glVertex2f(x + o, y + o);
+            GL11.glVertex2f(x + w - o, y + o);
+            GL11.glVertex2f(x + w - o, y + h - o);
+            GL11.glVertex2f(x + o, y + h - o);
+            GL11.glEnd();
+        } finally {
+            GL11.glPopAttrib();
+        }
+    }
+
+    /** Crisp filled + 1px inset-bordered pill/bar helper. */
+    static void drawCrispBox(float x, float y, float w, float h, Color fill, Color border, float alphaMult) {
+        if (w <= 0f || h <= 0f) return;
+        float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
+        if (fill != null) {
+            GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_CURRENT_BIT);
+            try {
+                GL11.glEnable(GL11.GL_BLEND);
+                GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+                GL11.glDisable(GL11.GL_TEXTURE_2D);
+                GL11.glColor4f(fill.getRed() / 255f, fill.getGreen() / 255f, fill.getBlue() / 255f, (fill.getAlpha() / 255f) * a);
+                GL11.glBegin(GL11.GL_QUADS);
+                GL11.glVertex2f(x + 1f, y + 1f);
+                GL11.glVertex2f(x + w - 1f, y + 1f);
+                GL11.glVertex2f(x + w - 1f, y + h - 1f);
+                GL11.glVertex2f(x + 1f, y + h - 1f);
+                GL11.glEnd();
+            } finally {
+                GL11.glPopAttrib();
+            }
+        }
+        if (border != null) {
+            drawCrispRectOutline(x, y, w, h, 1f, border, a);
+        }
+    }
+
+    /** Framed status pill/badge for the top header bar (e.g. Helper: Connected / Not Running). */
+    static CustomPanelAPI createStatusPill(CustomPanelAPI parent, float x, float y, float w, float h,
+                                           String text, Color textColor, final Color borderColor, final Color fillColor) {
+        CustomPanelAPI pill = Global.getSettings().createCustom(w, h, new BaseCustomUIPanelPlugin() {
+            private PositionAPI pos;
+            @Override public void positionChanged(PositionAPI position) { this.pos = position; }
+            @Override public void renderBelow(float alphaMult) {
+                if (pos == null) return;
+                drawCrispBox(pos.getX(), pos.getY(), pos.getWidth(), pos.getHeight(), fillColor, borderColor, alphaMult);
+            }
+        });
+        TooltipMakerAPI pt = pill.createUIElement(w - 8f, h - 2f, false);
+        LabelAPI lbl = pt.addPara(text, textColor, 0f);
+        lbl.setAlignment(Alignment.MID);
+        pill.addUIElement(pt).inTL(4f, Math.max(2f, (h - 16f) * 0.5f));
+        parent.addComponent(pill).inTL(x, y);
+        return pill;
+    }
+
+    /** Portrait with crisp 1px inset border (for top-right chip and preview card). */
+    static CustomPanelAPI addFramedPortrait(CustomPanelAPI parent, String rawPath, float x, float y, float size,
+                                            final Color borderColor) {
+        final String path = MultiplayerMetadata.validatePortraitOrEmblem(rawPath);
+        CustomPanelAPI p = Global.getSettings().createCustom(size, size, new BaseCustomUIPanelPlugin() {
+            private PositionAPI pos;
+            @Override public void positionChanged(PositionAPI position) { this.pos = position; }
+            @Override public void renderBelow(float alphaMult) {
+                if (pos == null) return;
+                MpUiPrimitives.drawNativeSprite(path, pos.getX() + pos.getWidth() * 0.5f,
+                        pos.getY() + pos.getHeight() * 0.5f, pos.getWidth() - 2f, pos.getHeight() - 2f, alphaMult);
+            }
+            @Override public void render(float alphaMult) {
+                if (pos == null) return;
+                drawCrispRectOutline(pos.getX(), pos.getY(), pos.getWidth(), pos.getHeight(), 1f,
+                        borderColor != null ? borderColor : MpUiPrimitives.safeBasePlayerColor(), alphaMult);
+            }
+        });
+        parent.addComponent(p).inTL(x, y);
+        return p;
+    }
+
+    /** Selectable portrait grid cell with crisp 2px vanilla cyan highlight frame when selected. */
+    static CustomPanelAPI addPortraitTile(CustomPanelAPI parent, String rawPath, Object id,
+                                          float x, float y, float size, final boolean selected) {
+        CustomPanelAPI cell = Global.getSettings().createCustom(size, size, new BaseCustomUIPanelPlugin() {
+            private PositionAPI pos;
+            @Override public void positionChanged(PositionAPI position) { this.pos = position; }
+            @Override public void render(float alphaMult) {
+                if (pos == null) return;
+                try {
+                    float sh = Global.getSettings().getScreenHeight();
+                    if (pos.getY() + pos.getHeight() < -8f || pos.getY() > sh + 8f) return;
+                } catch (Throwable ignored) {}
+                if (selected) {
+                    drawCrispRectOutline(pos.getX() + 1f, pos.getY() + 1f, pos.getWidth() - 2f, pos.getHeight() - 2f,
+                            2f, CARD_SEL_BORDER, alphaMult);
+                } else {
+                    drawCrispRectOutline(pos.getX() + 1f, pos.getY() + 1f, pos.getWidth() - 2f, pos.getHeight() - 2f,
+                            1f, new Color(36, 98, 118, 145), alphaMult);
+                }
+            }
+            @Override public void buttonPressed(Object buttonId) {
+                ButtonSink sink = activeButtonSink;
+                if (sink != null) sink.onButton(buttonId);
+            }
+        });
+        parent.addComponent(cell).inTL(x, y);
+        addRowHitArea(cell, id, size, size, selected);
+        addPortraitOrEmblem(cell, rawPath, 4f, 4f, size - 8f);
+        return cell;
+    }
+
+    /**
+     * Vanilla-native checkbox toggle row (replaces jet-black unchecked addAreaCheckbox bars).
+     * Renders a crisp dark-teal vanilla button with a 14x14 framed checkbox indicator on the left.
+     */
+    static ButtonAPI checkboxBtn(TooltipMakerAPI t, String label, Object id, float w, float h, float pad, final boolean checked) {
+        CustomPanelAPI row = Global.getSettings().createCustom(w, h, new BaseCustomUIPanelPlugin() {
+            private PositionAPI pos;
+            @Override public void positionChanged(PositionAPI position) { this.pos = position; }
+            @Override public void render(float alphaMult) {
+                if (pos == null) return;
+                float boxSize = 14f;
+                float bx = pos.getX() + 10f;
+                float by = pos.getY() + (pos.getHeight() - boxSize) * 0.5f;
+                Color fill = checked ? new Color(26, 96, 118, 235) : new Color(8, 26, 34, 235);
+                Color border = checked ? CARD_SEL_BORDER : MpUiPrimitives.safeBasePlayerColor();
+                drawCrispBox(bx, by, boxSize, boxSize, fill, border, alphaMult);
+                if (checked) {
+                    MpUiPrimitives.drawNativeSprite(MpUiPrimitives.ICON_MOD_OK,
+                            bx + boxSize * 0.5f, by + boxSize * 0.5f, 11f, 11f, alphaMult);
+                }
+            }
+            @Override public void buttonPressed(Object buttonId) {
+                ButtonSink sink = activeButtonSink;
+                if (sink != null) sink.onButton(buttonId);
+            }
+        });
+        TooltipMakerAPI bt = row.createUIElement(w + 6f, h + 2f, false);
+        Color fg = checked ? ACTIVE_TEXT : MpUiPrimitives.safeButtonTextColor();
+        Color bg = checked ? CHECK_ON_BG : CHECK_OFF_BG;
+        ButtonAPI b = bt.addButton(label, id, fg, bg, Alignment.MID, CutStyle.ALL, w, h, 0f);
         b.setShortcut(Keyboard.KEY_NONE, false);
+        b.getPosition().inTL(0f, 0f);
+        row.addUIElement(bt).inTL(0f, 0f);
+        t.addCustom(row, pad);
         return b;
     }
 

@@ -80,35 +80,85 @@ final class MultiplayerJoinView {
             ly += 42f;
         }
 
-        // Search bar + single Refresh button
+        // Labeled Search bar + Refresh button (aligned cleanly with Room code below)
+        float lblW = 108f;
         float refreshW = 92f;
-        float searchW = Math.max(120f, lw - refreshW - 16f);
+        float searchW = Math.max(120f, lw - lblW - refreshW - 18f);
+        TooltipMakerAPI searchLbl = leftPane.createUIElement(lblW, 24f, false);
+        searchLbl.addPara("Search games", MultiplayerMenuShared.SUB_TEXT, 4f);
+        leftPane.addUIElement(searchLbl).inTL(10f, ly);
+
         TooltipMakerAPI searchWrap = leftPane.createUIElement(searchW + 8f, 26f, false);
         out.searchField = MultiplayerMenuShared.addTextField(searchWrap, searchQuery, searchW - 4f, 0f);
-        leftPane.addUIElement(searchWrap).inTL(10f, ly);
+        leftPane.addUIElement(searchWrap).inTL(10f + lblW + 4f, ly);
 
         TooltipMakerAPI refWrap = leftPane.createUIElement(refreshW + 10f, 26f, false);
         MultiplayerMenuShared.vanillaBtn(refWrap, "Refresh", BTN_REFRESH_LIST, refreshW - 4f, 24f, 0f, CutStyle.ALL, false, false);
-        leftPane.addUIElement(refWrap).inTL(10f + searchW + 8f, ly);
+        leftPane.addUIElement(refWrap).inTL(10f + lblW + 4f + searchW + 8f, ly);
         ly += 32f;
 
-        // Room code quick-find
-        TooltipMakerAPI codeLbl = leftPane.createUIElement(82f, 24f, false);
+        // Room code quick-find (left-aligned with Search games input)
+        TooltipMakerAPI codeLbl = leftPane.createUIElement(lblW, 24f, false);
         codeLbl.addPara("Room code", MultiplayerMenuShared.SUB_TEXT, 4f);
         leftPane.addUIElement(codeLbl).inTL(10f, ly);
 
-        float findW = 68f;
-        float codeW = Math.max(90f, Math.min(180f, lw - 82f - findW - 22f));
+        float findW = 72f;
+        float codeW = Math.max(100f, Math.min(200f, lw - lblW - findW - 22f));
         TooltipMakerAPI codeWrap = leftPane.createUIElement(codeW + 8f, 26f, false);
         out.codeField = MultiplayerMenuShared.addTextField(codeWrap, joinCode, codeW - 4f, 0f);
-        leftPane.addUIElement(codeWrap).inTL(94f, ly);
+        leftPane.addUIElement(codeWrap).inTL(10f + lblW + 4f, ly);
 
         TooltipMakerAPI findWrap = leftPane.createUIElement(findW + 10f, 26f, false);
         MultiplayerMenuShared.vanillaBtn(findWrap, "Find", BTN_FIND_CODE, findW - 4f, 24f, 0f, CutStyle.ALL, false, false);
-        leftPane.addUIElement(findWrap).inTL(94f + codeW + 6f, ly);
+        leftPane.addUIElement(findWrap).inTL(10f + lblW + 4f + codeW + 8f, ly);
         ly += 34f;
 
-        // Lobby list (roomy 2-line rows with vanilla green tick / red cross)
+        // Room-list column header bar aligned directly above rows
+        float colBarH = 24f;
+        float colRoomW = Math.round(lw * 0.36f);
+        float colHostW = Math.round(lw * 0.24f);
+        float colPlW = Math.round(lw * 0.13f);
+        float colModW = Math.round(lw * 0.11f);
+        float colStatW = Math.max(60f, lw - colRoomW - colHostW - colPlW - colModW - 12f);
+
+        CustomPanelAPI colHeader = Global.getSettings().createCustom(lw, colBarH, new BaseCustomUIPanelPlugin() {
+            private PositionAPI pos;
+            @Override public void positionChanged(PositionAPI position) { this.pos = position; }
+            @Override public void renderBelow(float alphaMult) {
+                if (pos == null) return;
+                MultiplayerMenuShared.drawCrispBox(pos.getX(), pos.getY(), pos.getWidth(), pos.getHeight(),
+                        MultiplayerMenuShared.HEAD_BG, MpUiPrimitives.safeDarkPlayerColor(), alphaMult);
+            }
+        });
+        float cx = 10f;
+        TooltipMakerAPI hRoom = colHeader.createUIElement(colRoomW, 20f, false);
+        hRoom.addPara("Room", MultiplayerMenuShared.COL_HEAD_TEXT, 2f);
+        colHeader.addUIElement(hRoom).inTL(cx, 3f);
+        cx += colRoomW;
+
+        TooltipMakerAPI hHost = colHeader.createUIElement(colHostW, 20f, false);
+        hHost.addPara("Host", MultiplayerMenuShared.COL_HEAD_TEXT, 2f);
+        colHeader.addUIElement(hHost).inTL(cx, 3f);
+        cx += colHostW;
+
+        TooltipMakerAPI hPl = colHeader.createUIElement(colPlW, 20f, false);
+        hPl.addPara("Players", MultiplayerMenuShared.COL_HEAD_TEXT, 2f);
+        colHeader.addUIElement(hPl).inTL(cx, 3f);
+        cx += colPlW;
+
+        TooltipMakerAPI hMod = colHeader.createUIElement(colModW, 20f, false);
+        hMod.addPara("Mods", MultiplayerMenuShared.COL_HEAD_TEXT, 2f);
+        colHeader.addUIElement(hMod).inTL(cx, 3f);
+        cx += colModW;
+
+        TooltipMakerAPI hStat = colHeader.createUIElement(colStatW, 20f, false);
+        hStat.addPara("Status", MultiplayerMenuShared.COL_HEAD_TEXT, 2f);
+        colHeader.addUIElement(hStat).inTL(cx, 3f);
+
+        leftPane.addComponent(colHeader).inTL(10f, ly);
+        ly += colBarH + 6f;
+
+        // Lobby list (aligned columns + framed empty states so there is never a vast blank void)
         float listH = Math.max(80f, h - ly - 10f);
         TooltipMakerAPI listScroll = leftPane.createUIElement(lw + 4f, listH, true);
 
@@ -116,12 +166,33 @@ final class MultiplayerJoinView {
         String q = MultiplayerMenuShared.clean(searchQuery).trim().toLowerCase(Locale.ROOT);
         MultiplayerHelperClient.Lobby selected = null;
         String curCode = MultiplayerMenuShared.clean(joinCode).trim();
+        float emptyCardW = lw - 10f;
 
         if (!helperOnline) {
-            String msg = (snap == null || !snap.checked) ? "Looking for open games..." : MultiplayerMenuUI.OFFLINE_NOTE;
-            listScroll.addPara(msg, (snap == null || !snap.checked) ? Misc.getGrayColor() : Misc.getNegativeHighlightColor(), 8f);
+            boolean checking = (snap == null || !snap.checked);
+            CustomPanelAPI emptyWrap = Global.getSettings().createCustom(emptyCardW, 118f, null);
+            CustomPanelAPI emptyBox = MultiplayerMenuShared.createInnerPane(emptyWrap, 0f, 0f, emptyCardW, 114f, false);
+            TooltipMakerAPI et = emptyBox.createUIElement(emptyCardW - 28f, 100f, false);
+            et.setParaFont(Fonts.ORBITRON_16);
+            et.addPara(checking ? "Checking for Open Games..." : "Multiplayer Helper Not Running",
+                    checking ? MultiplayerMenuShared.COL_HEAD_TEXT : Misc.getNegativeHighlightColor(), 4f);
+            et.setParaFont(Fonts.DEFAULT_SMALL);
+            et.addPara(checking ? "Connecting to the local Multiplayer Helper to fetch open lobbies." : MultiplayerMenuUI.OFFLINE_NOTE,
+                    checking ? MultiplayerMenuShared.SUB_TEXT : new Color(235, 175, 145), 8f);
+            et.addPara("Once the helper is running, click Refresh above to list open games.", Misc.getGrayColor(), 6f);
+            emptyBox.addUIElement(et).inTL(14f, 10f);
+            listScroll.addCustom(emptyWrap, 4f);
         } else if (all.isEmpty()) {
-            listScroll.addPara("No public games are open right now. Enter a room code above to join a private game.", Misc.getGrayColor(), 8f);
+            CustomPanelAPI emptyWrap = Global.getSettings().createCustom(emptyCardW, 112f, null);
+            CustomPanelAPI emptyBox = MultiplayerMenuShared.createInnerPane(emptyWrap, 0f, 0f, emptyCardW, 108f, false);
+            TooltipMakerAPI et = emptyBox.createUIElement(emptyCardW - 28f, 94f, false);
+            et.setParaFont(Fonts.ORBITRON_16);
+            et.addPara("No Public Games Open", MultiplayerMenuShared.COL_HEAD_TEXT, 4f);
+            et.setParaFont(Fonts.DEFAULT_SMALL);
+            et.addPara("No public games are open right now. Enter a friend's room code above to join a private game, or switch to Host Game to start your own room.",
+                    MultiplayerMenuShared.SUB_TEXT, 8f);
+            emptyBox.addUIElement(et).inTL(14f, 10f);
+            listScroll.addCustom(emptyWrap, 4f);
         } else {
             int shown = 0;
             float rowW = lw - 10f;
@@ -144,76 +215,89 @@ final class MultiplayerJoinView {
                 CustomPanelAPI rowBox = MultiplayerMenuShared.createInnerPane(row, 0f, 0f, rowW, rowH, isSel);
                 MultiplayerMenuShared.addRowHitArea(rowBox, LOBBY_PREFIX + i, rowW, rowH, isSel);
 
-                // Vanilla mod compatibility tick / cross with hover tooltip
-                MultiplayerMenuShared.addIconPanelWithTooltip(rowBox,
-                        modsOk ? MpUiPrimitives.ICON_MOD_OK : MpUiPrimitives.ICON_MOD_MISMATCH,
-                        8f, 14f, 18f, MultiplayerMenuShared.modCompatibilityTooltip(modState));
+                // Room column: portrait + room name + rules tag
+                MultiplayerMenuShared.addPortraitOrEmblem(rowBox, lb.hostPortrait, 8f, 8f, 32f);
+                TooltipMakerAPI cRoom = rowBox.createUIElement(Math.max(80f, colRoomW - 44f), 40f, false);
+                cRoom.addPara(name, isSel ? MpUiPrimitives.safeBrightPlayerColor() : Misc.getTextColor(), 2f);
+                cRoom.addPara(MultiplayerMenuShared.rulesTag(lb), MultiplayerMenuShared.SUB_TEXT, 2f);
+                rowBox.addUIElement(cRoom).inTL(46f, 4f);
 
-                // Line 1: Game name + lock tag, players, ping
-                String line1 = name + (lb.hasPassword ? "  [Password]" : "");
-                TooltipMakerAPI t1 = rowBox.createUIElement(Math.max(100f, rowW - 150f), 22f, false);
-                t1.addPara(line1, isSel ? MpUiPrimitives.safeBrightPlayerColor() : Misc.getTextColor(), 0f);
-                rowBox.addUIElement(t1).inTL(32f, 5f);
+                // Host column
+                TooltipMakerAPI cHost = rowBox.createUIElement(colHostW, 32f, false);
+                cHost.addPara(host.isEmpty() ? "Host" : host, MultiplayerMenuShared.SUB_TEXT, 6f);
+                rowBox.addUIElement(cHost).inTL(10f + colRoomW, 8f);
 
-                String metaRight = lb.playerCount + "/" + Math.max(lb.maxPlayers, lb.playerCount)
-                        + "   " + MultiplayerMenuUI.lobbyPingText(lb);
-                TooltipMakerAPI tr = rowBox.createUIElement(110f, 22f, false);
-                tr.addPara(metaRight, MultiplayerMenuShared.COL_HEAD_TEXT, 0f);
-                rowBox.addUIElement(tr).inTR(8f, 5f);
+                // Players column
+                TooltipMakerAPI cPl = rowBox.createUIElement(colPlW, 32f, false);
+                String plText = lb.maxPlayers > 0 ? (lb.playerCount + "/" + lb.maxPlayers) : Integer.toString(lb.playerCount);
+                cPl.addPara(plText, Misc.getTextColor(), 6f);
+                rowBox.addUIElement(cPl).inTL(10f + colRoomW + colHostW, 8f);
 
-                // Line 2: Hosted by <Name> - Co-op & duels / Co-op
-                String line2 = (host.isEmpty() ? "Hosted game" : ("Hosted by " + host))
-                        + " - " + MultiplayerMenuShared.rulesTag(lb);
-                TooltipMakerAPI t2 = rowBox.createUIElement(rowW - 40f, 20f, false);
-                t2.addPara(line2, MultiplayerMenuShared.SUB_TEXT, 0f);
-                rowBox.addUIElement(t2).inTL(32f, 25f);
+                // Mods column (crisp vanilla green tick / red X)
+                float modX = 10f + colRoomW + colHostW + colPlW;
+                String modIcon = modState == MultiplayerMenuShared.ModMatchState.MISMATCH
+                        ? MpUiPrimitives.ICON_MOD_MISMATCH
+                        : (modState == MultiplayerMenuShared.ModMatchState.MATCH ? MpUiPrimitives.ICON_MOD_OK : MpUiPrimitives.ICON_INFO);
+                CustomPanelAPI iconPanel = MultiplayerMenuShared.addIconPanel(rowBox, modIcon, modX + 8f, 16f, 16f);
+                TooltipMakerAPI modTip = rowBox.createUIElement(1f, 1f, false);
+                MultiplayerMenuShared.addHover(modTip, iconPanel, MultiplayerMenuShared.modCompatibilityTooltip(modState));
+                rowBox.addUIElement(modTip).inTL(modX, 0f);
 
+                // Status column (Lock / Open)
+                TooltipMakerAPI cStat = rowBox.createUIElement(colStatW, 32f, false);
+                cStat.addPara(lb.hasPassword ? "Locked" : (modsOk ? "Open" : "Mods"),
+                        lb.hasPassword ? Misc.getHighlightColor() : (modsOk ? Misc.getPositiveHighlightColor() : Misc.getNegativeHighlightColor()), 6f);
+                rowBox.addUIElement(cStat).inTL(modX + colModW, 8f);
 
-
-                listScroll.addCustom(row, shown == 0 ? 2f : 5f);
+                listScroll.addCustom(row, shown == 0 ? 2f : 6f);
                 shown++;
             }
             if (shown == 0) {
-                listScroll.addPara("No games match '" + searchQuery.trim() + "'.", Misc.getGrayColor(), 8f);
+                CustomPanelAPI emptyWrap = Global.getSettings().createCustom(emptyCardW, 92f, null);
+                CustomPanelAPI emptyBox = MultiplayerMenuShared.createInnerPane(emptyWrap, 0f, 0f, emptyCardW, 88f, false);
+                TooltipMakerAPI et = emptyBox.createUIElement(emptyCardW - 28f, 74f, false);
+                et.setParaFont(Fonts.ORBITRON_16);
+                et.addPara("No Matching Games", MultiplayerMenuShared.COL_HEAD_TEXT, 4f);
+                et.setParaFont(Fonts.DEFAULT_SMALL);
+                et.addPara("No open games match your search. Clear the search box or enter a room code above.", Misc.getGrayColor(), 6f);
+                emptyBox.addUIElement(et).inTL(14f, 10f);
+                listScroll.addCustom(emptyWrap, 4f);
             }
         }
         leftPane.addUIElement(listScroll).inTL(10f, ly);
 
-        // Right pane: Selected game briefing
+        // Right pane: Selected Game Details (or structured Quick-Start guide when none selected)
         float rw = rightW - 24f;
         TooltipMakerAPI rt = rightPane.createUIElement(rw, h - 20f, true);
         if (selected != null) {
             rt.setParaFont(Fonts.ORBITRON_16);
-            rt.addPara(MultiplayerMenuUI.lobbyDisplayName(selected), MpUiPrimitives.safeBrightPlayerColor(), 0f);
+            rt.addPara(MultiplayerMenuUI.lobbyDisplayName(selected), MpUiPrimitives.safeBrightPlayerColor(), 2f);
             rt.setParaFont(Fonts.DEFAULT_SMALL);
 
-            // Host's real portrait (validated, fallback multiplayer_emblem.png) + Host name & players/ping
-            CustomPanelAPI hostCard = Global.getSettings().createCustom(rw - 4f, 58f, null);
-            MultiplayerMenuShared.addPortraitOrEmblem(hostCard, selected.hostPortrait, 0f, 4f, 48f);
-            TooltipMakerAPI ht = hostCard.createUIElement(Math.max(80f, rw - 62f), 54f, false);
-            String hostName = MultiplayerMenuShared.clean(selected.hostName).trim();
-            ht.addPara("Hosted by " + (hostName.isEmpty() ? "Player" : hostName), Misc.getTextColor(), 4f);
-            ht.addPara(selected.playerCount + " of " + Math.max(selected.maxPlayers, selected.playerCount)
-                    + " players   -   " + MultiplayerMenuUI.lobbyPingText(selected), MultiplayerMenuShared.COL_HEAD_TEXT, 4f);
-            hostCard.addUIElement(ht).inTL(58f, 2f);
-            rt.addCustom(hostCard, 8f);
+            CustomPanelAPI hostCard = Global.getSettings().createCustom(rw - 4f, 64f, null);
+            CustomPanelAPI hBox = MultiplayerMenuShared.createInnerPane(hostCard, 0f, 0f, rw - 4f, 60f, false);
+            MultiplayerMenuShared.addFramedPortrait(hBox, selected.hostPortrait, 8f, 8f, 44f, MpUiPrimitives.safeBasePlayerColor());
+            TooltipMakerAPI ht = hBox.createUIElement(Math.max(80f, rw - 72f), 50f, false);
+            String hostLabel = MultiplayerMenuShared.clean(selected.hostName).trim();
+            ht.addPara("Hosted by " + (hostLabel.isEmpty() ? "Player" : hostLabel), Misc.getTextColor(), 4f);
+            String plStr = selected.maxPlayers > 0 ? (selected.playerCount + " / " + selected.maxPlayers + " players")
+                    : (selected.playerCount + " players");
+            ht.addPara(plStr + "  -  Code: " + selected.roomCode, MultiplayerMenuShared.SUB_TEXT, 4f);
+            hBox.addUIElement(ht).inTL(60f, 6f);
+            rt.addCustom(hostCard, 10f);
 
-            rt.addPara(MultiplayerMenuShared.rulesSummary(selected), MultiplayerMenuShared.SUB_TEXT, 8f);
+            rt.addPara("Rules", MultiplayerMenuShared.COL_HEAD_TEXT, 12f);
+            rt.addPara(MultiplayerMenuShared.rulesSummary(selected), MultiplayerMenuShared.SUB_TEXT, 4f);
 
-            // Mods section
-            boolean modsOk = MultiplayerMenuShared.modListMatchesHost(selected);
-            rt.addPara("Mods", MultiplayerMenuShared.COL_HEAD_TEXT, 14f);
-            CustomPanelAPI modRow = Global.getSettings().createCustom(rw - 4f, 24f, null);
-            MultiplayerMenuShared.addIconPanel(modRow,
-                    modsOk ? MpUiPrimitives.ICON_MOD_OK : MpUiPrimitives.ICON_MOD_MISMATCH, 0f, 2f, 18f);
-            TooltipMakerAPI mt = modRow.createUIElement(Math.max(80f, rw - 28f), 22f, false);
-            mt.addPara(modsOk ? "Your mods match the host's." : "Your enabled mods differ from the host's.",
-                    modsOk ? Misc.getPositiveHighlightColor() : Misc.getNegativeHighlightColor(), 2f);
-            modRow.addUIElement(mt).inTL(24f, 0f);
-            rt.addCustom(modRow, 4f);
-
-            if (!modsOk || (selected.enabledMods != null && !selected.enabledMods.isEmpty())) {
-                MultiplayerMenuShared.vanillaBtn(rt, "Compare Mods", BTN_COMPARE_MODS, 148f, 24f, 6f, CutStyle.ALL, false, false);
+            MultiplayerMenuShared.ModMatchState modState = MultiplayerMenuShared.modMatchState(selected);
+            rt.addPara("Mod Compatibility", MultiplayerMenuShared.COL_HEAD_TEXT, 12f);
+            if (modState == MultiplayerMenuShared.ModMatchState.MATCH) {
+                rt.addPara("Your enabled mods match the host's.", Misc.getPositiveHighlightColor(), 4f);
+            } else if (modState == MultiplayerMenuShared.ModMatchState.MISMATCH) {
+                rt.addPara("Your enabled mods differ from this room.", Misc.getNegativeHighlightColor(), 4f);
+                MultiplayerMenuShared.vanillaBtn(rt, "Compare Mods", BTN_COMPARE_MODS, 150f, 24f, 6f, CutStyle.ALL, false, false);
+            } else {
+                rt.addPara("Mod list will be verified when you join.", MultiplayerMenuShared.SUB_TEXT, 4f);
             }
 
             // Password field shown ONLY when the selected game requires a password
@@ -222,17 +306,27 @@ final class MultiplayerJoinView {
             }
         } else if (!curCode.isEmpty()) {
             rt.setParaFont(Fonts.ORBITRON_16);
-            rt.addPara("Join by Room Code", MpUiPrimitives.safeBrightPlayerColor(), 0f);
+            rt.addPara("Join by Room Code", MpUiPrimitives.safeBrightPlayerColor(), 2f);
             rt.setParaFont(Fonts.DEFAULT_SMALL);
             rt.addPara("Room code: " + curCode, Misc.getTextColor(), 10f);
             rt.addPara("Click Join Game below to choose Ride-Along or Own Fleet and connect.", MultiplayerMenuShared.SUB_TEXT, 8f);
             out.passwordField = MultiplayerMenuShared.addLabeledField(rt, "Password (if required)", joinPassword, rw - 4f, 14f);
         } else {
             rt.setParaFont(Fonts.ORBITRON_16);
-            rt.addPara("Select a Game", MpUiPrimitives.safeBrightPlayerColor(), 0f);
+            rt.addPara("Select a Game", MpUiPrimitives.safeBrightPlayerColor(), 2f);
             rt.setParaFont(Fonts.DEFAULT_SMALL);
-            rt.addPara("Pick any open game on the left to see its host, rules, and mod compatibility - or enter a room code to join a friend's private game.",
-                    MultiplayerMenuShared.SUB_TEXT, 10f);
+            rt.addPara("Pick any open game on the left to inspect its host, rules, and mod compatibility.",
+                    MultiplayerMenuShared.SUB_TEXT, 8f);
+
+            CustomPanelAPI guideWrap = Global.getSettings().createCustom(rw - 4f, 156f, null);
+            CustomPanelAPI guideBox = MultiplayerMenuShared.createInnerPane(guideWrap, 0f, 0f, rw - 4f, 152f, false);
+            TooltipMakerAPI gt = guideBox.createUIElement(rw - 28f, 140f, false);
+            gt.addPara("How to Join", MultiplayerMenuShared.COL_HEAD_TEXT, 2f);
+            gt.addPara("1. Select a public room from the list, or enter a friend's room code.", MultiplayerMenuShared.SUB_TEXT, 6f);
+            gt.addPara("2. Check the Mods column to confirm your mod list matches.", MultiplayerMenuShared.SUB_TEXT, 5f);
+            gt.addPara("3. Click Join Game below to choose Ride-Along or Own Fleet.", MultiplayerMenuShared.SUB_TEXT, 5f);
+            guideBox.addUIElement(gt).inTL(12f, 8f);
+            rt.addCustom(guideWrap, 14f);
         }
 
         if (joinNote != null && !joinNote.isEmpty()) {

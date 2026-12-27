@@ -850,25 +850,23 @@ public final class MultiplayerSession {
         return p == null ? "" : p.portraitPath;
     }
 
-    /** Publishes a locally saved profile to the active session. */
+    /**
+     * Profile identity is locked on session join/reconnect (main-menu-only editing).
+     * Mid-session profile broadcasts are intentionally disabled.
+     */
     public synchronized void publishLocalProfile() {
-        PlayerProfileConfig.Profile p = PlayerProfileConfig.get();
-        if (p == null) return;
-        if (isHostSide()) {
-            if (isHosting() || isLinked()) broadcastRosterLocked();
-        } else if (isLinked() && hostLink != null && hostLink.isOpen()) {
-            hostLink.send(PlayerProfileConfig.encode(PlayerProfileConfig.MESSAGE, p));
+        if (isHosting() || isLinked()) {
+            log.info("Multiplayer: ignoring mid-session publishLocalProfile (identity locks on session join)");
         }
     }
 
+    /**
+     * Security: reject and drop any mid-session PLAYER_PROFILE packet after a peer has joined.
+     * Captain display name and portrait are exchanged strictly during the join/reconnect handshake.
+     */
     void receiveProfileUpdateLocked(PeerConn from, MultiplayerMessage m) {
-        PlayerProfileConfig.Profile p = PlayerProfileConfig.decode(m, null, from.id);
-        String assigned = uniqueProfileNameLocked(from, p.displayName);
-        if (assigned.equals(from.assignedName) && p.portraitPath.equals(from.portraitPath)) return;
-        from.assignedName = assigned;
-        from.portraitPath = p.portraitPath;
-        if (from.hello != null) from.hello.callsign = p.displayName;
-        broadcastRosterLocked();
+        String pid = from == null ? "unknown" : from.id;
+        log.warn("Multiplayer: rejected mid-session PLAYER_PROFILE packet from peer " + pid + " (identity locked on join)");
     }
 
     String uniqueProfileNameLocked(PeerConn from, String requested) {
@@ -1759,28 +1757,54 @@ public final class MultiplayerSession {
         rm.put(k + "portraitPath", PlayerProfileConfig.safePortrait(portrait));
     }
 
-    /** Guest: validates every profile in a Host roster and applies it to that roster before display. */
+    /**
+     * Guest: validates every profile in a Host roster and applies it to that roster before display.
+     * Security: once a peer's identity is established on join, mid-session ROSTER packets from a
+     * malicious Host cannot alter that peer's display name or portrait until disconnect/reconnect.
+     */
     void receiveRosterProfilesLocked(MultiplayerMessage m, List<MultiplayerProtocol.PeerSummary> entries) {
-        joinerProfiles.clear();
+        java.util.Set<String> rosterIds = new java.util.HashSet<String>();
+        for (MultiplayerProtocol.PeerSummary e : entries) if (e.id != null) rosterIds.add(e.id);
+        // Prune peers who have left the session so a future reconnect can establish a fresh identity.
+        joinerProfiles.keySet().retainAll(rosterIds);
+
         int count = m.getInt("profile.count", 0);
         if (count < 0) count = 0;
         count = Math.min(count, 32);
-        java.util.Set<String> rosterIds = new java.util.HashSet<String>();
-        for (MultiplayerProtocol.PeerSummary e : entries) if (e.id != null) rosterIds.add(e.id);
+        java.util.Set<String> seenInPacket = new java.util.HashSet<String>();
         for (int i = 0; i < count; i++) {
             String k = "profile." + i + ".";
             String id = m.get(k + "id", "");
-            if (id.isEmpty() || !rosterIds.contains(id) || joinerProfiles.containsKey(id)) continue;
-            PlayerProfileConfig.Profile p = new PlayerProfileConfig.Profile(
+            if (id.isEmpty() || !rosterIds.contains(id) || !seenInPacket.add(id)) continue;
+            PlayerProfileConfig.Profile incoming = new PlayerProfileConfig.Profile(
                     PlayerProfileConfig.sanitizeDisplayName(m.get(k + "displayName", ""), null, id),
                     PlayerProfileConfig.safePortrait(m.get(k + "portraitPath", "")));
             if (id.equals(myPeerId)) {
-                myCanonicalName = p.displayName;
+                if (myCanonicalName == null || myCanonicalName.isEmpty()) {
+                    myCanonicalName = incoming.displayName;
+                }
+                for (MultiplayerProtocol.PeerSummary e : entries) {
+                    if (id.equals(e.id)) e.name = myCanonicalName;
+                }
             } else {
-                joinerProfiles.put(id, p);
+                PlayerProfileConfig.Profile existing = joinerProfiles.get(id);
+                PlayerProfileConfig.Profile effective = existing != null ? existing : incoming;
+                if (existing == null) {
+                    joinerProfiles.put(id, effective);
+                }
+                for (MultiplayerProtocol.PeerSummary e : entries) {
+                    if (id.equals(e.id)) e.name = effective.displayName;
+                }
             }
-            for (MultiplayerProtocol.PeerSummary e : entries) {
-                if (id.equals(e.id)) e.name = p.displayName;
+        }
+        // Ensure already-locked peers retain their canonical display name even if omitted from profile.count.
+        for (MultiplayerProtocol.PeerSummary e : entries) {
+            if (e.id == null) continue;
+            if (e.id.equals(myPeerId) && myCanonicalName != null && !myCanonicalName.isEmpty()) {
+                e.name = myCanonicalName;
+            } else {
+                PlayerProfileConfig.Profile locked = joinerProfiles.get(e.id);
+                if (locked != null) e.name = locked.displayName;
             }
         }
     }

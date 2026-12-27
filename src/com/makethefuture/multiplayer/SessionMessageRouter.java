@@ -163,7 +163,7 @@ final class SessionMessageRouter {
         if (!from.greeted) return false;
 
         if (PlayerProfileConfig.MESSAGE.equals(type)) {
-            // The connection, never a claimed peer ID, identifies the player being changed.
+            // Security: captain identity is locked on join/reconnect; drop all mid-session PLAYER_PROFILE packets.
             session.receiveProfileUpdateLocked(from, m);
             return false;
         }
@@ -599,11 +599,18 @@ final class SessionMessageRouter {
 
     private void routeLinkedJoinerMessage(MultiplayerMessage m, String type, long now) {
 
+        if (PlayerProfileConfig.MESSAGE.equals(type)) {
+            // Security: reject mid-session PLAYER_PROFILE packets sent by a malicious Host.
+            Global.getLogger(SessionMessageRouter.class).warn("Multiplayer: rejected mid-session PLAYER_PROFILE packet from Host (identity locked on join)");
+            return;
+        }
         if (MultiplayerProtocol.ROSTER.equals(type)) {
             String you = MultiplayerSession.sanitizeUntrustedLabel(m.get("you", ""), 64, "");
             if (!you.isEmpty() && !MultiplayerSession.HOST_PEER_ID.equals(you)) session.myPeerId = you;
             String yourName = MultiplayerSession.sanitizeUntrustedLabel(m.get("yourName", ""), 64, "");
-            if (!yourName.isEmpty()) session.myCanonicalName = yourName;
+            if (!yourName.isEmpty() && (session.myCanonicalName == null || session.myCanonicalName.isEmpty())) {
+                session.myCanonicalName = yourName;
+            }
             String auth = m.get("auth", "");
             if (!auth.isEmpty() && !auth.equals(session.worldAuthorityPeerId)) {
                 session.worldAuthorityPeerId = auth;
