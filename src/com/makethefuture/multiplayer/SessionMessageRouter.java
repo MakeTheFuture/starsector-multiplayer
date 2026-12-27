@@ -347,6 +347,15 @@ final class SessionMessageRouter {
             m.put("peer", from.id);
             synchronized (session.sharedScreenQueue) {
                 MultiplayerSession.enqueueBounded(session.sharedScreenQueue, m, 256);
+        } else if (com.makethefuture.multiplayer.net.SharedLootProtocol.isSharedLootMessage(type)) {
+            // M5 security: drop Host-only loot packets from guests; stamp authenticated sender on client requests and never relay.
+            if (com.makethefuture.multiplayer.net.SharedLootProtocol.isHostOnlyMessage(type)) {
+                MultiplayerSession.log.warn("Multiplayer: dropped Host-only SharedLoot message " + type + " from guest " + from.id);
+                return false;
+            }
+            if (com.makethefuture.multiplayer.net.SharedLootProtocol.isClientRequestMessage(type)) {
+                m.put("from", from.id);
+                synchronized (session.sharedLootQueue) { MultiplayerSession.enqueueBounded(session.sharedLootQueue, m, 128); }
             }
             return false;
         } else if (com.makethefuture.multiplayer.net.RiderProtocol.isRiderMessage(type)) {
@@ -669,6 +678,10 @@ final class SessionMessageRouter {
             synchronized (session.radarQueue) { MultiplayerSession.enqueueBounded(session.radarQueue, m, 64); }
         } else if (com.makethefuture.multiplayer.net.MultiplayerQolProtocol.isQolMessage(type)) {
             synchronized (session.qolQueue) { MultiplayerSession.enqueueBounded(session.qolQueue, m, 128); }
+        } else if (com.makethefuture.multiplayer.net.SharedLootProtocol.isSharedLootMessage(type)) {
+            if (com.makethefuture.multiplayer.net.SharedLootProtocol.isHostOnlyMessage(type)) {
+                synchronized (session.sharedLootQueue) { MultiplayerSession.enqueueBounded(session.sharedLootQueue, m, 128); }
+            }
         } else if (ContactsAndWorldProtocol.isContactsOrWorldMgrMessage(type)) {
             MultiplayerSession.enqueueBounded(session.contactsWorldQueue, m, 400);
         } else if (MultiplayerProtocol.CLOCK_SYNC.equals(type)) {
