@@ -1075,24 +1075,34 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         if (suppressed.isEmpty()) return;
         try {
             CombatFleetManagerAPI fm = engine.getFleetManager(0);
-            if (fm != null) {
-                for (FleetMemberAPI m : new ArrayList<FleetMemberAPI>(fm.getReservesCopy())) {
-                    if (m != null && m.getId() != null && suppressed.contains(m.getId())) {
-                        fm.removeFromReserves(m);
-                    }
-                }
-            }
+            // 1.1.0 (DESIGN LOCKED): keep Rider ships in Host reserves so the Host stays in full control
+            // of the shared fleet deployment screen (choosing whether to deploy or hold them in reserve).
+            // When the Host deploys a Rider ship, capture its vanilla bottom-edge spawn coordinates,
+            // forward them via CB_RIDER_SPAWN, and remove the Host's local duplicate so it never spawns twice.
             for (ShipAPI s : new ArrayList<ShipAPI>(engine.getShips())) {
                 if (s == null || remoteControlled.contains(s) || s.getOwner() != 0) continue;
                 FleetMemberAPI m = s.getFleetMember();
                 if (m != null && m.getId() != null && suppressed.contains(m.getId())) {
                     if (s.getLocation() != null && !sentHostRiderSpawnIds.contains(m.getId())) {
                         sentHostRiderSpawnIds.add(m.getId());
+                        sentHostRiderHeldIds.remove(m.getId());
                         RiderCombatParity.get().sendHostRiderSpawn(LiveCombatController.get(), session,
                                 m.getId(), s.getLocation().x, s.getLocation().y, s.getFacing());
                     }
                     if (fm != null) fm.removeDeployed(s, false);
                     engine.removeEntity(s);
+                }
+            }
+            // Once the Host closes the deployment screen, notify any Rider whose ship the Host left in reserve.
+            if (fm != null && (engine.getCombatUI() == null || !engine.getCombatUI().isShowingDeploymentDialog())) {
+                LiveCombatController lcc = LiveCombatController.get();
+                if (lcc.isInLiveBattle() && !lcc.isPvp()) {
+                    for (FleetMemberAPI m : new ArrayList<FleetMemberAPI>(fm.getReservesCopy())) {
+                        if (m == null || m.getId() == null || !suppressed.contains(m.getId())) continue;
+                        if (sentHostRiderSpawnIds.contains(m.getId()) || sentHostRiderHeldIds.contains(m.getId())) continue;
+                        sentHostRiderHeldIds.add(m.getId());
+                        RiderCombatParity.get().sendHostRiderHeldInReserve(lcc, session, m.getId());
+                    }
                 }
             }
         } catch (RuntimeException ignored) {}
@@ -1283,6 +1293,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     private long lastRiderReinforceNoticeMs = 0L;
     private String riderReinforcementBattleId = "";
     private final Set<String> sentHostRiderSpawnIds = new HashSet<String>();
+    private final Set<String> sentHostRiderHeldIds = new HashSet<String>();
     private boolean hostDeployLineSent = false;
 
     private void resetRiderReinforcementStateIfNewBattle(LiveCombatController c) {
@@ -1292,6 +1303,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             riderSpawnPlaced = false;
             riderBattleSeconds = 0f;
             sentHostRiderSpawnIds.clear();
+            sentHostRiderHeldIds.clear();
             hostDeployLineSent = false;
         }
     }
@@ -1345,41 +1357,33 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 if (fm != null && fm.getId() != null) myMemberId = fm.getId();
             } catch (RuntimeException ignored) {}
 
+            // If the Host chose to keep this Rider's ship in reserve, hold it off-field so the Rider watches
+            // live and can shuttle into any deployed shared ship with Tab -> click ship -> X (or wait for Host G-reinforcement).
+            if (!myMemberId.isEmpty() && RiderCombatParity.get().isHostRiderHeldInReserve(c.getBattleId(), myMemberId)) {
+                CombatFleetManagerAPI fm = engine.getFleetManager(0);
+                if (fm != null) fm.removeDeployed(ps, false);
+                engine.removeEntity(ps);
+                riderSpawnPlaced = true;
+                log.info("Multiplayer: combat rider_held_in_reserve | battleId=" + c.getBattleId()
+                        + " memberId=" + myMemberId);
+                return;
+            }
+
             float[] exactHost = RiderCombatParity.get().getHostRiderSpawn(c.getBattleId(), myMemberId);
-            float[] hostLine = exactHost != null ? null : RiderCombatParity.get().getHostDeployLine(c.getBattleId());
+            if (exactHost == null && riderBattleSeconds < 0.4f) return;
 
-            float targetX;
-            float targetY;
-            float targetFacing;
-            String source;
-            if (exactHost != null) {
-                targetX = exactHost[0];
-                targetY = exactHost[1];
-                targetFacing = exactHost[2];
-                source = "host_exact";
-            } else if (hostLine != null) {
-                targetX = hostLine[0] + 320f;
-                targetY = hostLine[1];
-                targetFacing = hostLine[2];
-                source = "host_deploy_line";
-            } else {
-                // Wait briefly (0.4s) for the Host's deploy-screen coordinates before falling back to bottom edge.
-                if (riderBattleSeconds < 0.4f) return;
-                targetX = 0f;
-                targetY = RiderCombatParity.riderBottomEdgeY(engine.getMapHeight(), ps.getCollisionRadius());
-                targetFacing = 90f;
-                source = "bottom_edge_fallback";
+            int formationIndex = 0;
+            for (ShipAPI ally : engine.getShips()) {
+                if (ally == null || ally == ps || ally.getOwner() != 0 || ally.isFighter() || ally.isShuttlePod()
+                        || !ally.isAlive() || ally.isHulk()) continue;
+                formationIndex++;
             }
-
-            if (!"host_exact".equals(source)) {
-                for (ShipAPI ally : engine.getShips()) {
-                    if (ally == null || ally == ps || ally.getOwner() != 0 || ally.isFighter() || ally.isShuttlePod()
-                            || !ally.isAlive() || ally.isHulk() || ally.getLocation() == null) continue;
-                    if (Math.abs(ally.getLocation().y - targetY) <= 600f && Math.abs(ally.getLocation().x - targetX) < 280f) {
-                        targetX = ally.getLocation().x + 320f;
-                    }
-                }
-            }
+            float[] resolved = RiderCombatParity.resolveRiderSpawnTarget(
+                    exactHost, engine.getMapHeight(), ps.getCollisionRadius(), formationIndex);
+            float targetX = resolved[0];
+            float targetY = resolved[1];
+            float targetFacing = resolved[2];
+            String source = exactHost != null ? "host_exact" : "vanilla_bottom_edge";
 
             if (RiderCombatParity.shouldPlaceRiderAtHostSpawn(true, false, riderBattleSeconds,
                     ps.getLocation().x, ps.getLocation().y, targetX, targetY)) {

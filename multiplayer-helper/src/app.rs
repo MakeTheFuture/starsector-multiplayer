@@ -1080,6 +1080,11 @@ impl App {
         self.host_stats.rider_approvals.pending()
     }
 
+    /// 1.1.0: remote iroh node IDs currently connected to this host's tunnel endpoint.
+    pub fn connected_guest_node_ids(&self) -> Vec<String> {
+        self.host_stats.connected_node_ids()
+    }
+
     /// 1.1.0: records the Host player's allow/deny decision for a pending rider.
     pub fn rider_approval_decision(&self, node_id: &str, allow: bool) -> bool {
         let found = self.host_stats.rider_approvals.decide(node_id, allow);

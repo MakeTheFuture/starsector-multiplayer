@@ -2507,9 +2507,12 @@ public final class RiderFleetController {
 
     // ------------------------------------------------------------------ 1.1.0 pre-download rider approval
 
-    /** Host side: nodeIds the Host approved before the save download (skip the in-game approval for them). */
-    private final Set<String> preApprovedRiderNodeIds = new LinkedHashSet<String>();
+    /** Host side: timeout before an unjoined pre-approved rider entry is automatically cleared. */
+    public static final long PRE_APPROVED_RIDER_TIMEOUT_MS = 120_000L;
+    /** Host side: nodeIds the Host approved before the save download -> approval timestamp (ms). */
+    private final Map<String, Long> preApprovedRiderNodeIds = new LinkedHashMap<String, Long>();
     private volatile List<MultiplayerHelperClient.PendingRiderApproval> preDownloadLatest = null;
+    private volatile Set<String> preDownloadConnectedNodes = null;
     private volatile boolean preDownloadPollInFlight = false;
     private long preDownloadLastPollMs = 0L;
     private RiderHostApprovalDialogPlugin activePreDownloadDialog = null;
@@ -2518,13 +2521,62 @@ public final class RiderFleetController {
     private boolean decidedPreDownloadAllow = false;
     static final long PRE_DOWNLOAD_POLL_INTERVAL_MS = 1000L;
 
-    /** Pure: true when this rider nodeId was already approved before downloading the save. */
+    /** Pure: true when this rider nodeId was already approved before downloading the save and has not expired. */
     public synchronized boolean isPreApprovedRiderNode(String nodeId) {
-        return nodeId != null && !nodeId.trim().isEmpty() && preApprovedRiderNodeIds.contains(nodeId.trim());
+        return isPreApprovedRiderNode(nodeId, System.currentTimeMillis());
+    }
+
+    public synchronized boolean isPreApprovedRiderNode(String nodeId, long nowMs) {
+        if (nodeId == null) return false;
+        String id = nodeId.trim();
+        if (id.isEmpty()) return false;
+        Long ts = preApprovedRiderNodeIds.get(id);
+        if (ts == null) return false;
+        if (nowMs - ts.longValue() >= PRE_APPROVED_RIDER_TIMEOUT_MS) {
+            preApprovedRiderNodeIds.remove(id);
+            return false;
+        }
+        return true;
     }
 
     public synchronized void rememberPreApprovedRiderNode(String nodeId) {
-        if (nodeId != null && !nodeId.trim().isEmpty()) preApprovedRiderNodeIds.add(nodeId.trim());
+        rememberPreApprovedRiderNode(nodeId, System.currentTimeMillis());
+    }
+
+    public synchronized void rememberPreApprovedRiderNode(String nodeId, long nowMs) {
+        if (nodeId != null && !nodeId.trim().isEmpty()) {
+            preApprovedRiderNodeIds.put(nodeId.trim(), Long.valueOf(nowMs));
+        }
+    }
+
+    public synchronized void clearPreApprovedRiderNode(String nodeId) {
+        if (nodeId != null && !nodeId.trim().isEmpty()) {
+            preApprovedRiderNodeIds.remove(nodeId.trim());
+        }
+    }
+
+    /**
+     * Pure: clears any pre-approved rider whose helper tunnel disconnected before completing join
+     * OR who timed out without completing HELLO join. Returns the number of entries cleared.
+     */
+    public synchronized int prunePreApprovedRiders(long nowMs, Set<String> liveHelperNodeIds, Set<String> greetedSessionNodeIds) {
+        if (preApprovedRiderNodeIds.isEmpty()) return 0;
+        int removed = 0;
+        java.util.Iterator<Map.Entry<String, Long>> it = preApprovedRiderNodeIds.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Long> e = it.next();
+            String node = e.getKey();
+            long approvedAt = e.getValue() == null ? 0L : e.getValue().longValue();
+            boolean greeted = greetedSessionNodeIds != null && greetedSessionNodeIds.contains(node);
+            if (greeted) continue;
+            boolean timedOut = nowMs - approvedAt >= PRE_APPROVED_RIDER_TIMEOUT_MS;
+            boolean disconnected = liveHelperNodeIds != null && !liveHelperNodeIds.contains(node);
+            if (timedOut || disconnected) {
+                it.remove();
+                removed++;
+            }
+        }
+        return removed;
     }
 
     /** Host side, campaign frame: poll riders waiting for approval before the save download and ask the Host. */
@@ -2535,18 +2587,33 @@ public final class RiderFleetController {
         if (!preDownloadPollInFlight && now - preDownloadLastPollMs >= PRE_DOWNLOAD_POLL_INTERVAL_MS) {
             preDownloadLastPollMs = now;
             preDownloadPollInFlight = true;
-            MultiplayerHelperClient.fetchPendingRiderApprovalsAsync(new MultiplayerHelperClient.PendingApprovalsCallback() {
-                public void done(boolean ok, List<MultiplayerHelperClient.PendingRiderApproval> pending) {
-                    if (ok) preDownloadLatest = pending;
+            MultiplayerHelperClient.fetchPendingRiderApprovalsAsync(new MultiplayerHelperClient.PendingApprovalsWithNodesCallback() {
+                public void done(boolean ok, List<MultiplayerHelperClient.PendingRiderApproval> pending, Set<String> connectedNodeIds) {
+                    if (ok) {
+                        preDownloadLatest = pending;
+                        preDownloadConnectedNodes = connectedNodeIds;
+                    }
                     preDownloadPollInFlight = false;
                 }
             });
         }
         List<MultiplayerHelperClient.PendingRiderApproval> latest = preDownloadLatest;
+        Set<String> liveNodes = preDownloadConnectedNodes;
         if (latest != null) {
             preDownloadLatest = null;
+            preDownloadConnectedNodes = null;
+            Set<String> greeted = new LinkedHashSet<String>();
+            for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
+                if (rp != null && rp.nodeId != null && !rp.nodeId.isEmpty()) greeted.add(rp.nodeId);
+            }
             synchronized (this) {
                 approvals.updatePreDownload(latest, activePreDownloadRequest);
+                prunePreApprovedRiders(now, liveNodes, greeted);
+            }
+        } else {
+            // Even between helper polls, expire any timed-out unjoined pre-approved riders.
+            synchronized (this) {
+                prunePreApprovedRiders(now, null, null);
             }
         }
 

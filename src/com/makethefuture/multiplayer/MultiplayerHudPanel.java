@@ -43,6 +43,26 @@ public final class MultiplayerHudPanel {
 
     public static final float PANEL_WIDTH = 736f;
     public static final float MINIMIZED_SIZE = 22f;
+
+    /** Pure: distance from the panel's right edge to the minimize/expand toggle icon center (identical in both states). */
+    public static float toggleButtonRightInset() { return MINIMIZED_SIZE * 0.5f; }
+    /** Pure: distance from the panel's top edge to the minimize/expand toggle icon center (identical in both states). */
+    public static float toggleButtonTopInset() { return MINIMIZED_SIZE * 0.5f; }
+
+    /** Pure: screen-space {centerX, centerY} of the minimize/expand toggle button for the given PanelBounds. */
+    public static float[] toggleButtonScreenCenter(PanelBounds bounds) {
+        if (bounds == null) return new float[] {0f, 0f};
+        return new float[] {
+            bounds.x + bounds.width - toggleButtonRightInset(),
+            bounds.y + bounds.height - toggleButtonTopInset()
+        };
+    }
+
+    /** Pure: hit-tests the top-right minimize/expand toggle square in panel-local coords (x from left, y from top). */
+    public static boolean hitTestMinimizeToggle(float localX, float localTopY, float panelWidth) {
+        return localX >= panelWidth - MINIMIZED_SIZE && localX <= panelWidth
+                && localTopY >= 0f && localTopY <= MINIMIZED_SIZE;
+    }
     /** 0.10.1: top summary line ("Players (N)  |  Colonies: K") above the column headings. */
     public static final float TOP_PAD = 10f;
     public static final float HEADER_HEIGHT = 26f;
@@ -1535,7 +1555,7 @@ public final class MultiplayerHudPanel {
                 menuBtnW, btnH, 0f, false);
         MpUiPrimitives.addHoverTooltip(menuBtnWrap, openMenuBtn, "Open Multiplayer window (players, room code, profile, debug bundle).", 280f);
         p.addUIElement(menuBtnWrap).inTL(menuBtnX, btnY);
-        addTooltipZone(p, lay.minBtnX, 0f, Math.max(MINIMIZED_SIZE, b.width - lay.minBtnX), HEADER_HEIGHT + COL_HEADER_HEIGHT,
+        addTooltipZone(p, b.width - MINIMIZED_SIZE, 0f, MINIMIZED_SIZE, MINIMIZED_SIZE,
                 "Minimize player list");
         y += HEADER_HEIGHT;
 
@@ -1829,7 +1849,7 @@ public final class MultiplayerHudPanel {
                     boolean insidePanel = localX >= 0f && localX <= pw && localTopY >= 0f && localTopY <= ph;
                     if (!insidePanel) continue;
 
-                    if (localX >= lay.minBtnX && localX <= pw && localTopY <= HEADER_HEIGHT + COL_HEADER_HEIGHT + 4f) {
+                    if (hitTestMinimizeToggle(localX, localTopY, pw)) {
                         e.consume();
                         MultiplayerConfig.setHudMinimized(true);
                         lastSignature = "";
@@ -1929,9 +1949,9 @@ public final class MultiplayerHudPanel {
                 }
             }
 
-            // Top-right minimize icon cleanly inset inside the inner right margin (never overlapping nine-slice border)
-            float mx = x + lay.minBtnX + lay.minBtnW * 0.5f;
-            float minCy = (y + h) - (TOP_PAD + HEADER_HEIGHT * 0.5f);
+            // Top-right minimize icon pinned at the exact same screen (x, y) anchor as the minimized expand square
+            float mx = x + w - toggleButtonRightInset();
+            float minCy = (y + h) - toggleButtonTopInset();
             MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_ARROW_UP, mx, minCy, 12f, 12f, a, new Color(153, 224, 250));
         }
     }
@@ -1965,7 +1985,9 @@ public final class MultiplayerHudPanel {
             float x = pos.getX(), y = pos.getY(), w = pos.getWidth(), h = pos.getHeight();
             float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
             MpUiPrimitives.drawNineSlicePanel(x, y, w, h, a, null);
-            MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_ARROW_DOWN, x + w * 0.5f, y + h * 0.5f,
+            float mx = x + w - toggleButtonRightInset();
+            float minCy = (y + h) - toggleButtonTopInset();
+            MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_ARROW_DOWN, mx, minCy,
                     12f, 12f, a, new Color(166, 230, 255));
         }
     }

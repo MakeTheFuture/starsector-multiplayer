@@ -259,7 +259,8 @@ pub async fn route(app: &SharedApp, req: &Request) -> (u16, Value) {
         }
         ("GET", "/host/pending-rider-approvals") | ("POST", "/host/pending-rider-approvals") => {
             let pending = app.pending_rider_approvals();
-            (200, json!({ "ok": true, "pending": pending }))
+            let connected = app.connected_guest_node_ids();
+            (200, json!({ "ok": true, "pending": pending, "connectedNodeIds": connected }))
         }
         ("POST", "/host/rider-approval-decision") => {
             let body: crate::app::RiderDecisionRequest = match serde_json::from_slice(&req.body) {

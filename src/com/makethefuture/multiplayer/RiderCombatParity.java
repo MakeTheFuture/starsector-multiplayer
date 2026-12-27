@@ -104,6 +104,7 @@ public final class RiderCombatParity {
         reinforcementInbox.clear();
         seenReinforcementRequests.clear();
         hostRiderSpawns.clear();
+        hostRiderHeldInReserve.clear();
         announcedPilots.clear();
         defaultPilotByShip.clear();
         riderOrderSeqSeen.clear();
@@ -195,6 +196,8 @@ public final class RiderCombatParity {
     public static final String HOST_DEPLOY_LINE_KEY = "*";
     /** memberId (or "*") -> {x, y, facing} synced from Host's deploy screen for the current battle. */
     private final Map<String, float[]> hostRiderSpawns = new LinkedHashMap<String, float[]>();
+    /** memberIds of Rider ships the Host chose to keep in reserve for this battle. */
+    private final Set<String> hostRiderHeldInReserve = new LinkedHashSet<String>();
 
     /**
      * Pure: true when a rider's own ship should be moved to the bottom deployment edge. Only during the
@@ -214,11 +217,74 @@ public final class RiderCombatParity {
         return -halfH + margin;
     }
 
+    /**
+     * Pure: vanilla CombatFleetManager.deploy bottom-edge formation position for side 0.
+     * Spawns below the bottom edge at -mapHeight/2 - (hullCollisionRadius + 500) - row * 1000,
+     * arranged in rows of 5 spaced 1,000 units apart horizontally (each extra row farther outside).
+     */
+    public static float[] vanillaBottomEdgeSpawnPosition(float mapHeight, float shipCollisionRadius, int formationIndex) {
+        float h = (Float.isFinite(mapHeight) && mapHeight > 0f) ? mapHeight : 12000f;
+        float r = (Float.isFinite(shipCollisionRadius) && shipCollisionRadius > 0f) ? shipCollisionRadius : 100f;
+        int idx = Math.max(0, formationIndex);
+        int row = idx / 5;
+        int slot = idx % 5;
+        // Symmetrical horizontal spacing in rows of 5, 1,000 units apart: 0, -1000, +1000, -2000, +2000
+        int offsetIndex = slot == 0 ? 0 : ((slot % 2 == 1) ? -((slot + 1) / 2) : (slot / 2));
+        float x = offsetIndex * 1000f;
+        float y = -(h * 0.5f) - (r + 500f) - (row * 1000f);
+        return new float[] {x, y, 90f};
+    }
+
+    /**
+     * Pure: resolves the Rider's spawn target {x, y, facing}. Uses the Host's exact deploy-screen
+     * spawn position when available, otherwise vanilla bottom-edge formation — NEVER snapping onto
+     * the Host's already-deployed position + 320.
+     */
+    public static float[] resolveRiderSpawnTarget(float[] exactHostSpawn, float mapHeight,
+                                                  float shipCollisionRadius, int formationIndex) {
+        if (exactHostSpawn != null && exactHostSpawn.length >= 3
+                && Float.isFinite(exactHostSpawn[0]) && Float.isFinite(exactHostSpawn[1]) && Float.isFinite(exactHostSpawn[2])) {
+            return new float[] {exactHostSpawn[0], exactHostSpawn[1], exactHostSpawn[2]};
+        }
+        return vanillaBottomEdgeSpawnPosition(mapHeight, shipCollisionRadius, formationIndex);
+    }
+
+    /** Records whether the Host left a Rider ship in reserve for this battle. */
+    public synchronized void recordHostRiderHeldInReserve(String bId, String memberId, boolean held) {
+        if (memberId == null || memberId.isEmpty()) return;
+        if (bId != null && !bId.isEmpty() && !bId.equals(battleId)) resetForBattle(bId);
+        if (held) {
+            hostRiderHeldInReserve.add(memberId);
+            hostRiderSpawns.remove(memberId);
+        } else {
+            hostRiderHeldInReserve.remove(memberId);
+        }
+    }
+
+    /** Host side: notifies the Rider that the Host left their ship in reserve (so Rider watches live / Tab -> click ship -> X). */
+    public void sendHostRiderHeldInReserve(LiveCombatController c, MultiplayerSession session, String memberId) {
+        if (c == null || session == null || !session.isLinked() || !session.isHostSide()) return;
+        if (memberId == null || memberId.isEmpty()) return;
+        recordHostRiderHeldInReserve(c.getBattleId(), memberId, true);
+        session.send(CombatProtocol.msg(CB_RIDER_SPAWN, c.getBattleId())
+                .put("from", session.getLocalPeerId())
+                .put("mid", memberId)
+                .put("held", "1"));
+    }
+
+    /** Rider side: true when the Host chose to hold this Rider ship in reserve. */
+    public synchronized boolean isHostRiderHeldInReserve(String bId, String memberId) {
+        if (memberId == null || memberId.isEmpty()) return false;
+        if (bId != null && !bId.isEmpty() && !battleId.isEmpty() && !bId.equals(battleId)) return false;
+        return hostRiderHeldInReserve.contains(memberId);
+    }
+
     /** Records a Host-authoritative deploy position for a Rider ship (or "*" for Host deploy line). */
     public synchronized void recordHostRiderSpawn(String bId, String memberId, float x, float y, float facing) {
         if (memberId == null || memberId.isEmpty()) return;
         if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(facing)) return;
         if (bId != null && !bId.isEmpty() && !bId.equals(battleId)) resetForBattle(bId);
+        hostRiderHeldInReserve.remove(memberId);
         hostRiderSpawns.put(memberId, new float[]{x, y, facing});
     }
 
@@ -379,10 +445,17 @@ public final class RiderCombatParity {
         }
         if (CB_RIDER_SPAWN.equals(m.type)) {
             String mid = m.get("mid", "");
+            if (mid.isEmpty()) return;
+            if (m.getBool("held", false) || "1".equals(m.get("held", ""))) {
+                hostRiderHeldInReserve.add(mid);
+                hostRiderSpawns.remove(mid);
+                return;
+            }
             float x = m.getFloat("x", Float.NaN);
             float y = m.getFloat("y", Float.NaN);
             float f = m.getFloat("f", 90f);
-            if (!mid.isEmpty() && Float.isFinite(x) && Float.isFinite(y) && Float.isFinite(f)) {
+            if (Float.isFinite(x) && Float.isFinite(y) && Float.isFinite(f)) {
+                hostRiderHeldInReserve.remove(mid);
                 hostRiderSpawns.put(mid, new float[]{x, y, f});
             }
             return;

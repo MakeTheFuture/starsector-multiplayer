@@ -1067,6 +1067,25 @@ public final class MultiplayerHelperClient {
         void done(boolean ok, List<PendingRiderApproval> pending);
     }
 
+    public interface PendingApprovalsWithNodesCallback {
+        void done(boolean ok, List<PendingRiderApproval> pending, java.util.Set<String> connectedNodeIds);
+    }
+
+    /** 1.1.0: parses live helper-connected guest node IDs from /host/pending-rider-approvals. */
+    public static java.util.Set<String> parseConnectedNodeIds(String json) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<String>();
+        try {
+            JSONObject o = new JSONObject(json == null ? "" : json);
+            JSONArray arr = o.optJSONArray("connectedNodeIds");
+            if (arr == null) return out;
+            for (int i = 0; i < arr.length(); i++) {
+                String n = arr.optString(i, "").trim();
+                if (!n.isEmpty()) out.add(n);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
     public static List<PendingRiderApproval> parsePendingApprovals(String json) throws JSONException {
         List<PendingRiderApproval> out = new ArrayList<PendingRiderApproval>();
         JSONObject o = new JSONObject(json == null ? "" : json);
@@ -1084,26 +1103,37 @@ public final class MultiplayerHelperClient {
 
     /** 1.1.0: polls riders waiting for approval before the save download (GET /host/pending-rider-approvals). */
     public static void fetchPendingRiderApprovalsAsync(final PendingApprovalsCallback cb) {
+        fetchPendingRiderApprovalsAsync(new PendingApprovalsWithNodesCallback() {
+            public void done(boolean ok, List<PendingRiderApproval> pending, java.util.Set<String> connectedNodeIds) {
+                if (cb != null) cb.done(ok, pending);
+            }
+        });
+    }
+
+    /** 1.1.0: polls pending rider approvals plus live connected guest node IDs for immediate disconnect cleanup. */
+    public static void fetchPendingRiderApprovalsAsync(final PendingApprovalsWithNodesCallback cb) {
         final int port = activePort();
         try {
             extras().execute(new Runnable() {
                 public void run() {
                     boolean ok = false;
                     List<PendingRiderApproval> list = new ArrayList<PendingRiderApproval>();
+                    java.util.Set<String> connected = new java.util.LinkedHashSet<String>();
                     try {
                         Response r = request(port, "GET", "/host/pending-rider-approvals", null, READ_TIMEOUT_MS);
                         if (r.code == 200) {
                             list = parsePendingApprovals(r.body);
+                            connected = parseConnectedNodeIds(r.body);
                             ok = true;
                         }
                     } catch (Exception e) {
                         ok = false;
                     }
-                    if (cb != null) cb.done(ok, list);
+                    if (cb != null) cb.done(ok, list, connected);
                 }
             });
         } catch (RuntimeException e) {
-            if (cb != null) cb.done(false, new ArrayList<PendingRiderApproval>());
+            if (cb != null) cb.done(false, new ArrayList<PendingRiderApproval>(), new java.util.LinkedHashSet<String>());
         }
     }
 

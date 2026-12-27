@@ -36,6 +36,9 @@ pub const TUNNEL_COPY_BUFFER: usize = 16 * 1024;
 pub const MAX_SAVE_SYNC_STREAMS: usize = 16;
 /// How long the host waits for the Host player to allow or deny a rider before declining.
 pub const RIDER_APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long an approved pre-download rider may stay unjoined before the Host clears the waiting entry.
+pub const PRE_APPROVAL_JOIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// Maximum time the guest waits for the host's initial reply (including approval) before timing out.
 pub const SAVE_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -218,7 +221,11 @@ pub struct PendingRiderApproval {
 #[derive(Debug, Default)]
 struct RiderApprovalState {
     pending: Vec<PendingRiderApproval>,
+    /// Session-level approved node IDs (cleared on host stop, so returning approved riders are not asked twice).
     approved: std::collections::HashSet<String>,
+    /// Pre-approved riders currently downloading/loading the save before opening a game tunnel.
+    /// Cleared immediately on tunnel disconnect, on join, or after PRE_APPROVAL_JOIN_TIMEOUT.
+    waiting_to_join: std::collections::HashMap<String, std::time::Instant>,
     denied: std::collections::HashSet<String>,
     next_id: u64,
 }
@@ -246,14 +253,60 @@ fn clean_player_name(name: &str) -> String {
 }
 
 impl RiderApprovals {
+    fn prune_locked(s: &mut RiderApprovalState, now: std::time::Instant, timeout: std::time::Duration) {
+        s.waiting_to_join.retain(|_, approved_at| now.saturating_duration_since(*approved_at) < timeout);
+    }
+
+    pub fn prune_expired(&self) {
+        self.prune_expired_at(std::time::Instant::now(), PRE_APPROVAL_JOIN_TIMEOUT);
+    }
+
+    pub fn prune_expired_at(&self, now: std::time::Instant, timeout: std::time::Duration) {
+        if let Ok(mut s) = self.state.lock() {
+            Self::prune_locked(&mut s, now, timeout);
+        }
+    }
+
     pub fn is_approved(&self, node_id: &str) -> bool {
         self.state.lock().map(|s| s.approved.contains(node_id)).unwrap_or(false)
+    }
+
+    pub fn is_waiting_to_join(&self, node_id: &str) -> bool {
+        if let Ok(mut s) = self.state.lock() {
+            Self::prune_locked(&mut s, std::time::Instant::now(), PRE_APPROVAL_JOIN_TIMEOUT);
+            s.waiting_to_join.contains_key(node_id)
+        } else {
+            false
+        }
+    }
+
+    /// Marks a pre-approved rider as having opened a game tunnel and joined the session.
+    pub fn mark_joined(&self, node_id: &str) {
+        if let Ok(mut s) = self.state.lock() {
+            s.waiting_to_join.remove(node_id);
+        }
+    }
+
+    /// Immediately clears any pending request or waiting-to-join entry when a guest tunnel disconnects.
+    pub fn on_peer_disconnect(&self, node_id: &str) {
+        let changed = {
+            let Ok(mut s) = self.state.lock() else { return };
+            let before_p = s.pending.len();
+            s.pending.retain(|p| p.node_id != node_id);
+            let removed_pending = s.pending.len() != before_p;
+            let removed_waiting = s.waiting_to_join.remove(node_id).is_some();
+            removed_pending || removed_waiting
+        };
+        if changed {
+            self.changed.notify_waiters();
+        }
     }
 
     /// Registers a pending request unless the node is already approved.
     /// Returns None when already approved, otherwise the request id.
     pub fn begin(&self, node_id: &str, player_name: &str) -> Option<u64> {
         let mut s = self.state.lock().ok()?;
+        Self::prune_locked(&mut s, std::time::Instant::now(), PRE_APPROVAL_JOIN_TIMEOUT);
         if s.approved.contains(node_id) {
             return None;
         }
@@ -271,7 +324,12 @@ impl RiderApprovals {
     }
 
     pub fn pending(&self) -> Vec<PendingRiderApproval> {
-        self.state.lock().map(|s| s.pending.clone()).unwrap_or_default()
+        if let Ok(mut s) = self.state.lock() {
+            Self::prune_locked(&mut s, std::time::Instant::now(), PRE_APPROVAL_JOIN_TIMEOUT);
+            s.pending.clone()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Records the Host player's decision. Returns true when a pending request existed.
@@ -279,11 +337,13 @@ impl RiderApprovals {
         let node_id = node_id.trim();
         let found = {
             let Ok(mut s) = self.state.lock() else { return false };
+            Self::prune_locked(&mut s, std::time::Instant::now(), PRE_APPROVAL_JOIN_TIMEOUT);
             let before = s.pending.len();
             s.pending.retain(|p| p.node_id != node_id);
             let found = s.pending.len() != before;
             if allow {
                 s.approved.insert(node_id.to_string());
+                s.waiting_to_join.insert(node_id.to_string(), std::time::Instant::now());
                 s.denied.remove(node_id);
             } else if found {
                 s.denied.insert(node_id.to_string());
@@ -295,7 +355,8 @@ impl RiderApprovals {
     }
 
     fn current(&self, node_id: &str, request_id: u64) -> Option<RiderDecision> {
-        let s = self.state.lock().ok()?;
+        let mut s = self.state.lock().ok()?;
+        Self::prune_locked(&mut s, std::time::Instant::now(), PRE_APPROVAL_JOIN_TIMEOUT);
         if s.approved.contains(node_id) {
             return Some(RiderDecision::Allowed);
         }
@@ -337,6 +398,7 @@ impl RiderApprovals {
         if let Ok(mut s) = self.state.lock() {
             s.pending.clear();
             s.approved.clear();
+            s.waiting_to_join.clear();
             s.denied.clear();
         }
         self.changed.notify_waiters();
@@ -484,6 +546,38 @@ impl HostStats {
         }
     }
 
+    /// Returns the set of remote iroh node IDs with at least one open guest connection.
+    pub fn connected_node_ids(&self) -> Vec<String> {
+        let mut ids = std::collections::BTreeSet::new();
+        if let Ok(mut list) = self.active_conns.lock() {
+            list.retain(|c| c.close_reason().is_none());
+            for c in list.iter() {
+                ids.insert(c.remote_id().to_string());
+            }
+        }
+        ids.into_iter().collect()
+    }
+
+    /// Called when a guest QUIC connection closes; cleans up pending/unjoined pre-approvals immediately
+    /// if no other live connection remains for that guest.
+    pub fn on_peer_disconnected(&self, remote_id: &str, closed: &Connection) {
+        let still_connected = if let Ok(mut list) = self.active_conns.lock() {
+            list.retain(|c| c.stable_id() != closed.stable_id() && c.close_reason().is_none());
+            list.iter().any(|c| c.remote_id().to_string() == remote_id)
+        } else {
+            false
+        };
+        if !still_connected {
+            let was_waiting = self.rider_approvals.is_waiting_to_join(remote_id);
+            self.rider_approvals.on_peer_disconnect(remote_id);
+            if was_waiting
+                && let Ok(mut map) = self.admitted_peers.lock()
+            {
+                map.remove(remote_id);
+            }
+        }
+    }
+
     pub fn live_conn_count(&self) -> u32 {
         if let Ok(mut list) = self.active_conns.lock() {
             list.retain(|c| c.close_reason().is_none());
@@ -566,6 +660,7 @@ impl ProtocolHandler for HostProtocol {
                 }
             });
         }
+        self.stats.on_peer_disconnected(&remote_id, &conn);
         Ok(())
     }
 }
@@ -647,6 +742,7 @@ impl HostProtocol {
                     return Ok(());
                 }
                 let _slot = TunnelSlot { stats: self.stats.clone(), peer: remote_id.to_string() };
+                self.stats.rider_approvals.mark_joined(remote_id);
                 let target = format!("127.0.0.1:{}", self.game_port);
                 let tcp = match TcpStream::connect(&target).await {
                     Ok(t) => t,
@@ -1226,5 +1322,43 @@ mod packet_loss_tests {
         assert_eq!(tr.record(300, 5), 0.0);
         // Counter reset (new connection): recomputes fresh
         assert!((tr.record(50, 2) - 4.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn rider_approvals_clears_pending_and_unjoined_approved_on_disconnect() {
+        let ra = RiderApprovals::default();
+        // Pending request is withdrawn immediately on disconnect
+        let req = ra.begin("guest-pending", "Pending").expect("pending req");
+        assert_eq!(ra.pending().len(), 1);
+        ra.on_peer_disconnect("guest-pending");
+        assert!(ra.pending().is_empty());
+        assert_eq!(ra.current("guest-pending", req), Some(RiderDecision::Denied));
+
+        // Approved but unjoined guest's waiting-to-join entry is cleared immediately on disconnect
+        let _ = ra.begin("guest-unjoined", "Unjoined");
+        assert!(ra.decide("guest-unjoined", true));
+        assert!(ra.is_waiting_to_join("guest-unjoined"));
+        ra.on_peer_disconnect("guest-unjoined");
+        assert!(!ra.is_waiting_to_join("guest-unjoined"));
+
+        // Approved and joined guest clears waiting-to-join on join and keeps session approval across reconnect
+        let _ = ra.begin("guest-joined", "Joined");
+        assert!(ra.decide("guest-joined", true));
+        assert!(ra.is_waiting_to_join("guest-joined"));
+        ra.mark_joined("guest-joined");
+        assert!(!ra.is_waiting_to_join("guest-joined"));
+        ra.on_peer_disconnect("guest-joined");
+        assert!(ra.is_approved("guest-joined"));
+    }
+
+    #[test]
+    fn rider_approvals_expires_unjoined_pre_approval_after_timeout() {
+        let ra = RiderApprovals::default();
+        let _ = ra.begin("guest-slow", "Slow");
+        assert!(ra.decide("guest-slow", true));
+        assert!(ra.is_waiting_to_join("guest-slow"));
+        let future = std::time::Instant::now() + PRE_APPROVAL_JOIN_TIMEOUT + std::time::Duration::from_secs(1);
+        ra.prune_expired_at(future, PRE_APPROVAL_JOIN_TIMEOUT);
+        assert!(!ra.is_waiting_to_join("guest-slow"));
     }
 }
