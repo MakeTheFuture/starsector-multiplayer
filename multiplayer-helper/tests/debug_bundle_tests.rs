@@ -190,3 +190,30 @@ fn oversized_logs_are_bounded_to_their_tail() {
     assert!(log.contains("TAIL-MARKER-END") && !log.contains("HEAD-MARKER-START"));
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn forensics_timeline_is_included_scrubbed_and_size_bounded() {
+    let root = tmp("forensics");
+    let src = fixture(&root);
+    let timeline = format!(
+        "{{\"format\":\"mp-forensics-v1\",\"capacity\":512,\"totalRecorded\":1,\"retained\":1,\"exportedAtMs\":1234}}\n         {{\"seq\":1,\"tsMs\":1234,\"kind\":\"PACKET\",\"dir\":\"OUT\",\"type\":\"HELLO\",\"peer\":\"host\",\"epoch\":0,\"detail\":\"password={PW} token={TOKEN} serial={SERIAL}\"}}"
+    );
+    let out = bundle::create_bundle_with_forensics(&src, "Play mode: Host\n", Some(&timeline), None)
+        .expect("bundle with forensics created");
+    let e = entries(&out);
+    let ft_bytes = &e
+        .iter()
+        .find(|(n, _)| n == bundle::FORENSICS_ENTRY_NAME)
+        .expect("forensics-timeline.jsonl entry present")
+        .1;
+    let ft_text = String::from_utf8_lossy(ft_bytes);
+    assert!(ft_text.contains("mp-forensics-v1"), "header preserved");
+    for s in [PW, TOKEN, SERIAL] {
+        assert!(!ft_text.contains(s), "secret {s} must be scrubbed from forensics-timeline.jsonl");
+    }
+
+    let oversized = "x".repeat(bundle::MAX_FORENSICS_BYTES + 1);
+    let rejected = bundle::create_bundle_with_forensics(&src, "Play mode: Host\n", Some(&oversized), None);
+    assert!(rejected.is_err(), "oversized forensics timeline must be rejected");
+    let _ = fs::remove_dir_all(&root);
+}

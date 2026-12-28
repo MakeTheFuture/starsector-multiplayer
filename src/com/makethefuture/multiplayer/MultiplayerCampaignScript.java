@@ -270,11 +270,17 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
                         + " partnerMs=" + tPartnerMs + " speedMs=" + tHudSpeedMs
                         + " peers=" + session.getRemotePeers().size()
                         + " ff=" + CampaignSpeedAndPauseController.get().isSpeedUpActive());
+                if (totalTickMs >= 250L) {
+                    CrashForensicsRecorder.get().recordWarning("watchdog_slow_tick",
+                            "totalMs=" + totalTickMs + " partnerMs=" + tPartnerMs
+                            + " speedMs=" + tHudSpeedMs + " peers=" + session.getRemotePeers().size());
+                }
             }
             MultiplayerChatUI.tick();
             updateBanner(sector, session);
         } catch (RuntimeException e) {
             log.error("Multiplayer: error in campaign loop", e);
+            CrashForensicsRecorder.get().recordCriticalError("campaign_loop_exception", e, true);
         }
     }
 

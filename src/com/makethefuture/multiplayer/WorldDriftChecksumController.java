@@ -201,6 +201,12 @@ public final class WorldDriftChecksumController {
                     log.warn("Multiplayer: world drift detected in " + locId + " (authority " + m.get("sum", "")
                             + " vs local " + local + ", objects " + m.getInt("ne", -1) + ", NPC fleets "
                             + m.getInt("nn", -1) + "); requesting resync");
+                    CrashForensicsRecorder.get().recordWarning("world_drift",
+                            "loc=" + locId + " auth=" + m.get("sum", "") + " local=" + local
+                            + " mismatches=" + mismatches);
+                    if (mismatches >= 3) {
+                        CrashForensicsRecorder.get().maybeTriggerAutoDump("world_drift");
+                    }
                 }
                 CustomEntitySyncController.get().markCommanderDirty();
                 CustomEntitySyncController.get().requestResync(locId);

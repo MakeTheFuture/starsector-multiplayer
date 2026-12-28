@@ -94,9 +94,16 @@ public final class MultiplayerHelperClient {
         void done(boolean ok, String pathOrMessage);
     }
 
-    /** M4.4: Asks the local Helper to write a sanitized debug bundle and reports the saved path. */
+    /** M4.4: Asks the local Helper to write a sanitized debug bundle (including 1.1.0 Crash Forensics) and reports the saved path. */
     public static void saveDebugBundleAsync(final String sessionSummary, final DebugBundleCallback callback) {
+        saveDebugBundleAsync(sessionSummary, CrashForensicsRecorder.get().exportJsonl(), null, callback);
+    }
+
+    /** 1.1.0: Asks the local Helper to write a sanitized debug bundle with an explicit forensics timeline and optional output filename. */
+    public static void saveDebugBundleAsync(final String sessionSummary, final String forensicsTimeline,
+                                            final String outputName, final DebugBundleCallback callback) {
         final String summary = sessionSummary == null ? "" : sessionSummary;
+        final String timeline = forensicsTimeline == null ? "" : forensicsTimeline;
         extras().submit(new Runnable() {
             public void run() {
                 boolean ok = false;
@@ -104,6 +111,8 @@ public final class MultiplayerHelperClient {
                 try {
                     JSONObject o = new JSONObject();
                     o.put("sessionSummary", summary);
+                    if (!timeline.isEmpty()) o.put("forensicsTimeline", timeline);
+                    if (outputName != null && !outputName.isEmpty()) o.put("outputName", outputName);
                     Response r = request(MultiplayerConfig.get().helperPort, "POST", "/debug/bundle", o.toString(), 30 * 1000);
                     JSONObject body = new JSONObject(r.body == null || r.body.isEmpty() ? "{}" : r.body);
                     String path = body.optString("path", "");

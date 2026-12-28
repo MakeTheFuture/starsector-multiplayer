@@ -381,6 +381,16 @@ pub async fn route(app: &SharedApp, req: &Request) -> (u16, Value) {
             if summary.len() > 64 * 1024 {
                 return err(400, "The session summary is too large");
             }
+            let forensics = match body.get("forensicsTimeline") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(s)) => {
+                    if s.len() > crate::bundle::MAX_FORENSICS_BYTES {
+                        return err(400, "The forensics timeline is too large");
+                    }
+                    Some(s.clone())
+                }
+                Some(_) => return err(400, "The forensics timeline must be text"),
+            };
             let output_name = match body.get("outputName") {
                 None | Some(serde_json::Value::Null) => None,
                 Some(serde_json::Value::String(s)) => Some(s.clone()),
@@ -411,7 +421,7 @@ pub async fn route(app: &SharedApp, req: &Request) -> (u16, Value) {
                 let loss_label = st.packet_loss_pct.map(|l| format!("{l:.1}%")).unwrap_or_else(|| "--".into());
                 summary.push_str(&format!("Connection: {path_label} | Ping: {ping_label} | Packet loss: {loss_label}\n"));
             }
-            match tokio::task::spawn_blocking(move || crate::bundle::create_bundle(&sources, &summary, output_name.as_deref())).await {
+            match tokio::task::spawn_blocking(move || crate::bundle::create_bundle_with_forensics(&sources, &summary, forensics.as_deref(), output_name.as_deref())).await {
                 Ok(Ok(path)) => {
                     tracing::info!("debug bundle saved: {}", path.display());
                     (200, json!({ "ok": true, "path": path.to_string_lossy() }))

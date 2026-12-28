@@ -743,6 +743,7 @@ public final class LiveCombatController {
         recomputeDpBudgets(null);
         phase = Phase.HOSTING_COOP;
         phaseSinceMs = now;
+        CrashForensicsRecorder.get().recordCombatPhase(phase.name(), battleId, participants.size(), "announce_coop");
         lastCoopReannounceMs = now;
         sendCoopInviteMessage(out, false);
         return true;
@@ -842,6 +843,7 @@ public final class LiveCombatController {
         clearAttribution();
         phase = Phase.IN_BATTLE;
         phaseSinceMs = now;
+        CrashForensicsRecorder.get().recordCombatPhase(phase.name(), battleId, participants.size(), "start_battle");
         battleEnteredMs = now;
         lastShipsMsByPeer.clear();
         partnerLeft = false;
@@ -926,12 +928,14 @@ public final class LiveCombatController {
             }
             if (isPvp()) {
                 phase = Phase.PVP_RECEIVED;
+            CrashForensicsRecorder.get().recordCombatPhase(phase.name(), battleId, participants.size(), "pvp_invite");
                 String challenger = m.get("name", "");
                 if (challenger.isEmpty()) challenger = peerName(inviterPeerId);
                 note(challenger + " challenged you to a " + (isSimulatedPvp() ? "Simulated PvP Battle" : "Real PvP Battle")
                         + ". Click their fleet to accept or decline.");
             } else {
                 phase = Phase.CAN_JOIN;
+            CrashForensicsRecorder.get().recordCombatPhase(phase.name(), battleId, participants.size(), "coop_invite");
                 if (!id.equals(lastNotifiedCoopBattleId)) {
                     lastNotifiedCoopBattleId = id;
                     String fighter = m.get("name", "");

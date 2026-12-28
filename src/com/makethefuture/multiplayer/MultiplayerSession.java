@@ -2044,6 +2044,7 @@ public final class MultiplayerSession {
     /** Broadcasts a message to all greeted peers on Host (excluding exceptPeerId), or sends to Host on Joiner. */
     synchronized void broadcast(MultiplayerMessage m, String exceptPeerId) {
         if (m == null) return;
+        CrashForensicsRecorder.get().recordPacket("OUT", isHostSide() ? "broadcast" : HOST_PEER_ID, m);
         if (isHostSide()) {
             for (PeerConn p : peers.values()) {
                 if (exceptPeerId != null && exceptPeerId.equals(p.id)) continue;
@@ -2080,6 +2081,7 @@ public final class MultiplayerSession {
             broadcast(m, null);
             return;
         }
+        CrashForensicsRecorder.get().recordPacket("OUT", targetPeerId, m);
         if (isHostSide()) {
             PeerConn target = peers.get(targetPeerId);
             if (target != null && target.greeted && target.transport != null && target.transport.isOpen()) {
@@ -2115,6 +2117,12 @@ public final class MultiplayerSession {
                 m.put("peer", HOST_PEER_ID);
                 synchronized (this) { recomputeRegionsLocked(System.currentTimeMillis()); }
             }
+            CrashForensicsRecorder.get().recordFleetSnapshot(
+                    localLocationId,
+                    m.getBool("paused", false),
+                    localX, localY,
+                    m.getFloat("vx", 0f), m.getFloat("vy", 0f),
+                    localShips);
         }
         send(m);
     }

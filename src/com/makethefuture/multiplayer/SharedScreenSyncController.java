@@ -360,6 +360,8 @@ public final class SharedScreenSyncController {
             if (closed != null) {
                 sendToRidersOnly(session, activeRiders, closed.toMessage());
             }
+            CrashForensicsRecorder.get().recordScreenTransition("DIALOGUE_CLOSED",
+                    closed != null ? closed.epoch : 0, "NONE", "host");
         }
 
         // Notify riders of active sub-second screen updates when Host has a shared tab open
@@ -376,6 +378,8 @@ public final class SharedScreenSyncController {
                     openMarketId, openSubmarketId);
             if (marketChanged && activeSub != null) {
                 log.debug("Multiplayer: Host active shared market -> " + openMarketId + "/" + openSubmarketId);
+                CrashForensicsRecorder.get().recordScreenTransition("MARKET", 0, "SUBMARKET",
+                        openMarketId + "/" + openSubmarketId);
             }
         } else if (hostTab == CoreUITabId.OUTPOSTS) {
             broadcastSurfaceDelta(session, Surface.COLONY, "", "");
@@ -643,6 +647,12 @@ public final class SharedScreenSyncController {
                             activeRiderDialogPlugin = new RiderMirroredDialogPlugin(snap);
                             SectorEntityToken target = resolveDialogTarget(sector, snap);
                             boolean shown = ui.showInteractionDialog(activeRiderDialogPlugin, target);
+            if (shown && latestRiderSnapshot != null) {
+                CrashForensicsRecorder.get().recordScreenTransition("RIDER_DIALOGUE",
+                        latestRiderSnapshot.epoch,
+                        latestRiderSnapshot.getVisualKind(),
+                        "market=" + (latestRiderSnapshot.marketId != null ? latestRiderSnapshot.marketId : ""));
+            }
                             if (shown) {
                                 pendingRiderDialogRetry = false;
                                 screenGuard.setInMirroredDialogue(true);

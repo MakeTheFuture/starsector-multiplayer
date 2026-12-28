@@ -28,6 +28,7 @@ final class SessionMessageRouter {
 
     /** Unified Host-side handler for EVERY connected peer (Players 2..8 identical). Returns true if roster changed. */
     boolean handleHostMessage(MultiplayerSession.PeerConn from, MultiplayerMessage m, long now) {
+        CrashForensicsRecorder.get().recordPacket("IN", from != null ? from.id : "", m);
         String type = m.type;
         if (handshakeRoutes.isHostHandshakeMessage(type)) {
             return handshakeRoutes.handleHost(from, m, type, now);
@@ -60,6 +61,7 @@ final class SessionMessageRouter {
     }
 
     void handleJoinerMessage(MultiplayerMessage m, long now) {
+        CrashForensicsRecorder.get().recordPacket("IN", MultiplayerSession.HOST_PEER_ID, m);
         String type = m.type;
         if (handshakeRoutes.handleJoiner(m, type, now)) return;
         if (!SessionAuthorityPolicy.isLinkedJoiner(session.state)) return;

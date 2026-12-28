@@ -15,6 +15,10 @@ use zip::{CompressionMethod, ZipWriter};
 
 /// Largest amount of any single log copied into the bundle (the newest part is kept).
 pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+/// Largest Crash Forensics JSONL payload accepted into a debug bundle.
+pub const MAX_FORENSICS_BYTES: usize = 512 * 1024;
+/// File name inside the debug bundle zip for the 1.1.0 Crash Forensics timeline.
+pub const FORENSICS_ENTRY_NAME: &str = "forensics-timeline.jsonl";
 /// Folder (inside the Starsector folder) where bundles are saved.
 pub const BUNDLE_DIR_NAME: &str = "multiplayer-debug-bundles";
 const REDACTED: &str = "[removed]";
@@ -250,8 +254,23 @@ fn recent_events(log: &str) -> Vec<String> {
     v
 }
 
-/// Builds the bundle and returns the saved .zip path.
+/// Builds the bundle (without a forensics timeline) and returns the saved .zip path.
 pub fn create_bundle(src: &BundleSources, session_summary: &str, output_name: Option<&str>) -> Result<PathBuf, String> {
+    create_bundle_with_forensics(src, session_summary, None, output_name)
+}
+
+/// Builds the bundle (optionally including forensics-timeline.jsonl) and returns the saved .zip path.
+pub fn create_bundle_with_forensics(
+    src: &BundleSources,
+    session_summary: &str,
+    forensics_timeline: Option<&str>,
+    output_name: Option<&str>,
+) -> Result<PathBuf, String> {
+    if let Some(ft) = forensics_timeline
+        && ft.len() > MAX_FORENSICS_BYTES
+    {
+        return Err("The forensics timeline is too large".to_string());
+    }
     if let Some(n) = output_name
         && !valid_output_name(n)
     {
@@ -321,6 +340,14 @@ pub fn create_bundle(src: &BundleSources, session_summary: &str, output_name: Op
     }
     summary.push_str("\nRoom passwords, private keys, login tokens and the Starsector serial key are removed from this bundle automatically.\n");
     entries.push(("session-summary.txt".to_string(), summary));
+    if let Some(ft) = forensics_timeline {
+        let trimmed = ft.trim();
+        if !trimmed.is_empty() {
+            let mut body = trimmed.to_string();
+            body.push('\n');
+            entries.push((FORENSICS_ENTRY_NAME.to_string(), body));
+        }
+    }
 
     let tmp = dir.join(format!(".{name}.part"));
     let file = fs::File::create(&tmp).map_err(|e| format!("Could not write the debug bundle: {e}"))?;
