@@ -30,6 +30,17 @@ final class SessionWorldRoutes {
                     || MultiplayerSession.HOST_PEER_ID.equals(from.id)) return true;
             MissionFlagFilter.stamp(m, from.id);
         }
+        if (com.makethefuture.multiplayer.net.MarketStockProtocol.handles(type)) {
+            if (com.makethefuture.multiplayer.net.MarketStockProtocol.REQUEST.equals(type)
+                    && from != null && from.id != null && !from.id.isEmpty()
+                    && !MultiplayerSession.HOST_PEER_ID.equals(from.id) && !from.spectator) {
+                m.put("peer", from.id);
+                MultiplayerSession.enqueueBounded(session.marketEconomyQueue, m, 400);
+            } else {
+                MultiplayerSession.log.warn("Multiplayer [SECURITY]: dropped unauthorized market stock message " + type);
+            }
+            return true;
+        }
         if (MissionFlagFilter.handles(type)) {
             m = MissionFlagFilter.filter(Global.getSector(), session, m);
             if (m == null) return true;
@@ -86,6 +97,13 @@ final class SessionWorldRoutes {
             session.broadcast(m, from.id);
             return true;
         } else if (MarketEconomyProtocol.isMarketEconomyMessage(type)) {
+            if (MarketEconomyProtocol.MKT_TX.equals(type)) {
+                // Shared-market trades go only to the Host, which publishes the resulting stock.
+                // Guests never send private-storage or rider-storage transactions as MKT_TX.
+                m.put("peer", from.id);
+                MultiplayerSession.enqueueBounded(session.marketEconomyQueue, m, 400);
+                return true;
+            }
             MultiplayerSession.enqueueBounded(session.marketEconomyQueue, m, 400);
             session.broadcast(m, from.id);
             return true;
@@ -141,6 +159,12 @@ final class SessionWorldRoutes {
 
     /** Handles Joiner-side world/campaign sync packets. Returns true if handled. */
     boolean handleJoiner(MultiplayerMessage m, String type) {
+        if (com.makethefuture.multiplayer.net.MarketStockProtocol.handles(type)) {
+            if (com.makethefuture.multiplayer.net.MarketStockProtocol.SNAPSHOT.equals(type)) {
+                MultiplayerSession.enqueueBounded(session.marketEconomyQueue, m, 400);
+            }
+            return true;
+        }
         if (MissionFlagFilter.handles(type)) {
             m = MissionFlagFilter.filter(Global.getSector(), session, m);
             if (m == null) return true;

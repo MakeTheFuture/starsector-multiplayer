@@ -23,6 +23,8 @@ All notable changes to **Multiplayer** for Starsector 0.98.5a-RC10.
 
 ### Storage & security
 
+- **Consistent market stock:** every player now sees the same commodities, weapons, fighters and ships when opening a market or refit screen, and markets update for everyone after a trade. Personal storage at other factions' markets is kept private.
+
 - **Organized runtime folders:** relocated logs, save backups, debug bundles, and saved guest fleets under `saves/common/Multiplayer/`.
 - **Hardened local helper endpoints:** added Host-only and strict peer-ID validation to `/host/unblock` and full CSRF/path-traversal/secret-scrubbing checks on `/debug/bundle`.
 

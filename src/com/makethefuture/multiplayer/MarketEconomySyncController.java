@@ -58,7 +58,8 @@ import com.fs.starfarer.api.fleet.FleetMemberType;
  *  - Periodically diffs all non-hidden markets (and handles colony founding/decivilization/disruption)
  *    with echo suppression and authority/last-writer-wins conflict resolution.
  */
-public final class MarketEconomySyncController implements ColonyInteractionListener, EconomyTickListener {
+public final class MarketEconomySyncController implements ColonyInteractionListener, EconomyTickListener,
+        com.fs.starfarer.api.campaign.listeners.SubmarketUpdateListener {
     private static final Logger log = Global.getLogger(MarketEconomySyncController.class);
     private static final MarketEconomySyncController INSTANCE = new MarketEconomySyncController();
 
@@ -69,6 +70,7 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
     public static MarketEconomySyncController get() { return INSTANCE; }
 
     private final TxDedupGuard txDedup = new TxDedupGuard();
+    private MarketStockSync stock = new MarketStockSync();
     private final ColonyDiffTracker colonyTracker = new ColonyDiffTracker();
     private final Set<String> modifiedMarkets = new LinkedHashSet<String>();
     /** 0.9.0: Previously active in-economy markets (marketId -> planetEntityId) to detect decivilization. */
@@ -92,6 +94,7 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
     public void resetAll() {
         clearStatMods();
         txDedup.clear();
+        stock.reset();
         colonyTracker.reset();
         wasLinked = false;
         saving = false;
@@ -179,12 +182,34 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
 
     @Override
     public void reportPlayerOpenedMarket(MarketAPI market) {
-        // No-op; we sync on transactions and market close.
+        // Stock is requested after vanilla has updated the submarket cargo.
     }
 
     @Override
     public void reportPlayerOpenedMarketAndCargoUpdated(MarketAPI market) {
-        // No-op.
+        MultiplayerSession session = MultiplayerSession.get();
+        if (saving || applyingRemote || market == null || session == null || !session.isLinked()) return;
+        try {
+            stock.opened(Global.getSector(), session, market);
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: error syncing market stock on open", e);
+        }
+    }
+
+    /** Vanilla calls this after updating each submarket for trade, fleet and refit screens. */
+    @Override
+    public void reportSubmarketCargoAndShipsUpdated(SubmarketAPI sub) {
+        MultiplayerSession session = MultiplayerSession.get();
+        if (saving || applyingRemote || sub == null || session == null || !session.isLinked()) return;
+        try {
+            stock.submarketUpdated(Global.getSector(), session, sub);
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: error syncing submarket stock", e);
+        }
+    }
+
+    void hostStockChanged(SectorAPI sector, MultiplayerSession session, String marketId, String submarketId) {
+        if (!saving) stock.changed(sector, session, marketId, submarketId);
     }
 
     @Override
@@ -257,6 +282,10 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
             }
 
             if (!ev.isEmpty()) {
+                if (MarketStockSync.isShared(Global.getSector(), market, sub)) {
+                    stock.localTransaction(Global.getSector(), session, tx, ev);
+                    return;
+                }
                 if (sharedVault) {
                     VaultEvent v = new VaultEvent();
                     v.tx.originPeerId = ev.originPeerId;
@@ -300,9 +329,15 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
         }
 
         List<MultiplayerMessage> incoming = session.drainMarketEconomyUpdates();
+        Set<String> handledRequests = new LinkedHashSet<String>();
         for (MultiplayerMessage msg : incoming) {
+            if (msg != null && com.makethefuture.multiplayer.net.MarketStockProtocol.REQUEST.equals(msg.type)) {
+                String k = msg.get("peer", "") + "|" + msg.get("mid", "");
+                if (!handledRequests.add(k)) continue;
+            }
             handleIncoming(sector, session, msg);
         }
+        stock.advance(amount, sector, session);
 
         float dt = amount > 0f ? amount : 0.016f;
         colonyTimer += dt;
@@ -320,6 +355,7 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
         if (session.isHostSide() && !all.isEmpty()) {
             sendColoniesChunked(session, all);
         }
+        if (session.isHostSide()) stock.newPeer(sector, session);
     }
 
     private void pollColonies(SectorAPI sector, MultiplayerSession session) {
@@ -352,7 +388,18 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
         String localId = localPeerId(session);
         applyingRemote = true;
         try {
-            if (MarketEconomyProtocol.MKT_TX.equals(msg.type)) {
+            if (com.makethefuture.multiplayer.net.MarketStockProtocol.handles(msg.type)) {
+                stock.handle(sector, session, msg);
+            } else if (MarketEconomyProtocol.MKT_TX.equals(msg.type)) {
+                if (MarketStockSync.isShared(sector, msg.get("mid"), msg.get("smid"))) {
+                    if (session.isHostSide()) stock.hostTransaction(sector, session, msg);
+                    else log.warn("Multiplayer [SECURITY]: ignored relayed market transaction; Host snapshots own shared stock");
+                    return;
+                }
+                if (session.isHostSide()) {
+                    stock.hostTransaction(sector, session, msg);
+                    return;
+                }
                 MarketTxEvent ev = MarketEconomyProtocol.parseMarketTx(msg);
                 boolean riderStorage = RiderFleetController.get().isLocalRider() && msg.getInt("riderStorage", 0) != 0;
                 boolean unlockStorage = riderStorage && msg.getInt("storageUnlocked", 0) != 0;

@@ -217,6 +217,8 @@ public final class SharedScreenSyncController {
                 session.sendTo(peer, res.toMessage());
                 if (res.accepted) {
                     applyArbitratedMarketResultToHost(sector, validatedReq, res);
+                    MarketEconomySyncController.get().hostStockChanged(sector, session,
+                            validatedReq.marketId, validatedReq.submarketId);
                     SharedFleetMirrorController.get().syncSharedFleetAfterMarketTrade(sector, session);
                     broadcastSurfaceDelta(session, Surface.MARKET_TRADE, req.marketId, req.submarketId);
                     broadcastSurfaceDelta(session, Surface.CARGO, "", "");

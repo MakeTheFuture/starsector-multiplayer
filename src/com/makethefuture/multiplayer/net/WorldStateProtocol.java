@@ -14,8 +14,8 @@ import java.util.Set;
  *  - Planet Surveys (SURVEY_SYNC): two-way, higher survey level wins (never downgrades).
  *  - Markets & Colonies (MARKET_STATE): ownership, size, stability, tariff, industries/buildings,
  *    AI cores, special items, improvements, disruption.
- *  - Submarket Cargo & Colony Storage (STOCK_SYNC, STOCK_DELTA): authoritative snapshots +
- *    two-way trade/storage deltas (including Officer market purchases/sales and colony storage).
+ *  - Colony Storage (STOCK_SYNC, STOCK_DELTA): shared colony vault snapshots and deltas.
+ *    Shared trade submarkets use MarketStockProtocol instead.
  *  - Missions, Bounties & Story Progress (STORY_FLAGS, INTEL_SYNC): non-transient sector memory
  *    progression flags and completed bounty/mission intel sync.
  */

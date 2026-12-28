@@ -284,6 +284,7 @@ public final class WorldStateSyncController {
                     applyMarketState(sector, ms);
                 }
             } else if (WorldStateProtocol.STOCK_SYNC.equals(msg.type)) {
+                if (MarketStockSync.excludesLegacy(sector, msg.get("mk", ""), msg.get("sm", ""))) return;
                 if (isCommander) return; // Commander is authoritative for full stock snapshots.
                 String mk = msg.get("mk", "");
                 String sm = msg.get("sm", "");
@@ -293,6 +294,7 @@ public final class WorldStateSyncController {
             } else if (WorldStateProtocol.STOCK_DELTA.equals(msg.type)) {
                 String mk = msg.get("mk", "");
                 String sm = msg.get("sm", "");
+                if (MarketStockSync.excludesLegacy(sector, mk, sm)) return;
                 String txId = msg.get("tx", "");
                 List<StockEntry> deltas = WorldStateProtocol.decodeStock(msg.get("d", ""));
                 if (!deltas.isEmpty()) {
@@ -778,6 +780,7 @@ public final class WorldStateSyncController {
                 if (subs == null) continue;
                 for (SubmarketAPI sm : subs) {
                     if (sm == null || sm.getSpecId() == null) continue;
+                    if (MarketStockSync.excludesLegacy(sector, m, sm)) continue;
                     CargoAPI cargo = sm.getCargoNullOk();
                     if (cargo == null) continue;
                     List<StockEntry> cur = readStock(cargo);
@@ -805,6 +808,7 @@ public final class WorldStateSyncController {
         if (subs == null) return;
         for (SubmarketAPI sm : subs) {
             if (sm == null || sm.getSpecId() == null) continue;
+            if (MarketStockSync.excludesLegacy(Global.getSector(), m, sm)) continue;
             CargoAPI cargo = sm.getCargoNullOk();
             if (cargo == null) continue;
             List<StockEntry> cur = readStock(cargo);
