@@ -4,6 +4,28 @@ All notable changes to **Multiplayer** for Starsector 0.98.5a-RC10.
 
 ## 1.1.0
 
+### New features
+
+- **Live Read-Only Spectator Mode:** join any running session as a read-only spectator from the Join screen or fleet setup dialog to watch the Host's campaign, dialogues, and battles live without modifying fleets, cargo, markets, or missions. Spectators appear with a muted `Spectating` status in the Players panel.
+- **Dynamic starter fleet presets:** joining players who start a fresh fleet can choose from starter fleet presets generated dynamically from their installed ships.
+- **Scrollable Import from Save picker:** players with many saves can now scroll cleanly through their full save list when importing a fleet into a friend's Sector.
+- **Paired helper-and-game launchers & per-window profiles:** added one-click launchers that start both the Multiplayer Helper and Starsector together (for up to four windows on one PC), with separate per-window profiles so extra windows do not overwrite each other's settings.
+- **Crash Forensics & Debug Bundle timeline:** **Save Debug Bundle** now packs a rolling, secret-scrubbed timeline of recent session, screen, and battle events alongside logs and mod lists so bug reports can be diagnosed quickly.
+
+### Battles & campaign
+
+- **Directional armor & multi-module parity:** mirrored ships and multi-module capitals/stations now sync exact directional armor grids, weapon ammo, EMP disables, flux/venting, and fighter launch bays without smearing damage across the hull.
+- **Cargo pod orbits:** dropped cargo pods orbit planets and stars smoothly under Host authority instead of jittering or drifting out of sync.
+- **No more 1-HP combat husks:** fixed ships occasionally surviving at 1 HP on another player's screen at battle exit, and flushed final ship states cleanly when leaving combat early.
+- **Mission & storyline isolation:** the Host leads storyline and Galatia Academy missions while Own-Fleet teammates follow read-only storyline Intel cards and run independent personal contracts without duplicate rewards.
+- **Ride-Along captain lock:** Host and other human players' captains are now locked in the Ride-Along Fleet screen using Starsector's native unremovable captain lock, preventing accidental reassignment and live sync flicker loops while keeping full Host reassignment authority.
+- **Players HUD & UI polish:** cleaner Supplies column spacing, wider Join password input, colored dialogue vote tags with Comm Directory mirroring, and smoother post-battle summaries.
+
+### Storage & security
+
+- **Organized runtime folders:** relocated logs, save backups, debug bundles, and saved guest fleets under `saves/common/Multiplayer/`.
+- **Hardened local helper endpoints:** added Host-only and strict peer-ID validation to `/host/unblock` and full CSRF/path-traversal/secret-scrubbing checks on `/debug/bundle`.
+
 ### License
 
 - Switched the entire mod (all Java and Rust code, assets, and APIs) to **GNU AGPLv3** (`AGPL-3.0-or-later`, Copyright (c) 2026 MakeTheFuture) with a **Section 7 Starsector Linking Exception** allowing linking with Starsector and allowing other Starsector mods to call `MultiplayerSyncAPI`.
@@ -96,17 +118,3 @@ The first public release of Multiplayer.
 - Live co-op and PvP battles, top-right Player List, following across star systems, optional LunaLib.
 
 ## 0.5.0
-
-- Partner menu and trading, Guest starting fleet choice, hyperspace sync, shared faction standing, markets, colonies, surveys and missions.
-
-## 0.4.0 - 0.4.1
-
-- Renamed from Co-op Fleets to Multiplayer, shared campaign objects and debris, mirrored fleet abilities, Guest battles against shared NPC fleets, station sync.
-
-## 0.2.0 - 0.3.0
-
-- Multiplayer Helper with Lobby Browser, room codes and save transfer.
-
-## 0.1.x
-
-- First two-player link over Direct LAN, partner fleet and map marker, shared clock rules, combat rules, main menu Multiplayer window and chat.

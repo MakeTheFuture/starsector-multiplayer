@@ -1342,6 +1342,7 @@ public final class RiderFleetController {
      * Guest side: once per connection, a rider whose remembered ship status is anything other than NONE
      * is shown the rejoin choice dialog. First-time riders (NONE) and Own Fleet guests never see it.
      */
+    @SuppressWarnings("deprecation")
     private void maybeShowRejoinChoiceOnGuest(SectorAPI sector, MultiplayerSession session) {
         // 1.1.0: Returning riders no longer see a separate 4-option rejoin popup; the Host's single
         // join-approval + ship-picker screen handles every Rider join and rejoin cleanly.

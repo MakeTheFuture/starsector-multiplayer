@@ -818,6 +818,7 @@ public final class SharedFleetMirrorController {
         }
         if (!isHostSide && fleet != null && (!clearedMothballs.isEmpty() || !restoredScuttles.isEmpty() || blockedSwitch || !protectedCaptains.isEmpty())) {
             apply(fleet, edited, true);
+            refreshOpenCoreTab(sector);
         }
         return acceptedSwitch;
     }
@@ -981,8 +982,16 @@ public final class SharedFleetMirrorController {
         }
 
         // Mirrored other human players: "<Name> (Player)", no rank prefix.
+        // On a Ride-Along client, mark mirrored Host and other-player captains unremovable using
+        // vanilla Misc.setUnremovable ($captain_unremovable) so the Fleet Select Captain UI blocks
+        // pulling another human player out of their ship at selection time. On the Host, keep
+        // rider officers removable so the Host retains full authority to reassign riders' ships.
+        String localOffId = riderLocal ? localRiderOfficerId() : "";
         for (Map.Entry<String, PersonAPI> en : officers.entrySet()) {
-            if (isMirroredHumanOfficerId(en.getKey(), riderLocal)) labelMirroredHumanOfficer(en.getValue());
+            boolean mirroredHuman = isMirroredHumanOfficerId(en.getKey(), riderLocal);
+            if (mirroredHuman) labelMirroredHumanOfficer(en.getValue());
+            boolean lockCaptain = SharedFleetProtocol.shouldLockMirroredCaptain(en.getKey(), riderLocal, localOffId);
+            try { Misc.setUnremovable(en.getValue(), lockCaptain); } catch (RuntimeException e) { log.debug("Multiplayer: Misc.setUnremovable skipped: " + e.getMessage()); }
             HumanPortraitBadgeController.markMirrored(en.getKey(), en.getValue(), riderLocal);
         }
 
@@ -1406,12 +1415,43 @@ public final class SharedFleetMirrorController {
         return out;
     }
 
+    private final Set<String> knownMarketPodIds = new LinkedHashSet<String>();
+    private boolean knownMarketPodsCaptured = false;
+
     private synchronized void resetRiderMarketBaseline(CampaignFleetAPI pf) {
         riderMarketBaseline.clear();
         riderMarketBaseline.putAll(captureMarketCargoMap(pf));
         riderMarketBaselineCredits = (pf != null && pf.getCargo() != null && pf.getCargo().getCredits() != null)
                 ? (long) pf.getCargo().getCredits().get() : 0L;
         riderMarketBaselineValid = pf != null;
+        snapshotKnownMarketPods(pf);
+    }
+
+    private void snapshotKnownMarketPods(CampaignFleetAPI pf) {
+        knownMarketPodIds.clear();
+        knownMarketPodsCaptured = false;
+        if (pf == null || pf.getContainingLocation() == null) return;
+        try {
+            for (CustomCampaignEntityAPI e : pf.getContainingLocation().getCustomEntities()) {
+                if (e != null && e.getId() != null && Entities.CARGO_PODS.equals(e.getCustomEntityType())) {
+                    knownMarketPodIds.add(e.getId());
+                }
+            }
+            knownMarketPodsCaptured = true;
+        } catch (RuntimeException e) { log.debug("Multiplayer: snapshotKnownMarketPods skipped: " + e.getMessage()); }
+    }
+
+    private boolean hasNewLocalCargoPodInMarket(CampaignFleetAPI pf) {
+        if (!knownMarketPodsCaptured || pf == null || pf.getContainingLocation() == null) return false;
+        try {
+            for (CustomCampaignEntityAPI e : pf.getContainingLocation().getCustomEntities()) {
+                if (e != null && e.getId() != null && Entities.CARGO_PODS.equals(e.getCustomEntityType())
+                        && !knownMarketPodIds.contains(e.getId())) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException e) { log.debug("Multiplayer: hasNewLocalCargoPodInMarket skipped: " + e.getMessage()); }
+        return false;
     }
 
     /**
@@ -1581,6 +1621,16 @@ public final class SharedFleetMirrorController {
             if (n != b) deltas.put(id, n - b);
         }
         if (deltas.isEmpty()) return;
+
+        // If the Rider dragged items outside the Cargo/Market UI to Jettison them (spawning a new cargo_pods
+        // entity in space), stream the fleet cargo drop + container sync directly instead of misclassifying
+        // the jettison as a market SELL or STORAGE_IN transaction.
+        if (hasNewLocalCargoPodInMarket(pf)) {
+            maybeStreamRiderLiveEdit(sector, session, pf);
+            SpaceEntitiesSyncController.get().pollContainersNow(sector, session);
+            resetRiderMarketBaseline(pf);
+            return;
+        }
 
         CampaignUIAPI ui = sector.getCampaignUI();
         SubmarketAPI activeSub = VanillaScreenRefreshBridge.getActiveSubmarket(ui);
@@ -1760,6 +1810,22 @@ public final class SharedFleetMirrorController {
         }
         String me = session.getMyPeerId();
         enforceRiderHumanShipGuardrails(sector, session, pf, edited, baseSnap, false, me);
+        String cleanNormBody = normalizedBody(edited);
+        boolean resourceDiff = baseSnap != null
+                && (Math.abs(edited.supplies - baseSnap.supplies) >= 0.5f
+                || Math.abs(edited.fuel - baseSnap.fuel) >= 0.5f
+                || edited.crew != baseSnap.crew
+                || edited.marines != baseSnap.marines);
+        if (cleanNormBody.equals(prevBody) && !resourceDiff) {
+            // Disallowed local edit (e.g., attempting to move another player's captain) was reverted cleanly
+            // in one step; do not send a no-op push or re-trigger a sync fight loop.
+            synchronized (this) {
+                lastLivePushedBody = cleanNormBody;
+                riderConcurrentBaseline = edited;
+                lastLivePushMs = now;
+            }
+            return;
+        }
         long tok;
         long bSeq;
         long eSeq;
@@ -1767,7 +1833,7 @@ public final class SharedFleetMirrorController {
             tok = localLockToken;
             bSeq = localLockBaseSeq;
             eSeq = ++localEditSeq;
-            lastLivePushedBody = normalizedBody(edited);
+            lastLivePushedBody = cleanNormBody;
             riderConcurrentBaseline = edited;
             lastLivePushMs = now;
         }

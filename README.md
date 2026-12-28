@@ -2,7 +2,7 @@
 
 ![Multiplayer banner](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/multiplayer-banner.jpg)
 
-<p align="center"><b>Multiplayer 1.0 is here. The Sector is open for company.</b></p>
+<p align="center"><b>Multiplayer 1.1 is here. The Sector is open for company.</b></p>
 
 <p align="center"><b>The Sector is big. Bring backup. Or bring a rival.</b></p>
 
@@ -15,11 +15,11 @@ No port forwarding. No rented server. No save-file juggling. Start the Multiplay
 ![The Multiplayer button sits right on the main menu.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/01_main_menu.png)
 *The Multiplayer button sits right on the main menu.*
 
-**Version 1.0** for Starsector **0.98.5a-RC10** · GNU AGPLv3 · Full source bundled · Windows and Linux `x86_64`
+**Version 1.1.0** for Starsector **0.98.5a-RC10** · GNU AGPLv3 + Starsector Linking Exception · Full source bundled · Windows and Linux `x86_64`
 
 ## Find a crew
 
-Browse public games, join a friend's game with a room code, or connect directly on your local network. See each lobby's ping before you join, and bring your own fleet from an existing save if you like. Up to 4 players by default, and the Host can raise that up to 8.
+Browse public games, join a friend's game with a room code, or connect directly on your local network. See each lobby's ping before you join, pick a fresh starter fleet tailored to your installed ships, scroll through your existing saves to import a fleet, ride aboard the Host's fleet as a co-pilot, or join in **Spectator Mode** to watch live. Up to 4 players by default, and the Host can raise that up to 8.
 
 ![Hosting a game: pick a save and set a password if you want one.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/02_host_screen.png)
 *Hosting a game: pick a save and set a password if you want one.*
@@ -29,7 +29,7 @@ Browse public games, join a friend's game with a room code, or connect directly 
 
 ## One Sector, shared
 
-- **Mixed lobbies — play your way together:** in the same room, some players can fly their own independent fleets while others ride aboard the Host's fleet as co-pilots.
+- **Mixed lobbies — play your way together:** in the same room, some players can fly their own independent fleets, others can ride aboard the Host's fleet as co-pilots, and anyone can join as a **Live Read-Only Spectator** to watch the Host's campaign and battles without touching their fleet, cargo, or credits.
 - **Fly together:** see every other player's fleet moving in real time, right-click a teammate's fleet in open space to follow them across star systems and hyperspace, and spot them on the sector map. When the lead fleet turns **Sustained Burn** on or off, every following fleet matches it automatically.
 - **Same world:** NPC fleets, derelicts, stations, markets, colonies, surveys, contacts and missions stay in step for everyone.
 - **Storyline:** the Host leads the storyline and Galatia Academy jobs, including Sebestyen's repeatable jobs. When the Host starts one, everyone sees a notice in the campaign feed and multiplayer chat. Players with their own fleets can follow its progress in a read-only Intel card and take their own personal contracts. The Host receives the storyline mission's credit reward.
@@ -85,7 +85,7 @@ Each row shows, from left to right: the player's name, their **Status**, their *
 - **Player colours:** each player gets their own colour for their name in the Players panel and in chat, so it is easy to tell at a glance who is who. The Host is sky blue. To turn this off, set `colorCodePlayers` to `false` in `saves/common/multiplayer_config.json`, or untick **Color-Code Players** in LunaLib's Mod Settings.
 - **`[Host]` badge:** the player hosting the room always has `[Host]` after their name.
 - **Green Location:** a green location means that player is looking after the star system or area they are in, keeping it running for everyone there. Other locations are shown in a pale blue-gray.
-- **Status:** shows what each player is doing, such as `Ready`, `Following`, `In Battle` or `Paused`. A player asking for 2x speed shows `>> Ready` (or `>> Follow` while following), and `>> 2x` once everyone is speeding up. Players riding in the Host's fleet show `Co-Pilot`.
+- **Status:** shows what each player is doing, such as `Ready`, `Following`, `In Battle` or `Paused`. A player asking for 2x speed shows `>> Ready` (or `>> Follow` while following), and `>> 2x` once everyone is speeding up. Players riding in the Host's fleet show `Co-Pilot`, and players watching in read-only mode show `Spectating`.
 - **Alerts:** a red `SOS` in Status means that player has sent a distress call. An amber `FUEL` means their fuel is running low (below 20%).
 - **Credits:** shown in gold, shortened for large amounts, for example `48.5K` or `1.3M`.
 - **Supplies:** shows how many supplies a fleet carries and how many days they will last, for example `40 (18d)`. The colour tells you how long they will last: green for more than 60 days, yellow for 30 to 60, orange for 15 to 30, and red for less than 15. Gray means unknown.
@@ -107,11 +107,11 @@ The Multiplayer Helper is a small separate program that runs next to the game. S
 
 ## Download and install
 
-Download `Multiplayer-1.0.0-0.98.5a-RC10.zip` from the [Releases page](https://github.com/MakeTheFuture/starsector-multiplayer/releases).
+Download `Multiplayer-1.1.0-0.98.5a-RC10.zip` from the [Releases page](https://github.com/MakeTheFuture/starsector-multiplayer/releases).
 
 1. Extract it so you end up with `Starsector/mods/Multiplayer/mod_info.json`.
 2. Enable **Multiplayer** in the launcher's Mods tab.
-3. To play online, start the Multiplayer Helper: on Windows run `start-multiplayer-helper.bat` in `mods/Multiplayer/helper/windows`, on Linux run `start-multiplayer-helper.sh` in `mods/Multiplayer/helper/linux`.
+3. To play online, start the Multiplayer Helper: on Windows run `start-multiplayer-helper.bat` (or `start-multiplayer-helper-and-game.bat` to launch both the helper and Starsector together) in `mods/Multiplayer/helper/windows`; on Linux run `start-multiplayer-helper.sh` (or `start-multiplayer-helper-and-game.sh`) in `mods/Multiplayer/helper/linux`.
 4. Click **Multiplayer** on the main menu to host or join.
 
 Every game you host appears in the public Lobby Browser and also has a room code you can share with friends. To limit who can join, tick **Require a password** on the **Host Game** tab and enter a password. Password-protected games remain listed, and joining players must enter the correct password. If you try to join one without entering a password, the Join Game screen asks you to enter it before continuing. When you ask to ride in the Host's fleet, the joining screen tells you that it is waiting for the Host to approve; the save transfer progress bar appears once the Host approves and the transfer begins.
@@ -161,18 +161,13 @@ Other settings live in `saves/common/multiplayer_config.json`:
 | `colorCodePlayers` | `true` | Give each player their own colour in the Player List and in chat. |
 | `verboseLogging` | `false` | Write extra detail to `starsector.log` when tracking down a bug report. |
 
-## Two games on one PC
+## Multiple games on one PC
 
-To try hosting and joining on one PC, run two copies of Starsector, each with its own Multiplayer Helper:
+You can run up to four independent copies of Starsector on the same computer to test hosting, joining, co-piloting, or spectating locally:
 
-1. Start the first Multiplayer Helper normally (it uses port `19421`).
-2. Start a second Multiplayer Helper on other ports, with its own identity file, for example:
-   `multiplayer-helper.exe --bridge-port 19422 --local-game-port 19425 --identity-file guest.key`
-   (or simply run the bundled second-window launcher: `start-multiplayer-helper-second-window.bat` in `mods/Multiplayer/helper/windows`, or `./start-multiplayer-helper-second-window.sh` in `mods/Multiplayer/helper/linux`; third- and fourth-window launchers are included too)
-3. In the second game, open **Multiplayer**, go to the **Advanced** tab, set **Helper Port** to `19422`, and click **Save & Close**.
-4. Host from the first game and join from the second.
-
-Leave **Helper Port** at `19421` for normal play. Both games on one PC share `saves/common/multiplayer_config.json`, so set the Helper Port back to `19421` when you are done.
+1. Run `start-multiplayer-helper-and-game.bat` (Windows) or `./start-multiplayer-helper-and-game.sh` (Linux) for the first window.
+2. Run the bundled second-, third-, or fourth-window launchers (`start-multiplayer-helper-and-game-second-window.bat`, etc.) for additional windows — or start just the helper with `start-multiplayer-helper-second-window.bat` and set **Helper Port** (`19422`, `19423`, or `19424`) on the **Advanced** tab.
+3. Each window automatically keeps its own player profile and helper port so windows do not overwrite each other's settings.
 
 ## Good to know
 
@@ -233,11 +228,21 @@ If something goes wrong while playing Multiplayer, you can save a debug bundle a
 - **When to click it:** right after the problem happens, and **before** you restart Starsector. Starsector clears `starsector.log` each time it starts, so restarting first loses the details of the problem.
 - **What is saved:** one zip file containing a copy of `starsector.log`, the Multiplayer Helper's own logs, your list of enabled mods (`mods/enabled_mods.json`), and a short summary with the Multiplayer and Starsector versions, your operating system, your UI scale, whether you were hosting or joining, and the latest combat and sync events.
 - **Your privacy:** room passwords, private keys, login tokens and your Starsector serial key are removed from the bundle automatically.
-- **Where it is saved:** in `saves/common/Multiplayer/debug-bundles` inside your Starsector folder. When the bundle is saved, the Multiplayer window shows the full path of the zip file, so you can find it and attach it to your bug report.
+- **Automatic session timeline:** Multiplayer keeps a short rolling timeline of recent session, screen, and battle events in memory (with secrets scrubbed automatically) and includes it in the debug bundle to make rare bugs much easier to track down.
+- **Where Multiplayer stores its files:** all Multiplayer runtime folders (`logs`, `save-backups`, `debug-bundles`, and `guest-fleets`) live neatly under `saves/common/Multiplayer/` inside your Starsector folder. When a debug bundle is saved, the Multiplayer window shows the full zip path so you can attach it to your bug report.
 
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md) for the full version history.
+
+### 1.1.0
+
+- **Live Read-Only Spectator Mode:** join any running session as a spectator to watch the Host's campaign and battles live without flying a fleet or editing their ships, cargo, or credits.
+- **Dynamic starter fleets & scrollable save picker:** when joining with your own fleet, pick from fresh starter fleet presets built from your installed ships, or scroll cleanly through all of your existing saves to import a fleet.
+- **One-click paired launchers & per-window profiles:** new helper-and-game launchers start both the Multiplayer Helper and Starsector together, and extra windows on the same PC keep separate profiles automatically.
+- **Combat & campaign fidelity:** exact directional armor-grid sync, multi-module ship parity, smooth cargo pod orbits around planets and stars, and a fix for ships lingering as 1-HP husks at the end of battle.
+- **Crash Forensics & Debug Bundles:** one-click **Save Debug Bundle** now includes a scrubbed rolling timeline of recent session and battle events, and all Multiplayer runtime folders live neatly under `saves/common/Multiplayer/`.
+- **Single AGPLv3 license:** the entire mod (code, assets, and APIs) is now licensed under GNU AGPLv3 with a Section 7 Starsector Linking Exception.
 
 ### 1.0
 

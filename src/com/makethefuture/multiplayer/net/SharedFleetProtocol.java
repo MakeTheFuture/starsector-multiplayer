@@ -128,6 +128,37 @@ public final class SharedFleetProtocol {
      * NEVER be added to FleetDataAPI.addOfficer (so they stay off officer cap and monthly payroll):
      * the Host commander ("@player") and cap-exempt rider officers ("mp_rider_officer_*").
      */
+    /**
+     * Pure: true when a mirrored captain should be locked with vanilla Misc.setUnremovable ($captain_unremovable).
+     * - On a Ride-Along client (riderLocal=true): lock the Host ("@player") and every other human Rider's
+     *   mirrored officer so the Fleet Select Captain UI blocks pulling another player out of their ship at
+     *   selection time, while leaving the local Rider's own officer and regular AI officers unlocked.
+     * - On the Host (riderLocal=false): NEVER lock Rider officers so the Host retains full authority to
+     *   reassign any Ride-Along player's ship in the Host's own fleet.
+     */
+    public static boolean shouldLockMirroredCaptain(String officerId, boolean riderLocal, String localRiderOfficerId) {
+        if (!riderLocal || officerId == null || officerId.trim().isEmpty()) return false;
+        String id = officerId.trim();
+        if ("@player".equals(id)) return true;
+        if (RiderProtocol.isRiderOfficerIdentity(id, null)) {
+            String mine = localRiderOfficerId == null ? "" : localRiderOfficerId.trim();
+            return mine.isEmpty() || !mine.equals(id);
+        }
+        return false;
+    }
+
+    /**
+     * Pure: true when the Host is permitted to reassign a peer's ship in the shared Host fleet.
+     * Only active Ride-Along peers share the Host's fleet; Own-Fleet guests have completely isolated fleets
+     * and can never have their ships reassigned by the Host.
+     */
+    public static boolean canHostReassignPeerShip(String targetPeerId, String targetRiderOf, String hostPeerId) {
+        if (targetPeerId == null || targetPeerId.trim().isEmpty()) return false;
+        String host = hostPeerId == null || hostPeerId.trim().isEmpty() ? HOST_PEER_ID : hostPeerId.trim();
+        if (targetPeerId.trim().equals(host)) return false;
+        return RiderProtocol.isRiderPeer(targetRiderOf);
+    }
+
     public static boolean isNonPoolCaptainId(String officerId) {
         if (officerId == null || officerId.trim().isEmpty()) return false;
         String id = officerId.trim();
@@ -327,6 +358,27 @@ public final class SharedFleetProtocol {
                 }
             }
         }
+        // Collect all non-editing human captain IDs that must NEVER appear on a non-assigned ship.
+        String editingOwnOfficer = activeRiderShipToOfficerId == null ? null : activeRiderShipToOfficerId.get(oldShip);
+        if ((editingOwnOfficer == null || editingOwnOfficer.isEmpty()) && !oldShip.isEmpty()) {
+            String bc = baselineCaptains.get(oldShip);
+            if (RiderProtocol.isRiderOfficerIdentity(bc, null)) editingOwnOfficer = bc;
+        }
+        java.util.Set<String> lockedOtherHumanOfficers = new java.util.LinkedHashSet<String>();
+        if (activeRiderShipToOfficerId != null) {
+            for (java.util.Map.Entry<String, String> en : activeRiderShipToOfficerId.entrySet()) {
+                if (en.getValue() != null && !en.getValue().isEmpty()
+                        && !en.getValue().equals(editingOwnOfficer)) {
+                    lockedOtherHumanOfficers.add(en.getValue());
+                }
+            }
+        }
+        for (String bc : baselineCaptains.values()) {
+            if (RiderProtocol.isRiderOfficerIdentity(bc, null) && !bc.equals(editingOwnOfficer)) {
+                lockedOtherHumanOfficers.add(bc);
+            }
+        }
+
         for (ShipRec r : edited.ships) {
             if (r == null || r.shipId == null || r.shipId.isEmpty()) continue;
             if (!hFlag.isEmpty() && hFlag.equals(r.shipId)) {
@@ -351,6 +403,17 @@ public final class SharedFleetProtocol {
                     r.captainId = expectedRiderOff;
                     protectedIds.add(r.shipId);
                 }
+                continue;
+            }
+            // Non-human-assigned destination ship: NEVER allow a Rider edit to drop the Host ("@player")
+            // or another Rider's officer onto this ship (prevents duplicate-captain UI/CR/salary fight loops).
+            if ("@player".equals(r.captainId) || lockedOtherHumanOfficers.contains(r.captainId)) {
+                String prev = baselineCaptains.get(r.shipId);
+                if (prev == null || "@player".equals(prev) || lockedOtherHumanOfficers.contains(prev)) {
+                    prev = "";
+                }
+                r.captainId = prev;
+                protectedIds.add(r.shipId);
             }
         }
         return protectedIds;

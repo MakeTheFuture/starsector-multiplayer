@@ -353,7 +353,7 @@ public final class VanillaScreenRefreshBridge {
 
             Color hlColor = null;
             try {
-                MethodHandle mhCol = PUBLIC_LOOKUP.findVirtual(renderer.getClass(), "Òo0000",
+                MethodHandle mhCol = PUBLIC_LOOKUP.findVirtual(renderer.getClass(), "\u00D2o0000",
                         MethodType.methodType(Color.class));
                 hlColor = (Color) mhCol.invoke(renderer);
             } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandle.invoke declares Throwable
@@ -499,12 +499,73 @@ public final class VanillaScreenRefreshBridge {
             String annotatedLabel, String extraTooltip) {
         if (dialog == null || optionId == null || annotatedLabel == null) return false;
         OptionPanelAPI opts = dialog.getOptionPanel();
-        if (opts == null || !opts.hasOption(optionId)) return false;
-        opts.setOptionText(annotatedLabel, optionId);
-        if (extraTooltip != null) {
-            opts.setTooltip(optionId, extraTooltip.isEmpty() ? null : extraTooltip);
+        if (opts == null) return false;
+        if (opts.hasOption(optionId)) {
+            opts.setOptionText(annotatedLabel, optionId);
+            if (extraTooltip != null) {
+                opts.setTooltip(optionId, extraTooltip.isEmpty() ? null : extraTooltip);
+            }
+            return true;
         }
-        return true;
+        // Fallback for fleet-encounter and non-String/null-data options where optionId is an O$Oo wrapper
+        // or its string identity rather than a String/Enum accepted by O.hasOption(Object).
+        Map<?, ?> buttonMap = getOptionButtonMap(opts);
+        if (buttonMap == null || buttonMap.isEmpty()) return false;
+        String optStr = String.valueOf(optionId);
+        for (Map.Entry<?, ?> e : buttonMap.entrySet()) {
+            Object btn = e.getKey();
+            Object item = e.getValue();
+            Object data = HostDialogMirrorBridge.extractOptionData(item);
+            if (matchesOptionEntry(optionId, optStr, item, data)) {
+                if (data != null && opts.hasOption(data)) {
+                    opts.setOptionText(annotatedLabel, data);
+                    if (extraTooltip != null) {
+                        opts.setTooltip(data, extraTooltip.isEmpty() ? null : extraTooltip);
+                    }
+                    return true;
+                }
+                if (item != null) {
+                    try {
+                        PUBLIC_LOOKUP.findSetter(item.getClass(), "oO0000", String.class).invoke(item, annotatedLabel);
+                    } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandle.invoke declares throws Throwable for optional O$Oo.oO0000 setter
+                        log.debug("Multiplayer: O$Oo.oO0000 setter skipped: " + t.getMessage());
+                    }
+                }
+                if (btn instanceof com.fs.starfarer.api.ui.ButtonAPI) {
+                    com.fs.starfarer.api.ui.ButtonAPI b = (com.fs.starfarer.api.ui.ButtonAPI) btn;
+                    String existing = b.getText();
+                    String prefix = extractShortcutPrefix(existing);
+                    b.setText(prefix + annotatedLabel);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Pure matcher for O.getButtonToItemMap entries covering String, Enum, non-String data, and O$Oo wrappers. */
+    public static boolean matchesOptionEntry(Object optionId, String optStr, Object item, Object data) {
+        if (optionId == null) return false;
+        if (optionId == item || optionId.equals(item)) return true;
+        if (data != null && (optionId == data || optionId.equals(data))) return true;
+        if (optStr != null && !optStr.isEmpty()) {
+            if (data != null && optStr.equals(String.valueOf(data))) return true;
+            if (item != null && optStr.equals(String.valueOf(item))) return true;
+        }
+        return false;
+    }
+
+    private static String extractShortcutPrefix(String existing) {
+        if (existing == null || existing.isEmpty()) return "";
+        int dot = existing.indexOf(". ");
+        if (dot > 0 && dot <= 3) {
+            boolean allDigits = true;
+            for (int i = 0; i < dot; i++) {
+                if (!Character.isDigit(existing.charAt(i))) { allDigits = false; break; }
+            }
+            if (allDigits) return existing.substring(0, dot + 2);
+        }
+        return "";
     }
 
     /** Reads saved option list from vanilla OptionPanelAPI (com.fs.starfarer.ui.newui.O.getSavedOptionList). */
@@ -977,8 +1038,7 @@ public final class VanillaScreenRefreshBridge {
         for (Map.Entry<?, ?> e : buttonMap.entrySet()) {
             Object item = e.getValue();
             Object data = HostDialogMirrorBridge.extractOptionData(item);
-            if (optionId.equals(data) || optionId.equals(item)
-                    || (data != null && optStr.equals(String.valueOf(data)))) {
+            if (matchesOptionEntry(optionId, optStr, item, data)) {
                 targetBtn = e.getKey();
                 break;
             }
@@ -999,15 +1059,42 @@ public final class VanillaScreenRefreshBridge {
             if (textRenderer == null) return false;
 
             if (voters == null || voters.isEmpty()) {
+                // Only clear voter Color[] if no shortcut needs preserving; re-apply shortcut highlight if present.
+                String curText = (String) PUBLIC_LOOKUP.findVirtual(cClass, "public",
+                        MethodType.methodType(String.class)).invoke(textRenderer);
+                if ((curText == null || curText.isEmpty()) && targetBtn instanceof com.fs.starfarer.api.ui.ButtonAPI) {
+                    curText = ((com.fs.starfarer.api.ui.ButtonAPI) targetBtn).getText();
+                }
+                VoteHighlightPlan shortcutOnly = SharedScreenSyncProtocol.computeShortcutOnlyHighlightPlan(curText);
                 PUBLIC_LOOKUP.findVirtual(cClass, "\u00D4O0000",
                         MethodType.methodType(void.class)).invoke(textRenderer);
-                PUBLIC_LOOKUP.findVirtual(cClass, "o00000",
-                        MethodType.methodType(void.class, Color[].class)).invoke(textRenderer, (Color[]) null);
+                if (shortcutOnly != null && shortcutOnly.hasShortcutHighlight) {
+                    Color sc = resolveButtonShortcutColor(targetBtn);
+                    Color[] scArr = new Color[] { sc };
+                    PUBLIC_LOOKUP.findVirtual(cClass, "Object",
+                            MethodType.methodType(void.class, Color.class)).invoke(textRenderer, sc);
+                    PUBLIC_LOOKUP.findVirtual(cClass, "for",
+                            MethodType.methodType(void.class, boolean.class)).invoke(textRenderer, true);
+                    PUBLIC_LOOKUP.findVirtual(cClass, "o00000",
+                            MethodType.methodType(void.class, boolean[].class)).invoke(textRenderer, shortcutOnly.mask);
+                    PUBLIC_LOOKUP.findVirtual(cClass, "o00000",
+                            MethodType.methodType(void.class, int[].class)).invoke(textRenderer, shortcutOnly.colorIndices);
+                    PUBLIC_LOOKUP.findVirtual(cClass, "o00000",
+                            MethodType.methodType(void.class, Color[].class)).invoke(textRenderer, scArr);
+                    PUBLIC_LOOKUP.findVirtual(cClass, "o00000",
+                            MethodType.methodType(void.class, float.class, boolean.class)).invoke(textRenderer, 1f, true);
+                } else {
+                    PUBLIC_LOOKUP.findVirtual(cClass, "o00000",
+                            MethodType.methodType(void.class, Color[].class)).invoke(textRenderer, (Color[]) null);
+                }
                 return true;
             }
 
             String renderedText = (String) PUBLIC_LOOKUP.findVirtual(cClass, "public",
                     MethodType.methodType(String.class)).invoke(textRenderer);
+            if ((renderedText == null || renderedText.isEmpty()) && targetBtn instanceof com.fs.starfarer.api.ui.ButtonAPI) {
+                renderedText = ((com.fs.starfarer.api.ui.ButtonAPI) targetBtn).getText();
+            }
             VoteHighlightPlan plan = SharedScreenSyncProtocol.computeVoteHighlightPlan(renderedText, voters);
             if (plan == null) return false;
 
@@ -1017,21 +1104,11 @@ public final class VanillaScreenRefreshBridge {
                 colors[i] = CommDirectoryPortraitBadgePlugin.resolveVoterColor(voters.get(i));
             }
             if (plan.hasShortcutHighlight) {
-                Color shortcutColor = Color.YELLOW;
-                try {
-                    Class<?> uiColorsCls = loadVanilla(targetBtn, "com.fs.starfarer.UIColors");
-                    if (uiColorsCls != null) {
-                        Object sc = PUBLIC_LOOKUP.findStaticGetter(uiColorsCls, "BUTTON_SHORTCUT", Color.class).invoke();
-                        if (sc instanceof Color) shortcutColor = (Color) sc;
-                    }
-                } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandles.invoke() declares throws Throwable
-                    log.debug("Multiplayer: UIColors.BUTTON_SHORTCUT probe skipped: " + t.getMessage());
-                }
-                colors[voters.size()] = shortcutColor;
+                colors[voters.size()] = resolveButtonShortcutColor(targetBtn);
             }
             // Clear range indices (ØÓ0000/this.new = -1), enable highlight rendering via A.C.for(true),
             // and apply per-character voter + shortcut highlight masks and colors.
-            PUBLIC_LOOKUP.findVirtual(cClass, "ÔO0000",
+            PUBLIC_LOOKUP.findVirtual(cClass, "\u00D4O0000",
                     MethodType.methodType(void.class)).invoke(textRenderer);
             PUBLIC_LOOKUP.findVirtual(cClass, "Object",
                     MethodType.methodType(void.class, Color.class)).invoke(textRenderer, colors[0]);
@@ -1051,6 +1128,20 @@ public final class VanillaScreenRefreshBridge {
             MpTestMode.onCaughtError("vote-highlight", t);
             return false;
         }
+    }
+
+    private static Color resolveButtonShortcutColor(Object targetBtn) {
+        Color shortcutColor = Color.YELLOW;
+        try {
+            Class<?> uiColorsCls = loadVanilla(targetBtn, "com.fs.starfarer.UIColors");
+            if (uiColorsCls != null) {
+                Object sc = PUBLIC_LOOKUP.findStaticGetter(uiColorsCls, "BUTTON_SHORTCUT", Color.class).invoke();
+                if (sc instanceof Color) shortcutColor = (Color) sc;
+            }
+        } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandles.invoke() declares throws Throwable
+            log.debug("Multiplayer: UIColors.BUTTON_SHORTCUT probe skipped: " + t.getMessage());
+        }
+        return shortcutColor;
     }
 
     /**
@@ -1074,7 +1165,7 @@ public final class VanillaScreenRefreshBridge {
     }
 
     private static Object findCommDirInSubtree(Object node, int depth) {
-        if (node == null || depth > 2) return null;
+        if (node == null || depth > 4) return null;
         Object childrenObj = invokeZeroArg(node, "getChildrenCopy");
         if (!(childrenObj instanceof List<?>)) {
             childrenObj = invokeZeroArg(node, "getChildrenCopy2");

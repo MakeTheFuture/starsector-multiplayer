@@ -440,7 +440,7 @@ state), links and disconnects, authority handoffs, trades, battles and world-dri
 ### 1. System & Sandbox Boundary
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph PA["Player A computer"]
         subgraph SA["Starsector mod sandbox"]
             MA["Multiplayer Java mod"]

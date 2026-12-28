@@ -1571,3 +1571,96 @@ async fn bridge_rejects_browser_and_foreign_host_requests() {
     let (code, _) = http_raw(port, &format!("Host: evil.com:{port}\r\n")).await;
     assert_eq!(code, 403);
 }
+
+/// Raw HTTP helper allowing custom Origin and Host headers for negative CSRF/DNS-rebinding tests.
+async fn http_raw_json(port: u16, method: &str, path: &str, host: &str, origin: Option<&str>, body: Option<Value>) -> (u16, Value) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let bytes = body.map(|v| serde_json::to_vec(&v).unwrap()).unwrap_or_default();
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        bytes.len()
+    );
+    if let Some(o) = origin {
+        req.push_str(&format!("Origin: {o}\r\n"));
+    }
+    req.push_str("\r\n");
+    s.write_all(req.as_bytes()).await.unwrap();
+    s.write_all(&bytes).await.unwrap();
+    let mut resp = Vec::new();
+    s.read_to_end(&mut resp).await.unwrap();
+    let text = String::from_utf8(resp).unwrap();
+    let (head, body_str) = text.split_once("\r\n\r\n").unwrap();
+    let code: u16 = head.lines().next().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+    (code, serde_json::from_str(body_str).unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_unblock_and_debug_bundle_security() {
+    let saves = temp_dir("sec_unblock_bundle");
+    make_save(&saves, "save_Sec_1", "s");
+    let app = start_app(&saves, 19430, 19430).await;
+    let listener = bridge::bind(0).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(bridge::serve(listener, app.clone(), rx));
+
+    let valid_peer = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    // 1. Browser Origin header & non-loopback Host header refused on both endpoints (403).
+    let (code, _) = http_raw_json(port, "POST", "/host/unblock", "127.0.0.1", Some("https://evil.example"), Some(json!({"nodeId": valid_peer}))).await;
+    assert_eq!(code, 403, "Origin header must be rejected on /host/unblock");
+    let (code, _) = http_raw_json(port, "POST", "/host/unblock", "evil.example", None, Some(json!({"nodeId": valid_peer}))).await;
+    assert_eq!(code, 403, "Non-loopback Host header must be rejected on /host/unblock");
+    let (code, _) = http_raw_json(port, "POST", "/debug/bundle", "127.0.0.1", Some("https://evil.example"), Some(json!({}))).await;
+    assert_eq!(code, 403, "Origin header must be rejected on /debug/bundle");
+    let (code, _) = http_raw_json(port, "POST", "/debug/bundle", "evil.example", None, Some(json!({}))).await;
+    assert_eq!(code, 403, "Non-loopback Host header must be rejected on /debug/bundle");
+
+    // 2. Non-Host (idle) cannot call /host/unblock (409).
+    let (code, v) = http(port, "POST", "/host/unblock", Some(json!({"nodeId": valid_peer}))).await;
+    assert_eq!(code, 409, "Non-host role must not be allowed to unblock: {v}");
+
+    // 3. /debug/bundle rejects path traversal outputName and >64 KiB sessionSummary (400).
+    let (code, _) = http(port, "POST", "/debug/bundle", Some(json!({"outputName": "../escape.zip"}))).await;
+    assert_eq!(code, 400, "Traversal outputName must be rejected");
+    let (code, _) = http(port, "POST", "/debug/bundle", Some(json!({"outputName": "/tmp/escape.zip"}))).await;
+    assert_eq!(code, 400, "Absolute outputName must be rejected");
+    let big_summary = "x".repeat(64 * 1024 + 1);
+    let (code, _) = http(port, "POST", "/debug/bundle", Some(json!({"sessionSummary": big_summary}))).await;
+    assert_eq!(code, 400, "Oversized sessionSummary (>64 KiB) must be rejected");
+
+    // 4. Start hosting, then test malformed/oversized nodeId rejection and legitimate unblock.
+    let (code, v) = http(
+        port,
+        "POST",
+        "/host/start",
+        Some(json!({"roomName": "SecRoom", "hostName": "H", "saveName": "save_Sec_1", "isPublic": false, "password": "", "modListHash": "m", "starsectorVersion": "0.98.5a-RC10"})),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+
+    for bad in [
+        "",
+        "   ",
+        "../etc/passwd",
+        "peer;rm -rf /",
+        "peer\nheader",
+        &"a".repeat(129),
+    ] {
+        let (c, resp) = http(port, "POST", "/host/unblock", Some(json!({"nodeId": bad}))).await;
+        assert_eq!(c, 400, "Malformed/oversized nodeId {bad:?} must be rejected: {resp}");
+    }
+
+    // Positive: block then unblock a valid nodeId while hosting.
+    assert!(app.block_node(valid_peer));
+    let (code, v) = http(port, "POST", "/host/unblock", Some(json!({"nodeId": valid_peer}))).await;
+    assert_eq!(code, 200, "Legitimate host unblock must succeed: {v}");
+    assert_eq!(v["unblocked"], true);
+    let (code, v) = http(port, "POST", "/host/unblock", Some(json!({"nodeId": valid_peer}))).await;
+    assert_eq!(code, 200);
+    assert_eq!(v["unblocked"], false);
+
+    let _ = http(port, "POST", "/host/stop", Some(json!({}))).await;
+    let _ = tx.send(true);
+    app.shutdown().await;
+}

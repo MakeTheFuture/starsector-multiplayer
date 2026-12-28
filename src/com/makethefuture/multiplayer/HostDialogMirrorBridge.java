@@ -474,9 +474,12 @@ public final class HostDialogMirrorBridge {
                 if (isSp) {
                     if (colorRgb == 0) {
                         try {
-                            Color spCol = Misc.getStoryOptionColor();
+                            Color spCol = (com.fs.starfarer.api.Global.getSettings() != null)
+                                    ? Misc.getStoryOptionColor() : new Color(130, 255, 160);
                             if (spCol != null) colorRgb = spCol.getRGB() & 0xFFFFFF;
-                        } catch (RuntimeException e) { log.debug("Multiplayer: story option color unavailable: " + e.getMessage()); }
+                        } catch (Throwable e) { // THROWABLE-EXEMPT: Misc.<clinit> requires Global.getSettings()
+                            log.debug("Multiplayer: story option color unavailable: " + e.getMessage());
+                        }
                     }
                     wireLabel = formatStoryPointWireLabel(baseLabel, spDel);
                 }
@@ -518,9 +521,29 @@ public final class HostDialogMirrorBridge {
                     idx++;
                     continue;
                 }
+                String confirmNote = extractOptionConfirmPrompt(itemObj);
+                if (!confirmNote.isEmpty() && !tooltip.contains(confirmNote)) {
+                    tooltip = tooltip.isEmpty() ? confirmNote : (tooltip + "\n" + confirmNote);
+                }
                 String baseLabel = recoverBaseLabel(optionData, rawLabel);
                 String wireId = deriveUniqueWireId(optionData, idx, usedWireIds);
-                result.add(new ScrapedOption(wireId, optionData, baseLabel, enabled, tooltip));
+                int colorRgb = (itemObj instanceof DialogOption) ? ((DialogOption) itemObj).colorRgb : extractOptionColorRgb(itemObj);
+                StoryPointActionDelegate spDel = extractStoryPointDelegate(itemObj);
+                boolean isSp = (itemObj instanceof DialogOption) ? ((DialogOption) itemObj).storyPoint : (spDel != null);
+                String wireLabel = baseLabel;
+                if (isSp) {
+                    if (colorRgb == 0) {
+                        try {
+                            Color spCol = (com.fs.starfarer.api.Global.getSettings() != null)
+                                    ? Misc.getStoryOptionColor() : new Color(130, 255, 160);
+                            if (spCol != null) colorRgb = spCol.getRGB() & 0xFFFFFF;
+                        } catch (Throwable e) { // THROWABLE-EXEMPT: Misc.<clinit> requires Global.getSettings()
+                            log.debug("Multiplayer: story option color unavailable: " + e.getMessage());
+                        }
+                    }
+                    wireLabel = formatStoryPointWireLabel(baseLabel, spDel);
+                }
+                result.add(new ScrapedOption(wireId, optionData, baseLabel, wireLabel, enabled, tooltip, colorRgb, isSp));
                 idx++;
             }
         }
@@ -567,7 +590,7 @@ public final class HostDialogMirrorBridge {
         if (item instanceof DialogOption) return ((DialogOption) item).id;
         Class<?> cls = item.getClass();
         try {
-            MethodHandle gh = PUBLIC_LOOKUP.findGetter(cls, "Ö00000", Object.class);
+            MethodHandle gh = PUBLIC_LOOKUP.findGetter(cls, "\u00D600000", Object.class);
             return gh.invoke(item);
         } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandle.invoke throws Throwable for optional vanilla O$Oo field probe
             log.debug("Multiplayer: O$Oo.Ö00000 probe skipped: " + t.getMessage());
@@ -609,7 +632,7 @@ public final class HostDialogMirrorBridge {
         if (item instanceof DialogOption) return ((DialogOption) item).tooltip;
         Class<?> cls = item.getClass();
         try {
-            MethodHandle gh = PUBLIC_LOOKUP.findGetter(cls, "Ø00000", String.class);
+            MethodHandle gh = PUBLIC_LOOKUP.findGetter(cls, "\u00D800000", String.class);
             Object v = gh.invoke(item);
             return v instanceof String ? (String) v : "";
         } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandle.invoke throws Throwable for optional vanilla O$Oo tooltip probe
@@ -671,10 +694,23 @@ public final class HostDialogMirrorBridge {
         if (item == null || item instanceof DialogOption) return null;
         try {
             MethodHandle gh = PUBLIC_LOOKUP.findGetter(item.getClass(), "new", StoryPointActionDelegate.class);
-            return (StoryPointActionDelegate) gh.invoke(item);
+            StoryPointActionDelegate del = (StoryPointActionDelegate) gh.invoke(item);
+            if (del != null) return del;
         } catch (Throwable t) { // THROWABLE-EXEMPT: optional O$Oo.new probe
-            return null;
+            log.debug("Multiplayer: O$Oo.new probe skipped: " + t.getMessage());
         }
+        // Fallback: SetStoryOption / setStoryOptionParams populates O$Oo.\u00D300000 (O$o) whose field 'super' holds the delegate.
+        try {
+            Class<?> oWrapCls = Class.forName("com.fs.starfarer.ui.newui.O$o", false, item.getClass().getClassLoader());
+            Object wrap = PUBLIC_LOOKUP.findGetter(item.getClass(), "\u00D300000", oWrapCls).invoke(item);
+            if (wrap != null) {
+                return (StoryPointActionDelegate) PUBLIC_LOOKUP.findGetter(
+                        oWrapCls, "super", StoryPointActionDelegate.class).invoke(wrap);
+            }
+        } catch (Throwable t) { // THROWABLE-EXEMPT: optional O$Oo.Ó00000 (SetStoryOption) probe
+            log.debug("Multiplayer: O$Oo.Ó00000 probe skipped: " + t.getMessage());
+        }
+        return null;
     }
 
     private static String formatStoryPointWireLabel(String baseLabel, StoryPointActionDelegate del) {

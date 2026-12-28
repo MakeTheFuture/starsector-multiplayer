@@ -1153,6 +1153,11 @@ impl App {
         self.host_stats.blocked_metadata_list()
     }
 
+    /// True while this helper is actively hosting a room.
+    pub async fn is_hosting(&self) -> bool {
+        self.session.lock().await.hosting.is_some()
+    }
+
     /// M4.3: Host-only mid-session unblock of one iroh node ID.
     pub fn unblock_node(&self, node_id: &str) -> bool {
         self.host_stats.unblock_node(node_id)

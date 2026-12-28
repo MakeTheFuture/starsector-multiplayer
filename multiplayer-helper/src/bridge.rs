@@ -40,6 +40,15 @@ pub fn is_forbidden_local_request(origin_present: bool, host: Option<&str>) -> b
     }
 }
 
+/// Validates an iroh nodeId for /host/unblock: non-empty, <= 128 ASCII hex/alphanumeric/hyphen/underscore chars.
+fn is_valid_node_id(node_id: &str) -> bool {
+    !node_id.is_empty()
+        && node_id.len() <= 128
+        && node_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 fn is_loopback_host(host: &str) -> bool {
     let h = host.trim().to_ascii_lowercase();
     let name = match h.rsplit_once(':') {
@@ -296,10 +305,14 @@ pub async fn route(app: &SharedApp, req: &Request) -> (u16, Value) {
             (200, json!({ "ok": true, "blockedPlayers": app.blocked_players() }))
         }
         ("POST", "/host/unblock") => {
+            if !app.is_hosting().await {
+                return err(409, "Only the host can unblock a player");
+            }
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
             let node_id = body.get("nodeId").and_then(|t| t.as_str()).unwrap_or("");
-            if node_id.trim().is_empty() {
-                err(400, "Missing nodeId")
+            if !is_valid_node_id(node_id) {
+                crate::diag::rejection("host-unblock-nodeid", "rejected malformed or oversized nodeId");
+                err(400, "Invalid nodeId")
             } else {
                 let unblocked = app.unblock_node(node_id);
                 (200, json!({ "ok": true, "unblocked": unblocked }))
@@ -445,7 +458,7 @@ pub async fn route(app: &SharedApp, req: &Request) -> (u16, Value) {
             (200, json!({ "ok": true, "left": left }))
         }
         ("GET", _) | ("POST", _) => {
-            let known = ["/", "/health", "/claim", "/saves", "/lobbies", "/status", "/host/start", "/host", "/host/stop", "/host/publish", "/host/refresh-save", "/host/pending-rider-approvals", "/host/rider-approval-decision", "/join", "/leave", "/clipboard", "/debug/bundle", "/guest-fleet/save", "/guest-fleet/load", "/save-fleet"];
+            let known = ["/", "/health", "/claim", "/saves", "/lobbies", "/status", "/host/start", "/host", "/host/stop", "/host/publish", "/host/refresh-save", "/host/pending-rider-approvals", "/host/rider-approval-decision", "/host/blocked", "/host/unblock", "/join", "/leave", "/clipboard", "/debug/bundle", "/guest-fleet/save", "/guest-fleet/load", "/save-fleet"];
             if known.contains(&path) {
                 err(405, "That action is not available this way")
             } else {
