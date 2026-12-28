@@ -666,6 +666,11 @@ public final class LiveCombatGame {
             if (RiderFleetController.get().isLocalRider()) {
                 RiderFleetController.get().sendPostBattleResult(sector, finishedBattleId);
             }
+            if (!c.isPvp() && session.isLinked() && me != null && me.getContainingLocation() != null) {
+                SharedMissionController.get().reportCrossRegionObjectiveComplete(
+                        session, LocalFleetState.locationId(me.getContainingLocation()),
+                        c.getEnemyName() != null ? c.getEnemyName() : "");
+            }
             log.info("Multiplayer: combat end | battleId=" + finishedBattleId
                     + " mode=" + (c.isPvp() ? "pvp" : "coop") + " reason=returned");
             WorldDriftChecksumController.get().noteGraceWindow("combat-return");

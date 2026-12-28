@@ -126,17 +126,24 @@ public final class NpcMirrorController {
         return t;
     }
 
+    /** Paused broadcaster keepalive cadence (~1 Hz) to save bandwidth while keeping late-joiners synced. */
+    public static final long PAUSED_SNAPSHOT_INTERVAL_MS = 1000L;
+    private boolean lastBroadcastPaused = false;
+
     private static final class Sample {
         final long at;
         final float x, y, vx, vy, facing;
-        Sample(long at, float x, float y, float vx, float vy, float facing) {
+        final boolean paused;
+        Sample(long at, float x, float y, float vx, float vy, float facing, boolean paused) {
             this.at = at; this.x = x; this.y = y; this.vx = vx; this.vy = vy; this.facing = facing;
+            this.paused = paused;
         }
     }
 
     private static final class ReceivedLocation {
         long seq = -1;
         boolean acceptAnySeq = false;
+        boolean paused = false;
         Map<String, NpcState> latest = new LinkedHashMap<String, NpcState>();
         final Map<String, List<Sample>> samples = new HashMap<String, List<Sample>>();
         final Map<String, NpcRoster> rosters = new HashMap<String, NpcRoster>();
@@ -212,10 +219,35 @@ public final class NpcMirrorController {
 
     // ====================================================================== Commander
 
+    private static boolean isSectorEffectivelyPaused(SectorAPI sector) {
+        if (sector == null) return false;
+        if (sector.isPaused()) return true;
+        try {
+            com.fs.starfarer.api.campaign.CampaignUIAPI ui = sector.getCampaignUI();
+            if (ui != null && (ui.isShowingMenu() || ui.isShowingDialog())) return true;
+        } catch (RuntimeException e) {
+            MpTestMode.onCaughtError("NpcMirrorController.isSectorEffectivelyPaused", e);
+            log.warn("Multiplayer: pause state check failed", e);
+        }
+        return false;
+    }
+
+    /** True when the latest snapshot received for {@code locationId} was stamped paused by its region authority. */
+    public boolean isLocationPaused(String locationId) {
+        if (locationId == null || locationId.isEmpty()) return false;
+        ReceivedLocation rl = received.get(locationId);
+        return rl != null && rl.paused;
+    }
+
     private void commanderAdvance(SectorAPI sector, String officerLoc) {
         long now = System.currentTimeMillis();
-        if (now - lastSnapshotMs < SNAPSHOT_INTERVAL_MS) return;
+        boolean paused = isSectorEffectivelyPaused(sector);
+        if (!NpcMirrorProtocol.shouldBroadcastSnapshot(lastSnapshotMs, now, paused, lastBroadcastPaused,
+                SNAPSHOT_INTERVAL_MS, PAUSED_SNAPSHOT_INTERVAL_MS)) {
+            return;
+        }
         lastSnapshotMs = now;
+        lastBroadcastPaused = paused;
         seq++;
         boolean refreshRosters = now - lastRosterRefreshMs >= ROSTER_REFRESH_MS;
         if (refreshRosters) lastRosterRefreshMs = now;
@@ -265,8 +297,9 @@ public final class NpcMirrorController {
                 if (id == null || id.isEmpty()) continue;
                 Vector2f p = f.getLocation();
                 Vector2f v = f.getVelocity();
+                float[] ev = NpcMirrorProtocol.effectiveVelocity(v == null ? 0f : v.x, v == null ? 0f : v.y, paused);
                 states.add(new NpcState(id, p == null ? 0f : p.x, p == null ? 0f : p.y,
-                        v == null ? 0f : v.x, v == null ? 0f : v.y, f.getFacing(), f.isTransponderOn(),
+                        ev[0], ev[1], f.getFacing(), f.isTransponderOn(),
                         capturePosture(f, sector.getPlayerFleet())));
                 present.add(id);
                 NpcRoster r = captureRoster(f, locId);
@@ -280,7 +313,7 @@ public final class NpcMirrorController {
             MultiplayerSession sess = MultiplayerSession.get();
         String regId = sess.getMyRegionId(locId);
         int ep = sess.getRegionEpoch(regId);
-        MultiplayerMessage snapMsg = NpcMirrorProtocol.snapshotMessage(locId, seq, states);
+        MultiplayerMessage snapMsg = NpcMirrorProtocol.snapshotMessage(locId, seq, states, paused);
         if (!regId.isEmpty()) snapMsg.put("reg", regId).put("ep", ep);
         sess.send(snapMsg);
             if (summary.length() > 0) summary.append("; ");
@@ -391,10 +424,12 @@ public final class NpcMirrorController {
                 if (s < rl.seq && !rl.acceptAnySeq) continue; // old snapshot
                 rl.acceptAnySeq = false;
                 rl.seq = s;
+                boolean snapPaused = NpcMirrorProtocol.isSnapshotPaused(m);
+                rl.paused = snapPaused;
                 rl.latest = NpcMirrorProtocol.statesById(NpcMirrorProtocol.decodeStates(m.get("f", "")));
                 // Sender "t" timeline: bursty arrival times must not distort the blend.
                 long snapAt = timeline.stamp(m.getLong("t", 0L), now);
-            for (Map.Entry<String, NpcState> e : rl.latest.entrySet()) {
+                for (Map.Entry<String, NpcState> e : rl.latest.entrySet()) {
                     List<Sample> list = rl.samples.get(e.getKey());
                     if (list == null) {
                         list = new ArrayList<Sample>();
@@ -406,7 +441,7 @@ public final class NpcMirrorController {
                         if (at < list.get(list.size() - 1).at - 2000L) list.clear();
                         else continue;
                     }
-                    list.add(new Sample(at, st.x, st.y, st.vx, st.vy, st.facing));
+                    list.add(new Sample(at, st.x, st.y, st.vx, st.vy, st.facing, snapPaused));
                     while (list.size() > 20) list.remove(0);
                 }
                 rl.samples.keySet().retainAll(rl.latest.keySet());
@@ -495,7 +530,7 @@ public final class NpcMirrorController {
                 NpcState st = e.getValue();
                 if (mi.fleet.isTransponderOn() != st.transponder) mi.fleet.setTransponderOn(st.transponder);
                 applyPosture(mi.fleet, sector.getPlayerFleet(), st.posture);
-                interpolate(mi.fleet, rl.samples.get(id), st, frameDt, timeline);
+                interpolate(mi.fleet, rl.samples.get(id), st, frameDt, timeline, rl.paused, isSectorEffectivelyPaused(sector));
                 shown++;
             }
         } else {
@@ -659,11 +694,13 @@ public final class NpcMirrorController {
                 if (s < rl.seq && !rl.acceptAnySeq) continue;
                 rl.acceptAnySeq = false;
                 rl.seq = s;
+                boolean snapPaused = NpcMirrorProtocol.isSnapshotPaused(m);
+                rl.paused = snapPaused;
                 rl.latest = NpcMirrorProtocol.statesById(NpcMirrorProtocol.decodeStates(m.get("f", "")));
                 // Sender "t" timeline: bursty arrival times must not distort the blend.
                 String qpeer = m.get("peer", "");
                 long snapAt = questTimelineFor(qpeer).stamp(m.getLong("t", 0L), now);
-            for (Map.Entry<String, NpcState> e : rl.latest.entrySet()) {
+                for (Map.Entry<String, NpcState> e : rl.latest.entrySet()) {
                     List<Sample> list = rl.samples.get(e.getKey());
                     if (list == null) {
                         list = new ArrayList<Sample>();
@@ -677,7 +714,7 @@ public final class NpcMirrorController {
                         if (at < list.get(list.size() - 1).at - 2000L) list.clear();
                         else continue;
                     }
-                    list.add(new Sample(at, st.x, st.y, st.vx, st.vy, st.facing));
+                    list.add(new Sample(at, st.x, st.y, st.vx, st.vy, st.facing, snapPaused));
                     while (list.size() > 20) list.remove(0);
                 }
                 rl.samples.keySet().retainAll(rl.latest.keySet());
@@ -742,7 +779,8 @@ public final class NpcMirrorController {
             applyRoster(mi, rl.rosters.get(id));
             NpcState st = e.getValue();
             if (mi.fleet.isTransponderOn() != st.transponder) mi.fleet.setTransponderOn(st.transponder);
-            interpolate(mi.fleet, rl.samples.get(id), st, frameDt, questTimelineFor(rl.senderByFleet.get(id)));
+            interpolate(mi.fleet, rl.samples.get(id), st, frameDt, questTimelineFor(rl.senderByFleet.get(id)),
+                    rl.paused, isSectorEffectivelyPaused(sector));
         }
     }
 
@@ -906,9 +944,36 @@ public final class NpcMirrorController {
         return new float[] {drawnX + (targetX - drawnX) * k, drawnY + (targetY - drawnY) * k};
     }
 
+    /**
+     * Pure: computes one frame's drawn {x, y, vx, vy}. When either the region snapshot or the local
+     * sector is paused, skips wall-clock extrapolation and holds the authoritative position rock-solid.
+     */
+    public static float[] resolveMotionStep(boolean snapshotPaused, boolean localPaused,
+                                            float drawnX, float drawnY,
+                                            float latestX, float latestY,
+                                            float targetX, float targetY,
+                                            float targetVx, float targetVy, float frameDt) {
+        if (snapshotPaused || localPaused) {
+            return new float[] { latestX, latestY, 0f, 0f };
+        }
+        if (Math.abs(targetX - drawnX) + Math.abs(targetY - drawnY) > SNAP_DISTANCE) {
+            return new float[] { targetX, targetY, targetVx, targetVy };
+        }
+        float[] nd = advanceDrawn(drawnX, drawnY, targetX, targetY, frameDt);
+        return new float[] { nd[0], nd[1], targetVx, targetVy };
+    }
+
     private void interpolate(CampaignFleetAPI fleet, List<Sample> samples, NpcState latest, float dt,
-                             CampaignMotionInterpolator tl) {
+                             CampaignMotionInterpolator tl, boolean locationPaused, boolean localPaused) {
         long nowMs = System.currentTimeMillis();
+        boolean samplePaused = samples != null && !samples.isEmpty() && samples.get(samples.size() - 1).paused;
+        if (locationPaused || localPaused || samplePaused) {
+            drawn.put(fleet, new float[] { latest.x, latest.y });
+            fleet.setLocation(latest.x, latest.y);
+            fleet.setFacing(latest.facing);
+            fleet.setVelocity(0f, 0f);
+            return;
+        }
         if (samples == null || samples.isEmpty()) {
             fleet.setLocation(latest.x, latest.y);
             fleet.setFacing(latest.facing);

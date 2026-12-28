@@ -27,10 +27,6 @@ public final class SharedScreenSyncProtocol {
     public static final String MARKET_TRADE_TX_REQ = "MARKET_TRADE_TX_REQ";
     /** Host -> requester/broadcast: atomic market transaction result + updated stock/cargo/credits. */
     public static final String MARKET_TRADE_TX_ACK = "MARKET_TRADE_TX_ACK";
-    /** Client -> Host: Host-arbitrated shared edit request (Refit/Cargo/Colony/Tier 2). */
-    public static final String SHARED_EDIT_REQ = "SHARED_EDIT_REQ";
-    /** Host -> requester/broadcast: Host-arbitrated edit accept/reject + monotonic revision. */
-    public static final String SHARED_EDIT_RESULT = "SHARED_EDIT_RESULT";
     /** Host -> Ride-Along riders ONLY (never Own-Fleet): vanilla InteractionDialogAPI mirror state. */
     public static final String DIALOG_MIRROR_STATE = "DIALOG_MIRROR_STATE";
     /** Rider -> Host: rider clicked a native option in mirrored dialogue to suggest it. */
@@ -49,8 +45,6 @@ public final class SharedScreenSyncProtocol {
         return SCREEN_SYNC_DELTA.equals(type)
                 || MARKET_TRADE_TX_REQ.equals(type)
                 || MARKET_TRADE_TX_ACK.equals(type)
-                || SHARED_EDIT_REQ.equals(type)
-                || SHARED_EDIT_RESULT.equals(type)
                 || DIALOG_MIRROR_STATE.equals(type)
                 || DIALOG_SUGGEST.equals(type)
                 || DIALOG_SUGGEST_SYNC.equals(type);
@@ -60,7 +54,6 @@ public final class SharedScreenSyncProtocol {
     public static boolean isHostOnlySharedScreenMessage(String type) {
         return SCREEN_SYNC_DELTA.equals(type)
                 || MARKET_TRADE_TX_ACK.equals(type)
-                || SHARED_EDIT_RESULT.equals(type)
                 || DIALOG_MIRROR_STATE.equals(type)
                 || DIALOG_SUGGEST_SYNC.equals(type);
     }

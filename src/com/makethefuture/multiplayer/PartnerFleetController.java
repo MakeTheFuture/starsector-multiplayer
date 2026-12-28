@@ -95,9 +95,16 @@ public final class PartnerFleetController {
     private static final class Sample {
         final long at;
         final float x, y, vx, vy, facing;
-        Sample(long at, float x, float y, float vx, float vy, float facing) {
+        final boolean paused;
+        Sample(long at, float x, float y, float vx, float vy, float facing, boolean paused) {
             this.at = at; this.x = x; this.y = y; this.vx = vx; this.vy = vy; this.facing = facing;
+            this.paused = paused;
         }
+    }
+
+    /** Pure: true when the partner stand-in should hold its authoritative position without extrapolation. */
+    public static boolean shouldHoldPaused(boolean snapshotPaused, boolean localSectorPaused, String status) {
+        return snapshotPaused || localSectorPaused || !"Flying".equals(status);
     }
 
     public CampaignFleetAPI getFleet() { return fleet; }
@@ -126,8 +133,9 @@ public final class PartnerFleetController {
                 if (at < samples.get(samples.size() - 1).at - 2000L) samples.clear(); // sender clock restarted
                 else continue; // duplicate / out of order
             }
+            boolean snapPaused = m.getBool("paused", false);
             samples.add(new Sample(at, lastFleetState.x, lastFleetState.y,
-                    lastFleetState.vx, lastFleetState.vy, lastFleetState.facing));
+                    lastFleetState.vx, lastFleetState.vy, lastFleetState.facing, snapPaused));
         }
         while (samples.size() > 30) samples.remove(0);
     }
@@ -469,8 +477,10 @@ public final class PartnerFleetController {
         Sample last = samples.get(samples.size() - 1);
         float x, y, facing, vx, vy;
 
-        // Partner isn't flying (paused, in a menu, in combat...): hold still at the latest position.
-        boolean moving = "Flying".equals(lastState.get("status", "Flying"));
+        // Partner isn't flying or either broadcaster/local sector is paused: hold still with zero extrapolation.
+        SectorAPI curSector = Global.getSector();
+        boolean localPaused = curSector != null && curSector.isPaused();
+        boolean moving = !shouldHoldPaused(last.paused, localPaused, lastState.get("status", "Flying"));
         double renderAt = timeline.renderTime(System.currentTimeMillis());
 
         Sample a = null, b = null;
@@ -621,7 +631,7 @@ public final class PartnerFleetController {
         fleet.setLocation(nx, ny);
         fleet.setFacing(nfacing);
         fleet.setVelocity(0f, 0f);
-        samples.add(new Sample(System.currentTimeMillis(), nx, ny, 0f, 0f, nfacing));
+        samples.add(new Sample(System.currentTimeMillis(), nx, ny, 0f, 0f, nfacing, false));
         configure(fleet);
     }
 

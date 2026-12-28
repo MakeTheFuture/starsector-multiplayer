@@ -489,9 +489,7 @@ public final class ContactsAndWorldManagersController {
             // Any event that disappeared locally was claimed/finished -> broadcast claimed=true + who claimed it!
             for (String prevId : new ArrayList<String>(lastSeenBarEventIds)) {
                 if (!cur.contains(prevId) && !claimedBarEvents.contains(prevId)) {
-                    claimedBarEvents.add(prevId);
-                    claimedBarEventBy.put(prevId, myName);
-                    session.send(ContactsAndWorldProtocol.buildBarEventMsg(localId, ++seq, "", prevId, true, myName, curList));
+                    markBarEventClaimed("", prevId, session);
                 }
             }
             // Host also broadcasts authoritative per-market active bar event list so all players see the exact same bar encounters

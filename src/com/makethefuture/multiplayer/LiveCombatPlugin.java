@@ -702,8 +702,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                     sendRoster(c, session);
                 }
                 releaseRemoteShipsForDisconnectedPeers(c, session);
-                drainUnusedRiderReinforcementRequests();
-                spawnPartnerShipsIfNeeded(c);
+                        spawnPartnerShipsIfNeeded(c);
                 placeRiderAtBottomEdge(c, amount);
                 applyPartnerShips(c);
                 ensureLocalPlayerShipControl(c);
@@ -1421,11 +1420,6 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 } catch (RuntimeException ignored) {}
             }
         }
-    }
-
-    /** Drains any legacy CB_REINF_REQ messages without auto-deploying Host reserves. */
-    private void drainUnusedRiderReinforcementRequests() {
-        RiderCombatParity.get().drainReinforcementRequests();
     }
 
     private boolean mirroredAllyFor(String key, int localSide, LiveCombatController c) {

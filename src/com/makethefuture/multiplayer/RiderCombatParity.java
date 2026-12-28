@@ -54,8 +54,6 @@ public final class RiderCombatParity {
     private final Map<String, String> pilotByShip = new LinkedHashMap<String, String>();
     private final List<MultiplayerMessage> pilotInbox = new ArrayList<MultiplayerMessage>();
     private final List<MultiplayerMessage> ordersInbox = new ArrayList<MultiplayerMessage>();
-    private final List<MultiplayerMessage> reinforcementInbox = new ArrayList<MultiplayerMessage>();
-    private final Set<String> seenReinforcementRequests = new LinkedHashSet<String>();
     /** Peers that announced which ship they pilot (their default no longer applies to other ships). */
     private final Set<String> announcedPilots = new LinkedHashSet<String>();
     /** Defaults seeded from session data: shipKey -> peer. */
@@ -101,8 +99,6 @@ public final class RiderCombatParity {
         pilotByShip.clear();
         pilotInbox.clear();
         ordersInbox.clear();
-        reinforcementInbox.clear();
-        seenReinforcementRequests.clear();
         hostRiderSpawns.clear();
         hostRiderHeldInReserve.clear();
         announcedPilots.clear();
@@ -201,7 +197,6 @@ public final class RiderCombatParity {
         return true;
     }
 
-    public static final String CB_REINF_REQ = "CB_REINF_REQ";
     public static final String CB_RIDER_SPAWN = "CB_RIDER_SPAWN";
     /** Special memberId key representing the Host's authoritative side-0 deploy line. */
     public static final String HOST_DEPLOY_LINE_KEY = "*";
@@ -430,17 +425,13 @@ public final class RiderCombatParity {
     // ------------------------------------------------------------------ network inbox
 
     public static boolean isParityMessage(String type) {
-        return CB_PILOT.equals(type) || CB_ORDERS.equals(type) || CB_REINF_REQ.equals(type) || CB_RIDER_SPAWN.equals(type);
+        return CB_PILOT.equals(type) || CB_ORDERS.equals(type) || CB_RIDER_SPAWN.equals(type);
     }
 
     public synchronized void onMessage(MultiplayerMessage m) {
         if (m == null) return;
         String id = m.get("id", "");
         if (!battleId.isEmpty() && !id.isEmpty() && !id.equals(battleId)) return;
-        if (CB_REINF_REQ.equals(m.type)) {
-            if (reinforcementInbox.size() < 32) reinforcementInbox.add(m);
-            return;
-        }
         if (CB_RIDER_SPAWN.equals(m.type)) {
             String mid = m.get("mid", "");
             if (mid.isEmpty()) return;
@@ -459,19 +450,6 @@ public final class RiderCombatParity {
             return;
         }
         if (CB_PILOT.equals(m.type)) pilotInbox.add(m); else if (CB_ORDERS.equals(m.type)) ordersInbox.add(m);
-    }
-
-    /** Host side: drains rider reinforcement requests, dropping duplicates (same sender + seq). */
-    public synchronized List<MultiplayerMessage> drainReinforcementRequests() {
-        List<MultiplayerMessage> out = new ArrayList<MultiplayerMessage>();
-        for (MultiplayerMessage m : reinforcementInbox) {
-            String k = m.get("from", "") + "#" + m.get("seq", "");
-            if (!seenReinforcementRequests.add(k)) continue;
-            out.add(m);
-        }
-        reinforcementInbox.clear();
-        if (seenReinforcementRequests.size() > 512) seenReinforcementRequests.clear();
-        return out;
     }
 
     private synchronized List<MultiplayerMessage> drainPilotInbox() {

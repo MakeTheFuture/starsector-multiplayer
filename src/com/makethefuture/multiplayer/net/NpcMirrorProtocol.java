@@ -97,12 +97,47 @@ public final class NpcMirrorProtocol {
     // ------------------------------------------------------------------ snapshots
 
     public static MultiplayerMessage snapshotMessage(String loc, long seq, List<NpcState> states) {
+        return snapshotMessage(loc, seq, states, false);
+    }
+
+    /**
+     * Source-authoritative snapshot with explicit broadcaster pause flag.
+     * While paused, callers pass effective (0, 0) velocity without mutating vanilla fleet velocities.
+     */
+    public static MultiplayerMessage snapshotMessage(String loc, long seq, List<NpcState> states, boolean paused) {
         MultiplayerMessage m = new MultiplayerMessage(NPC_SNAPSHOT);
         m.put("loc", loc == null ? "" : loc);
         m.put("seq", seq);
         m.put("f", encodeStates(states));
         m.put("t", System.currentTimeMillis());
+        if (paused) m.put("paused", true);
         return m;
+    }
+
+    /** True when the broadcasting region authority marked this snapshot as paused. */
+    public static boolean isSnapshotPaused(MultiplayerMessage m) {
+        return m != null && m.getBool("paused", false);
+    }
+
+    /**
+     * Pure: effective wire velocity for a fleet snapshot. When paused, serializes (0, 0)
+     * without ever mutating the Starsector fleet's real velocity vector.
+     */
+    public static float[] effectiveVelocity(float vx, float vy, boolean paused) {
+        return paused ? new float[] { 0f, 0f } : new float[] { vx, vy };
+    }
+
+    /**
+     * Pure: broadcaster cadence gate. Fires immediately on pause/unpause transitions (eliminating
+     * initial overshoot on pause and restoring motion on frame 1 of unpause), and throttles steady
+     * paused broadcasts to a lightweight keepalive interval.
+     */
+    public static boolean shouldBroadcastSnapshot(long lastSentMs, long nowMs,
+                                                  boolean paused, boolean lastBroadcastPaused,
+                                                  long activeIntervalMs, long pausedIntervalMs) {
+        if (paused != lastBroadcastPaused) return true;
+        long interval = paused ? pausedIntervalMs : activeIntervalMs;
+        return nowMs - lastSentMs >= interval;
     }
 
     public static String encodeStates(List<NpcState> states) {

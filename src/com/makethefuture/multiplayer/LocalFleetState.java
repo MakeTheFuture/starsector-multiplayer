@@ -138,6 +138,13 @@ public final class LocalFleetState {
      * Builds a FLEET_STATE message. While in combat the campaign fleet keeps
      * its last position, which is what the partner should see.
      */
+    /** Pure: true when the local campaign is paused or in a pausing UI state (menu, dialog, market, refit). */
+    public static boolean isEffectivePaused(boolean sectorPaused, String status) {
+        if (sectorPaused) return true;
+        return PAUSED.equals(status) || IN_MENU.equals(status) || IN_DIALOG.equals(status)
+                || IN_MARKET.equals(status) || REFITTING.equals(status);
+    }
+
     public static MultiplayerMessage capture(String status) {
         SectorAPI sector = Global.getSector();
         if (sector == null) return null;
@@ -148,12 +155,16 @@ public final class LocalFleetState {
         MultiplayerConfig cfg = MultiplayerConfig.get();
         MultiplayerSession session = MultiplayerSession.get();
         String role = session.getActiveRole();
+        boolean effectivePaused = isEffectivePaused(sector.isPaused(), status);
+        float[] ev = com.makethefuture.multiplayer.net.NpcMirrorProtocol.effectiveVelocity(
+                vel == null ? 0f : vel.x, vel == null ? 0f : vel.y, effectivePaused);
         MultiplayerMessage m = new MultiplayerMessage(MultiplayerProtocol.FLEET_STATE);
         m.put("loc", locationId(pf.getContainingLocation()));
         m.put("x", loc == null ? 0f : loc.x);
         m.put("y", loc == null ? 0f : loc.y);
-        m.put("vx", vel == null ? 0f : vel.x);
-        m.put("vy", vel == null ? 0f : vel.y);
+        m.put("vx", ev[0]);
+        m.put("vy", ev[1]);
+        if (effectivePaused) m.put("paused", true);
         m.put("facing", pf.getFacing());
         m.put("tp", pf.isTransponderOn());
         m.put("burn", pf.getCurrBurnLevel());

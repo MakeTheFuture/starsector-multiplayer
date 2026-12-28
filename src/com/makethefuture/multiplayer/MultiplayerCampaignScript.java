@@ -28,6 +28,7 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
     private final NpcMirrorController npcMirror = NpcMirrorController.get();
     private long lastSentMs = 0;
     private String lastSentStatus = null;
+    private boolean lastSentPaused = false;
     private boolean wasLinked = false;
     private String bannerText = null;
     private long lastSlowTickLogMs = 0L;
@@ -117,13 +118,16 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
                 }
                 partnerRegistry.applyRosters(session.getPeerHullsMap());
                 String status = LocalFleetState.detectStatus();
-                long interval = 1000L / Math.max(1, MultiplayerConfig.get().updatesPerSecond);
-                if (now - lastSentMs >= interval || !status.equals(lastSentStatus)) {
+                boolean localPaused = LocalFleetState.isEffectivePaused(sector.isPaused(), status);
+                long interval = localPaused ? NpcMirrorController.PAUSED_SNAPSHOT_INTERVAL_MS
+                        : (1000L / Math.max(1, MultiplayerConfig.get().updatesPerSecond));
+                if (now - lastSentMs >= interval || !status.equals(lastSentStatus) || localPaused != lastSentPaused) {
                     MultiplayerMessage m = LocalFleetState.capture(status);
                     if (m != null) {
                         session.sendFleetState(m);
                         lastSentMs = now;
                         lastSentStatus = status;
+                        lastSentPaused = localPaused;
                     }
                 }
                 partnerRegistry.receive(session.drainPartnerFleetUpdates());

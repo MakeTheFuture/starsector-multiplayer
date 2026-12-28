@@ -302,19 +302,6 @@ public final class PartnerTradeController {
         }
     }
 
-    /** Legacy single-sided helper: updates our outgoing offer, clears BOTH confirmations, and streams TRADE_LIVE_OFFER. */
-    public synchronized void updateLiveOffer(Bundle offered, Sender out) {
-        Bundle next = offered == null ? new Bundle() : offered;
-        String prevSig = TradeProtocol.encodeBundle(liveMyOffer);
-        String nextSig = TradeProtocol.encodeBundle(next);
-        if (prevSig.equals(nextSig)) return;
-        liveMyOffer = next;
-        clearBothConfirmations();
-        if (out != null && !liveTradeId.isEmpty()) {
-            emit(out, TradeProtocol.liveOffer(liveTradeId, liveMyOffer));
-        }
-    }
-
     /** Local player clicks "Confirm Trade" button on the Trade Summary panel. */
     public synchronized boolean setLocalLiveConfirmed(boolean confirmed, Sender out) {
         if (!localTradeOpen || liveTradeId.isEmpty()) return false;

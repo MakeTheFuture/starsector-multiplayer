@@ -764,12 +764,8 @@ public final class LiveCombatController {
             log.info("Multiplayer: requestJoin ignored (phase=" + phase + ", battleId=" + battleId + ")");
             return false;
         }
-        phase = Phase.JOIN_REQUESTED;
-        phaseSinceMs = now;
-        localSide = 0;
         log.info("Multiplayer: requesting join for battle " + battleId + " as " + localPlayerName);
-        out.send(CombatProtocol.msg(CombatProtocol.CB_JOIN, battleId).put("from", localPeerId).put("name", localPlayerName).put("side", 0));
-        return true;
+        return requestJoinAs(localPeerId, localPlayerName, 0, 0, out, now);
     }
 
     /** Challenge the partner to a player battle (Real Battle). */
