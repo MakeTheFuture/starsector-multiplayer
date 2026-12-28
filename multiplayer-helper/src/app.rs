@@ -91,11 +91,31 @@ pub enum State {
     Idle,
     Hosting,
     Joining,
+    AwaitingRiderApproval,
     DownloadingSave,
     Connected,
     Error,
     /// 0.9.0: the guest's mods or versions differ from the host's; no save was copied.
     ModMismatch,
+}
+
+pub const RIDER_APPROVAL_WAIT: &str = "Waiting for the Host to approve your Ride-Along request...";
+
+/// Updates the join status as the save arrives. A rider stays in the approval
+/// wait until the host has approved and the first save bytes arrive.
+fn apply_save_progress(s: &mut Status, done: u64, total: u64) {
+    if s.state == State::AwaitingRiderApproval {
+        if done == 0 {
+            return;
+        }
+        s.state = State::DownloadingSave;
+        s.message = "Copying save...".into();
+        tracing::info!("host approved the Ride-Along request; copying the save");
+    }
+    if s.state == State::DownloadingSave {
+        s.bytes_transferred = done;
+        s.total_bytes = total;
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -853,7 +873,7 @@ impl App {
                 .clone()
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| self.config.display_name.clone()),
-            starsector_version: req.starsector_version.clone().unwrap_or_default(),
+            starsector_version: advertised.game_version.clone().unwrap_or_default(),
             mod_list_hash: req.mod_list_hash.clone().unwrap_or_default(),
             has_password,
             player_count: 1,
@@ -1323,7 +1343,12 @@ impl App {
             self.clear_pending_join(my_gen).await;
             return Err("Join cancelled".into());
         }
-        self.set_status(State::DownloadingSave, "Copying save...").await;
+        if req.rider_requested {
+            self.set_status(State::AwaitingRiderApproval, RIDER_APPROVAL_WAIT).await;
+            tracing::info!("waiting for the host to approve the Ride-Along request before copying the save");
+        } else {
+            self.set_status(State::DownloadingSave, "Copying save...").await;
+        }
         let (ptx, mut prx) = watch::channel((0u64, 0u64));
         let progress_task = {
             let app = self.clone();
@@ -1331,10 +1356,7 @@ impl App {
                 while prx.changed().await.is_ok() {
                     let (done, total) = *prx.borrow();
                     let mut s = app.status.lock().await;
-                    if s.state == State::DownloadingSave {
-                        s.bytes_transferred = done;
-                        s.total_bytes = total;
-                    }
+                    apply_save_progress(&mut s, done, total);
                 }
             })
         };
@@ -1374,6 +1396,10 @@ impl App {
         if let Some(n) = received_len {
             // Record the finished copy exactly (the progress reporter may lag behind).
             let mut s = self.status.lock().await;
+            if s.state == State::AwaitingRiderApproval {
+                s.state = State::DownloadingSave;
+                s.message = "Copying save...".into();
+            }
             s.bytes_transferred = n;
             s.total_bytes = n;
         }
@@ -1636,7 +1662,7 @@ impl App {
             return true;
         }
         let mut s = self.status.lock().await;
-        if s.state == State::Joining || s.state == State::DownloadingSave {
+        if s.state == State::Joining || s.state == State::AwaitingRiderApproval || s.state == State::DownloadingSave {
             s.state = State::Idle;
             s.message = "Online".into();
             s.bytes_transferred = 0;
@@ -1858,5 +1884,44 @@ mod lock_order_tests {
             .expect("concurrent status() + session/status updates must never deadlock");
         app.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod rider_approval_progress_tests {
+    use super::*;
+
+    fn status(state: State, message: &str) -> Status {
+        Status {
+            state,
+            message: message.into(),
+            bytes_transferred: 0,
+            total_bytes: 0,
+            save_name: None,
+            mismatch: None,
+        }
+    }
+
+    #[test]
+    fn rider_waits_for_approval_until_save_bytes_arrive() {
+        let mut s = status(State::AwaitingRiderApproval, RIDER_APPROVAL_WAIT);
+        apply_save_progress(&mut s, 0, 4096);
+        assert_eq!(s.state, State::AwaitingRiderApproval);
+        assert_eq!(s.message, "Waiting for the Host to approve your Ride-Along request...");
+        assert_eq!((s.bytes_transferred, s.total_bytes), (0, 0));
+        assert_eq!(serde_json::to_value(s.state).unwrap(), "awaiting_rider_approval");
+
+        apply_save_progress(&mut s, 1024, 4096);
+        assert_eq!(s.state, State::DownloadingSave);
+        assert_eq!(s.message, "Copying save...");
+        assert_eq!((s.bytes_transferred, s.total_bytes), (1024, 4096));
+
+        apply_save_progress(&mut s, 4096, 4096);
+        assert_eq!((s.bytes_transferred, s.total_bytes), (4096, 4096));
+
+        let mut idle = status(State::Idle, "Online");
+        apply_save_progress(&mut idle, 1024, 4096);
+        assert_eq!(idle.state, State::Idle);
+        assert_eq!((idle.bytes_transferred, idle.total_bytes), (0, 0));
     }
 }

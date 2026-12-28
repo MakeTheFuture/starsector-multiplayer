@@ -557,6 +557,15 @@ public final class MultiplayerHudPanel {
     private String lastSignature = "";
     private PartnerFleetRegistry activeRegistry = null;
     private boolean failed = false;
+    private final ConnectionHistory connectionHistory = new ConnectionHistory();
+    private final List<LiveCell> liveCells = new ArrayList<LiveCell>();
+    private boolean updatingCells = false;
+    private int cellCursor = 0;
+    private HudBgPlugin hudBg = null;
+    private ColumnLayout currentLayout = null;
+    private TextWidth currentMeasurer = null;
+    private float builtScreenW = -1f, builtScreenH = -1f;
+    private final java.util.Set<String> warningPeers = new java.util.HashSet<String>();
 
     private MultiplayerHudPanel() {}
 
@@ -845,27 +854,62 @@ public final class MultiplayerHudPanel {
         return stalled || reconnecting || packetLossPct > PACKET_LOSS_WARN_PCT;
     }
 
-    /** Pure: plain-English hover tooltip for the Ping cell (ping, Direct/Relayed path, packet loss %). */
+    /** Pure: plain-English multi-line hover tooltip for the Ping cell. */
     public static String formatPingTooltip(int pingMs, float packetLossPct, String connectionType,
                                            boolean stalled, boolean reconnecting) {
+        return formatPingTooltip(pingMs, packetLossPct, connectionType, stalled, reconnecting, pingMs, packetLossPct);
+    }
+
+    public static String formatPingTooltip(int pingMs, float packetLossPct, String connectionType,
+                                           boolean stalled, boolean reconnecting, int peakPing, float peakLoss) {
         StringBuilder sb = new StringBuilder();
-        sb.append("Ping: ").append(pingMs >= 0 ? (pingMs + " ms") : "--");
-        if (connectionType != null && !connectionType.trim().isEmpty() && !"none".equalsIgnoreCase(connectionType.trim())) {
-            String path = "relayed".equalsIgnoreCase(connectionType.trim()) ? "Relayed"
-                    : ("direct".equalsIgnoreCase(connectionType.trim()) ? "Direct" : connectionType.trim());
-            sb.append(" | ").append(path);
-        }
-        if (packetLossPct >= 0f) {
-            sb.append(" | Packet loss: ").append(String.format(java.util.Locale.ROOT, "%.1f%%", packetLossPct));
-        }
+        String type = connectionType == null ? "" : connectionType.trim();
+        String path;
+        if (type.isEmpty() || "none".equalsIgnoreCase(type)) path = reconnecting ? "Reconnecting" : "Unknown";
+        else if ("relayed".equalsIgnoreCase(type) || "relay".equalsIgnoreCase(type)) path = "Relay";
+        else if ("direct".equalsIgnoreCase(type)) path = "Direct";
+        else path = type;
+        sb.append("Connection: ").append(path);
+
+        int worstPing = Math.max(pingMs, peakPing);
+        float loss = Float.isFinite(packetLossPct) ? packetLossPct : -1f;
+        float worstLoss = Float.isFinite(peakLoss) ? Math.max(loss, peakLoss) : loss;
+        sb.append("\nPing: ").append(pingMs >= 0 ? (pingMs + " ms") : "--")
+          .append(" (30s peak: ").append(worstPing >= 0 ? (worstPing + " ms") : "--").append(')');
+        sb.append("\nPacket loss: ").append(loss >= 0f ? String.format(java.util.Locale.ROOT, "%.1f%%", loss) : "--")
+          .append(" (30s peak: ").append(worstLoss >= 0f ? String.format(java.util.Locale.ROOT, "%.1f%%", worstLoss) : "--")
+          .append(')');
         if (reconnecting) {
             sb.append("\nReconnecting to host...");
         } else if (stalled) {
             sb.append("\nConnection stalled (no heartbeat for over 2s).");
-        } else if (packetLossPct > PACKET_LOSS_WARN_PCT) {
+        } else if (loss > PACKET_LOSS_WARN_PCT) {
             sb.append("\nElevated packet loss detected.");
         }
         return sb.toString();
+    }
+
+    private static MultiplayerHelperClient.Status helperStatus() {
+        try {
+            MultiplayerHelperClient.Snapshot hsnap = MultiplayerHelperClient.session().snapshot();
+            return hsnap == null ? null : hsnap.status;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private void sampleConnections(MultiplayerSession session, long now) {
+        MultiplayerHelperClient.Status hst = helperStatus();
+        float loss = hst != null ? hst.packetLossPct : -1f;
+        java.util.Set<String> ids = new java.util.HashSet<String>();
+        for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
+            if (rp == null || rp.id == null) continue;
+            ids.add(rp.id);
+            int ping = rp.pingMs >= 0 ? rp.pingMs : (rp.quality != null ? rp.quality.getPingMs() : -1);
+            connectionHistory.record(rp.id, now, ping, loss);
+        }
+        connectionHistory.retainPeers(ids);
+        connectionHistory.pruneAll(now);
     }
 
     /** Display text for the Status cell: shows compact warning badges (SOS / FUEL) or subtle activity cues.
@@ -924,21 +968,43 @@ public final class MultiplayerHudPanel {
         if (r == null || "_waiting".equals(r.peerId)) return null;
         String role = roleLabel(r);
         String alert = com.makethefuture.multiplayer.net.MultiplayerQolProtocol.formatAlertTooltip(r.name, r.distress, r.fuelRatio, r.supplyRatio);
+        alert = alert.replace(" | ", "\n");
+        String first;
         if (!r.isLocal && overNameCell) {
             if (localIsRider) {
                 if (com.makethefuture.multiplayer.net.SharedFleetProtocol.riderMayOpenPartnerMenu(r.peerId, r.riderOf, localRiderOf)) {
-                    String action = role + " — Click to trade with " + r.name;
-                    return alert.isEmpty() ? action : (action + " (" + alert + ")");
+                    first = role + " — Click to trade with " + r.name;
+                } else {
+                    first = alert.isEmpty() ? (r.name + " (" + role + ")") : role;
                 }
-                return alert.isEmpty() ? (r.name + " (" + role + ")") : (role + " — " + alert);
+            } else {
+                first = role + " — Click to set course to " + r.name;
             }
-            String nav = role + " — Click to set course to " + r.name;
-            return alert.isEmpty() ? nav : (nav + " (" + alert + ")");
+        } else if (overNameCell) {
+            first = r.name + " (" + role + ")";
+        } else {
+            first = "";
         }
-        if (overNameCell) {
-            return alert.isEmpty() ? (r.name + " (" + role + ")") : (r.name + " (" + role + ") — " + alert);
+        StringBuilder sb = new StringBuilder(first);
+        if (!alert.isEmpty()) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(alert);
         }
-        return alert.isEmpty() ? null : alert;
+        if (isRiderRow(r)) {
+            CampaignSpeedAndPauseController.PeerVote v = CampaignSpeedAndPauseController.get().getLastVotes().get(r.peerId);
+            if (v != null && v.rider) {
+                if (v.pauseVote) {
+                    if (sb.length() > 0) sb.append('\n');
+                    sb.append(CampaignSpeedAndPauseController.get().isSharedPaused()
+                            ? "Would like to resume (does not vote)" : "Would like to pause (does not vote)");
+                }
+                if (v.explicitSpeedUp) {
+                    if (sb.length() > 0) sb.append('\n');
+                    sb.append("Would like to speed up (does not vote)");
+                }
+            }
+        }
+        return sb.length() == 0 ? null : sb.toString();
     }
 
     /** Lays in a native Starsector course to a remote teammate (stand-in fleet if same location, else star system / hyperspace). */
@@ -1065,6 +1131,11 @@ public final class MultiplayerHudPanel {
             if (graceStatus) showSession = true;
             boolean show = shouldShowHud(cfg.isShowHudPanel(), showSession,
                     inCampaign, dialogOpen, menuOpen, coreTabOpen, inCombat);
+            if (session != null && (session.isLinked() || session.isHosting())) {
+                sampleConnections(session, System.currentTimeMillis());
+            } else if (!graceStatus) {
+                connectionHistory.clear();
+            }
             if (!show) {
                 removePanel();
                 return;
@@ -1086,8 +1157,13 @@ public final class MultiplayerHudPanel {
             List<PlayerRow> rows = buildRows(sector, session, partner, localSummary);
             if (graceStatus) rows.add(hostDisconnectStatusRow());
             String sig = signatureOf(rows, cfg.isShowConnectionQuality());
-            if (panel == null || !sig.equals(lastSignature)) {
+            float sw = Global.getSettings().getScreenWidth();
+            float sh = Global.getSettings().getScreenHeight();
+            if (panel == null || hudBg == null || !sig.equals(lastSignature)
+                    || sw != builtScreenW || sh != builtScreenH) {
                 rebuildPanel(screen, rows, cfg.isShowConnectionQuality(), sig);
+            } else {
+                updatePanel(rows, cfg.isShowConnectionQuality());
             }
         } catch (RuntimeException e) {
             if (!failed) log.warn("Multiplayer: HUD panel error", e);
@@ -1449,51 +1525,165 @@ public final class MultiplayerHudPanel {
         return s.substring(0, Math.max(1, max - 2)) + "..";
     }
 
+    /** Structural signature: live values update existing cells without replacing the panel. */
     private static String signatureOf(List<PlayerRow> rows, boolean showLatency) {
         StringBuilder sb = new StringBuilder();
         sb.append(showLatency ? '1' : '0');
-        sb.append(MultiplayerConfig.get().isColorCodePlayers() ? 'c' : 'n');
         for (PlayerRow r : rows) {
-            sb.append('|').append(playerLine(r, showLatency))
-              .append('#').append(displayStatusText(r))
-              .append('#').append(formatSuppliesCell(r)).append('@').append(supplyLevel(rowSupplyDays(r)))
-              .append('#').append(r.riderOf);
+            sb.append('|').append(r.peerId.length()).append(':').append(r.peerId)
+              .append('#').append(r.riderOf.length()).append(':').append(r.riderOf)
+              .append('#').append(isRiderRow(r)).append(r.isLocal)
+              .append(isHostDisconnectStatusRow(r));
         }
-        sb.append('|').append(TimeControlView.capture().signature());
         return sb.toString();
     }
 
-    private static void addCell(CustomPanelAPI parent, float x, float y, float w, float h, String text, Color color, String font) {
-        addCellWithTooltip(parent, x, y, w, h, text, color, font, null);
-    }
+    /** Native tooltip whose paragraphs follow live values while the player keeps hovering. */
+    static final class LiveTooltip implements TooltipMakerAPI.TooltipCreator {
+        private String text;
+        private final boolean connection;
+        private TooltipMakerAPI rendered;
+        private final List<com.fs.starfarer.api.ui.LabelAPI> labels = new ArrayList<com.fs.starfarer.api.ui.LabelAPI>();
 
-    private static void addCellWithTooltip(CustomPanelAPI parent, float x, float y, float w, float h,
-                                           String text, Color color, String font, String tip) {
-        TooltipMakerAPI cell = parent.createUIElement(w, h, false);
-        if (font != null) cell.setParaFont(font);
-        float topPad = Math.max(0f, Math.round((h - 14f) * 0.5f));
-        cell.addPara(text == null ? "" : text, color, topPad);
-        parent.addUIElement(cell).inTL(x, y);
-        if (tip != null && !tip.isEmpty()) {
-            MpUiPrimitives.addHoverTooltip(cell, cell, tip, Math.min(340f, tooltipWidth(tip, -1f, 1200f)));
+        LiveTooltip(String text, boolean connection) {
+            this.text = text == null ? "" : text;
+            this.connection = connection;
+        }
+
+        public boolean isTooltipExpandable(Object tooltipParam) { return false; }
+
+        public float getTooltipWidth(Object tooltipParam) {
+            if (connection) return 360f;
+            float widest = 0f;
+            for (String line : text.split("\n", -1)) {
+                widest = Math.max(widest, tooltipWidth(line, -1f, 1200f));
+            }
+            return Math.min(340f, Math.max(TOOLTIP_MIN_W, widest));
+        }
+
+        public void createTooltip(TooltipMakerAPI tooltip, boolean expanded, Object tooltipParam) {
+            rendered = tooltip;
+            labels.clear();
+            if (text.isEmpty()) return;
+            String[] lines = text.split("\n", -1);
+            for (int i = 0; i < lines.length; i++) {
+                labels.add(tooltip.addPara(lines[i], Misc.getHighlightColor(), i == 0 ? 0f : 3f));
+            }
+        }
+
+        void update(String next) {
+            String value = next == null ? "" : next;
+            if (value.equals(text)) return;
+            text = value;
+            if (rendered == null) return;
+            String[] lines = value.isEmpty() ? new String[0] : value.split("\n", -1);
+            for (int i = 0; i < lines.length; i++) {
+                if (i < labels.size()) {
+                    com.fs.starfarer.api.ui.LabelAPI l = labels.get(i);
+                    if (l != null && !lines[i].equals(l.getText())) l.setText(lines[i]);
+                } else {
+                    labels.add(rendered.addPara(lines[i], Misc.getHighlightColor(), i == 0 ? 0f : 3f));
+                }
+            }
+            for (int i = lines.length; i < labels.size(); i++) {
+                com.fs.starfarer.api.ui.LabelAPI l = labels.get(i);
+                if (l != null) l.setText("");
+            }
         }
     }
 
-    private static void addCenteredCell(CustomPanelAPI parent, float x, float y, float w, float h,
-                                        String text, Color color, String font) {
+    private static final class LiveCell {
+        final TooltipMakerAPI cell;
+        final com.fs.starfarer.api.ui.LabelAPI label;
+        LiveTooltip tip;
+        String text;
+        Color color;
+        float x;
+        final float y;
+
+        LiveCell(TooltipMakerAPI cell, com.fs.starfarer.api.ui.LabelAPI label, String text, Color color, float x, float y) {
+            this.cell = cell;
+            this.label = label;
+            this.text = text;
+            this.color = color;
+            this.x = x;
+            this.y = y;
+        }
+    }
+
+    private void attachLiveTooltip(LiveCell c, String tip, boolean connection) {
+        if (c.tip != null) {
+            c.tip.update(tip);
+        } else if (tip != null && !tip.isEmpty()) {
+            LiveTooltip live = new LiveTooltip(tip, connection);
+            try {
+                c.cell.addTooltipTo(live, c.cell, TooltipMakerAPI.TooltipLocation.BELOW);
+                c.tip = live;
+            } catch (RuntimeException e) {
+                log.warn("Multiplayer: could not attach Player List tooltip", e);
+            }
+        }
+    }
+
+    private void addCell(CustomPanelAPI parent, float x, float y, float w, float h, String text, Color color, String font) {
+        addCellWithTooltip(parent, x, y, w, h, text, color, font, null);
+    }
+
+    private void addCellWithTooltip(CustomPanelAPI parent, float x, float y, float w, float h,
+                                    String text, Color color, String font, String tip) {
+        putCell(parent, x, y, w, h, text, color, font, tip, false, false);
+    }
+
+    private void addCenteredCell(CustomPanelAPI parent, float x, float y, float w, float h,
+                                 String text, Color color, String font) {
+        putCell(parent, x, y, w, h, text, color, font, null, true, false);
+    }
+
+    private void putCell(CustomPanelAPI parent, float x, float y, float w, float h,
+                         String text, Color color, String font, String tip, boolean centered, boolean connection) {
+        String value = text == null ? "" : text;
+        if (updatingCells) {
+            if (cellCursor >= liveCells.size()) throw new IllegalStateException("Player List cell count changed");
+            LiveCell c = liveCells.get(cellCursor++);
+            if (c.label != null) {
+                if (!value.equals(c.text)) c.label.setText(value);
+                if (color != null && !color.equals(c.color)) c.label.setColor(color);
+            }
+            c.text = value;
+            c.color = color;
+            if (c.x != x) {
+                PositionAPI pos = c.cell.getPosition();
+                if (pos != null) {
+                    pos.setWidth(w);
+                    pos.inTL(x, c.y);
+                }
+                c.x = x;
+            }
+            attachLiveTooltip(c, tip, connection);
+            return;
+        }
         TooltipMakerAPI cell = parent.createUIElement(w, h, false);
         if (font != null) cell.setParaFont(font);
         float topPad = Math.max(0f, Math.round((h - 14f) * 0.5f));
-        com.fs.starfarer.api.ui.LabelAPI lbl = cell.addPara(text == null ? "" : text, color, topPad);
-        if (lbl != null) lbl.setAlignment(com.fs.starfarer.api.ui.Alignment.MID);
+        com.fs.starfarer.api.ui.LabelAPI lbl = cell.addPara(value, color, topPad);
+        if (centered && lbl != null) lbl.setAlignment(com.fs.starfarer.api.ui.Alignment.MID);
         parent.addUIElement(cell).inTL(x, y);
+        LiveCell c = new LiveCell(cell, lbl, value, color, x, y);
+        liveCells.add(c);
+        attachLiveTooltip(c, tip, connection);
     }
 
-    private static void addTooltipZone(CustomPanelAPI parent, float x, float y, float w, float h, String tip) {
+    private void addTooltipZone(CustomPanelAPI parent, float x, float y, float w, float h, String tip) {
         if (tip == null || tip.isEmpty() || w <= 0f || h <= 0f) return;
         TooltipMakerAPI zone = parent.createUIElement(w, h, false);
         parent.addUIElement(zone).inTL(x, y);
-        MpUiPrimitives.addHoverTooltip(zone, zone, tip, Math.min(340f, tooltipWidth(tip, -1f, 1200f)));
+        float width = tip.indexOf('\n') >= 0 ? 340f : Math.min(340f, tooltipWidth(tip, -1f, 1200f));
+        LiveTooltip live = new LiveTooltip(tip, false);
+        try {
+            zone.addTooltipTo(live, zone, TooltipMakerAPI.TooltipLocation.BELOW);
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: could not attach Player List tooltip", e);
+        }
     }
 
     private void rebuildMinimizedPanel(UIPanelAPI screen, String sig) {
@@ -1579,6 +1769,39 @@ public final class MultiplayerHudPanel {
         }
         y += COL_HEADER_HEIGHT;
 
+        headerCellCount = liveCells.size() - 1;
+        warningPeers.clear();
+        renderRows(p, lay, y, rows, showLatency, tw);
+        p.getPosition().inTR(MARGIN_RIGHT, MARGIN_TOP);
+        screen.addComponent(p);
+        attachedTo = screen;
+        panel = p;
+        hudBg = bg;
+        currentLayout = lay;
+        currentMeasurer = tw;
+        builtScreenW = sw;
+        builtScreenH = sh;
+        lastSignature = sig;
+        failed = false;
+    }
+
+    private void updatePanel(List<PlayerRow> rows, boolean showLatency) {
+        hudBg.rows = rows;
+        hudBg.time = TimeControlView.capture();
+        // The summary cell is the first recorded cell; headers are static.
+        updatingCells = true;
+        cellCursor = 1 + headerCellCount;
+        try {
+            renderRows(panel, currentLayout, rowsTopOffset(), rows, showLatency, currentMeasurer);
+        } finally {
+            updatingCells = false;
+        }
+    }
+
+    private int headerCellCount = 0;
+
+    private void renderRows(CustomPanelAPI p, ColumnLayout lay, float y, List<PlayerRow> rows,
+                            boolean showLatency, TextWidth tw) {
         boolean localRider = RiderFleetController.get().isLocalRider();
         String localRiderOf = localRider ? RiderFleetController.get().getLocalRiderOf() : "";
         for (PlayerRow r : rows) {
@@ -1620,25 +1843,39 @@ public final class MultiplayerHudPanel {
                 boolean reconnecting = RiderHostDisconnectController.get().isInGrace();
                 boolean stalled = isRowStalled(r);
                 int parsedPing = parsePingMs(r.latencyLine);
-                String pingTip = formatPingTooltip(parsedPing, lossPct, connType, stalled, reconnecting);
+                long now = System.currentTimeMillis();
+                int peakPing = parsedPing;
+                float peakLoss = lossPct;
+                if (r.isLocal) {
+                    connType = "Local";
+                } else {
+                    peakPing = Math.max(peakPing, connectionHistory.peakPing(r.peerId, now));
+                    peakLoss = Math.max(peakLoss, connectionHistory.peakLoss(r.peerId, now));
+                    if (connType == null || connType.isEmpty() || "none".equalsIgnoreCase(connType)) {
+                        for (MultiplayerSession.RemotePeer rp : MultiplayerSession.get().getRemotePeers()) {
+                            if (rp != null && r.peerId.equals(rp.id) && rp.quality != null) {
+                                connType = rp.quality.getConnectionType();
+                                break;
+                            }
+                        }
+                    }
+                }
+                StringBuilder pingTip = new StringBuilder(formatPingTooltip(parsedPing, lossPct, connType,
+                        stalled, reconnecting, peakPing, peakLoss));
+                String supplies = suppliesTooltip(r);
+                if (supplies != null && !supplies.isEmpty()) pingTip.append('\n').append(supplies);
                 boolean warn = !r.isLocal && isConnectionUnhealthy(stalled, lossPct, reconnecting);
                 float textX = lay.xPing + (warn ? 14f : 0f);
                 float textW = Math.max(20f, lay.wPing - (warn ? 14f : 0f));
-                if (warn) {
-                    MultiplayerMenuShared.addIconPanel(p, MpUiPrimitives.ICON_WARNING, lay.xPing, y + Math.round((ROW_HEIGHT - 13f) * 0.5f), 13f);
-                }
-                addCellWithTooltip(p, textX, y, textW, ROW_HEIGHT, fitText(clip(pingText, 7), textW - 2f, tw),
-                        r.isLocal ? new Color(130, 195, 175) : latencyColor(r.level), Fonts.DEFAULT_SMALL, pingTip);
+                if (warn) warningPeers.add(r.peerId);
+                else warningPeers.remove(r.peerId);
+                putCell(p, textX, y, textW, ROW_HEIGHT, fitText(clip(pingText, 7), textW - 2f, tw),
+                        r.isLocal ? new Color(130, 195, 175) : latencyColor(r.level), Fonts.DEFAULT_SMALL,
+                        pingTip.toString(), false, true);
             }
             y += ROW_HEIGHT;
         }
 
-        p.getPosition().inTR(MARGIN_RIGHT, MARGIN_TOP);
-        screen.addComponent(p);
-        attachedTo = screen;
-        panel = p;
-        lastSignature = sig;
-        failed = false;
     }
 
     /** True when this Player List row belongs to a ride-along co-pilot. */
@@ -1684,15 +1921,25 @@ public final class MultiplayerHudPanel {
      * Co-pilots: muted dash (they follow the Host).
      */
     public static int pauseColumnIcon(boolean rider, boolean sharedPaused, boolean pauseVote) {
-        if (rider) return ICON_DASH;
+        if (rider) {
+            if (!pauseVote) return ICON_DASH;
+            return sharedPaused ? ICON_PLAY : ICON_PAUSE;
+        }
         if (sharedPaused) return pauseVote ? ICON_PAUSE : ICON_PLAY;
         return pauseVote ? ICON_PAUSE : ICON_NONE;
     }
 
     /** Pure: Speed-Up column icon for one row. */
     public static int speedColumnIcon(boolean rider, boolean speedingUp) {
-        if (rider) return ICON_DASH;
+        if (rider && !speedingUp) return ICON_DASH;
         return speedingUp ? ICON_SPEED : ICON_NONE;
+    }
+
+    /** Gray marks a Ride-Along player's non-voting time-control signal. */
+    public static final Color NON_VOTING_GRAY = new Color(160, 160, 160);
+
+    public static Color timeIconColor(boolean rider, Color votingColor) {
+        return rider ? NON_VOTING_GRAY : votingColor;
     }
 
     /** Snapshot of campaign time-control votes used to draw the icon columns and footer. */
@@ -1716,6 +1963,8 @@ public final class MultiplayerHudPanel {
             return v != null && v.pauseVote;
         }
         boolean speeding(String peerId) {
+            CampaignSpeedAndPauseController.PeerVote v = peerId == null ? null : votes.get(peerId);
+            if (v != null && v.rider) return v.explicitSpeedUp;
             try { return CampaignSpeedAndPauseController.get().isPeerSpeedingUp(peerId); } catch (RuntimeException e) { return false; }
         }
         String signature() {
@@ -1804,6 +2053,11 @@ public final class MultiplayerHudPanel {
             try { attachedTo.removeComponent(panel); } catch (RuntimeException ignored) {}
         }
         panel = null;
+        hudBg = null;
+        currentLayout = null;
+        currentMeasurer = null;
+        liveCells.clear();
+        warningPeers.clear();
         lastSignature = "";
     }
 
@@ -1827,8 +2081,8 @@ public final class MultiplayerHudPanel {
         private PositionAPI pos;
         private final ColumnLayout lay;
         private final float iconTopOffset;
-        private final List<PlayerRow> rows;
-        private final TimeControlView time;
+        private List<PlayerRow> rows;
+        private TimeControlView time;
 
         HudBgPlugin(ColumnLayout lay, float iconTopOffset, List<PlayerRow> rows, TimeControlView time) {
             this.lay = lay;
@@ -1894,6 +2148,7 @@ public final class MultiplayerHudPanel {
             if (w <= 0f || h <= 0f) return;
             float a = alphaMult <= 0f ? 1f : Math.min(1f, alphaMult);
 
+            CampaignSpeedAndPauseController.get().clearMisleadingRiderSpeedText(Global.getSector(), MultiplayerSession.get());
             MpUiPrimitives.drawVanillaWindowFrame(x, y, w, h, a, null);
 
             float cy = y + h - iconTopOffset;
@@ -1942,12 +2197,15 @@ public final class MultiplayerHudPanel {
                         MpUiPrimitives.drawSprite(SPRITE_ROLE_OWN_FLEET, ix, rcy, 14f, a);
                     }
 
+                    if (lay.showLatency && warningPeers.contains(rr.peerId)) {
+                        MpUiPrimitives.drawNativeSprite(MpUiPrimitives.ICON_WARNING, x + lay.xPing + 6.5f, rcy, 13f, 13f, a);
+                    }
                     int pi = pauseColumnIcon(rider, time.paused, time.pauseVote(rr.peerId));
                     float pcx = x + lay.xPause + lay.wPause * 0.5f;
                     if (pi == ICON_PAUSE) {
-                        MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_PAUSE, pcx, rcy, 13f, 13f, a, pauseAmber);
+                        MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_PAUSE, pcx, rcy, 13f, 13f, a, timeIconColor(rider, pauseAmber));
                     } else if (pi == ICON_PLAY) {
-                        MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_PLAY, pcx, rcy, 13f, 13f, a, playGreen);
+                        MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_PLAY, pcx, rcy, 13f, 13f, a, timeIconColor(rider, playGreen));
                     } else if (pi == ICON_DASH) {
                         MpUiPrimitives.drawDash(pcx, rcy, a);
                     }
@@ -1955,7 +2213,7 @@ public final class MultiplayerHudPanel {
                     int si = speedColumnIcon(rider, time.speeding(rr.peerId));
                     float scx = x + lay.xSpeed + lay.wSpeed * 0.5f;
                     if (si == ICON_SPEED) {
-                        MpUiPrimitives.drawFastForward(scx, rcy, 12f, a, speedCyan);
+                        MpUiPrimitives.drawFastForward(scx, rcy, 12f, a, timeIconColor(rider, speedCyan));
                     } else if (si == ICON_DASH) {
                         MpUiPrimitives.drawDash(scx, rcy, a);
                     }

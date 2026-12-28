@@ -398,7 +398,11 @@ is asked whether to keep or remove the ship.
   teammate's name lays in a course to them. The Host sees a red `×` kick button on every other player's row, which
   opens a confirmation with a block-rejoin option. A persisted minimize triangle collapses the panel to a compact
   square. It hides while a dialog, menu, core tab or battle is open. `PING`/`PONG` are answered on the socket
-  reader thread so latency is not inflated by frame time.
+  reader thread so latency is not inflated by frame time. The panel rebuilds only when its roster or layout changes;
+  changing values update existing labels and tooltip zones in place, keeping hovered tooltips open. Connection tooltips
+  show the connection type, ping, and packet loss on separate lines. `ConnectionHistory` keeps a bounded 30-second
+  window per peer to report peak ping and packet loss. Ride-Along players send their fast-forward and pause preferences
+  through the existing fleet-state fields; the panel draws those signals in gray, and consensus ignores them.
 - **Follow chains (`FollowTopology`, `FollowLinesRenderer`):** follow relationships between all players form chains.
   Loops are refused, and a chain stays together when vanilla clears the move destination on arrival. Follow lines are
   drawn for every player's follow target. When the leader of a chain turns Sustained Burn on or off, every follower in

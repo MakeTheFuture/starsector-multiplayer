@@ -1141,10 +1141,19 @@ public final class MultiplayerMenuUI {
             return;
         }
         if (BTN_PRIMARY_JOIN.equals(buttonId)) {
+            MultiplayerHelperClient.Lobby selected = helper == null ? null : findSelectedLobby(helper.snapshot());
             if (clean(joinCode).trim().isEmpty()) {
                 joinNote = "Pick a game from the list or enter a room code.";
                 joinNoteError = true;
+            } else if (requiresPassword(selected, joinPassword)) {
+                joinNote = "This game requires a password.";
+                joinNoteError = true;
+                log.info("Multiplayer: Join Game stopped because the selected game requires a password");
             } else {
+                if ("This game requires a password.".equals(joinNote)) {
+                    joinNote = "";
+                    joinNoteError = false;
+                }
                 subView = SUB_CHOOSE_PLAY_MODE;
             }
             buildOverlayContents();
@@ -1394,6 +1403,10 @@ public final class MultiplayerMenuUI {
                 joinNote = "";
             }
         } catch (NumberFormatException ignored) {}
+    }
+
+    static boolean requiresPassword(MultiplayerHelperClient.Lobby selected, String joinPassword) {
+        return selected != null && selected.hasPassword && clean(joinPassword).trim().isEmpty();
     }
 
     private MultiplayerHelperClient.Lobby findSelectedLobby(MultiplayerHelperClient.Snapshot snap) {
@@ -1817,7 +1830,7 @@ public final class MultiplayerMenuUI {
         if (snap == null) return "";
         StringBuilder sb = new StringBuilder();
         if (snap.status != null) {
-            sb.append(snap.status.state).append(':').append(snap.status.roomCode).append(':')
+            sb.append(snap.status.state).append(':').append(snap.status.message).append(':').append(snap.status.roomCode).append(':')
               .append(snap.status.bytesTransferred).append('/').append(snap.status.totalBytes).append(';');
         }
         if (snap.lobbies != null) {
@@ -1998,6 +2011,7 @@ public final class MultiplayerMenuUI {
     }
 
     public static String copyProgress(MultiplayerHelperClient.Status s) {
+        if (MultiplayerJoinView.isWaitingForRiderApproval(s)) return MultiplayerJoinView.RIDER_APPROVAL_WAIT;
         if (s != null && s.totalBytes > 0) {
             int pct = (int) Math.min(100L, Math.max(0L, s.bytesTransferred * 100L / s.totalBytes));
             return "Downloading save from host... " + pct + "% ("

@@ -159,8 +159,8 @@ async fn same_window_heartbeat_preserves_pending_join() {
     });
 
     assert!(
-        wait_for_state(&guest, State::DownloadingSave, Duration::from_secs(5)).await,
-        "guest should reach DownloadingSave while waiting for host approval"
+        wait_for_state(&guest, State::AwaitingRiderApproval, Duration::from_secs(5)).await,
+        "guest should reach AwaitingRiderApproval while waiting for host approval"
     );
 
     // Keep renewing the same window's heartbeat past the claim TTL.
@@ -172,7 +172,7 @@ async fn same_window_heartbeat_preserves_pending_join() {
     assert!(!guest.shutdown_requested(), "active heartbeat must not trigger shutdown");
     assert_eq!(
         guest.status().await.state,
-        State::DownloadingSave,
+        State::AwaitingRiderApproval,
         "same-window heartbeat must preserve the in-progress join"
     );
     assert!(!join_task.is_finished(), "pending join must still be waiting for approval");
@@ -220,8 +220,8 @@ async fn new_client_claim_resets_stale_join_state() {
     });
 
     assert!(
-        wait_for_state(&guest, State::DownloadingSave, Duration::from_secs(5)).await,
-        "guest should enter DownloadingSave"
+        wait_for_state(&guest, State::AwaitingRiderApproval, Duration::from_secs(5)).await,
+        "guest should enter AwaitingRiderApproval"
     );
 
     // Wait for win-old's lease to expire, then claim as a restarted Starsector window.
@@ -236,7 +236,7 @@ async fn new_client_claim_resets_stale_join_state() {
     assert_eq!(
         guest.status().await.state,
         State::Idle,
-        "new client claim must reset stale DownloadingSave back to Idle"
+        "new client claim must reset stale AwaitingRiderApproval back to Idle"
     );
 
     guest.shutdown().await;
@@ -276,8 +276,8 @@ async fn leave_cancels_in_progress_join_and_returns_left_true() {
     });
 
     assert!(
-        wait_for_state(&guest, State::DownloadingSave, Duration::from_secs(5)).await,
-        "guest should reach DownloadingSave"
+        wait_for_state(&guest, State::AwaitingRiderApproval, Duration::from_secs(5)).await,
+        "guest should reach AwaitingRiderApproval"
     );
 
     let (code, body) = bridge::route(

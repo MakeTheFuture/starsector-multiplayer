@@ -34,7 +34,7 @@ Browse public games, join a friend's game with a room code, or connect directly 
 - **Same world:** NPC fleets, derelicts, stations, markets, colonies, surveys, contacts and missions stay in step for everyone.
 - **Storyline:** the Host leads the storyline and Galatia Academy jobs, including Sebestyen's repeatable jobs. When the Host starts one, everyone sees a notice in the campaign feed and multiplayer chat. Players with their own fleets can follow its progress in a read-only Intel card and take their own personal contracts. The Host receives the storyline mission's credit reward.
 - **Shared story unlocks:** when the Host unlocks Gates, scans Gate destinations, or gains storyline abilities such as Transverse Jump, every player gains that access or ability. The Janus Device and unique ships remain single objects and are not copied or lent to other players.
-- **Shared time:** hold Shift to ask for 2x speed, or press Space to ask for a pause. It happens once everyone agrees.
+- **Shared time:** hold Shift to ask for 2x speed, or press Space to ask for a pause. It happens once everyone with their own fleet agrees. Co-pilots can use the same keys to signal that they want to speed up or pause; their signals appear as gray icons in the Players panel and do not change the shared time.
 - **Shared Radar:** your teammates' sensors reveal contacts for you.
 - **Raids and bombardments:** when someone raids a colony or bombards a planet, other players in the same star system see the effect on the campaign map.
 - **Pings and distress calls:** mark a spot for the team or call for help with a distress beacon.
@@ -89,7 +89,8 @@ Each row shows, from left to right: the player's name, their **Status**, their *
 - **Alerts:** a red `SOS` in Status means that player has sent a distress call. An amber `FUEL` means their fuel is running low (below 20%).
 - **Credits:** shown in gold, shortened for large amounts, for example `48.5K` or `1.3M`.
 - **Supplies:** shows how many supplies a fleet carries and how many days they will last, for example `40 (18d)`. The colour tells you how long they will last: green for more than 60 days, yellow for 30 to 60, orange for 15 to 30, and red for less than 15. Gray means unknown.
-- **Ping:** your own row shows `You`. For other players, the ping is a calm blue when the connection is healthy, amber when they are connected through the relay, and red when the connection is slow (over 250 ms).
+- **Time signals:** gray fast-forward or pause icons show that a co-pilot would like to speed up or pause. Co-pilots do not vote on shared time.
+- **Ping:** your own row shows `You`. For other players, the ping is a calm blue when the connection is healthy, amber when they are connected through the relay, and red when the connection is slow (over 250 ms). Hover over a player's ping to see whether the connection is direct or relayed, and the current ping and packet loss alongside the worst values from the last 30 seconds.
 - **Riders under the Host:** players who joined with **Ride in Host's Fleet** are listed indented under the Host's row, marked with `└`. If you are the Host, their distance reads `Aboard`.
 - **Captain portraits:** during a multiplayer session, the Host's captain portrait has a gold star in the bottom-right corner, and other human players have a blue dot there. These marks disappear when the session ends and are not stored in saved games.
 - **Click a teammate's name** to set a course to them. If they are in the same star system, the course leads to their fleet; if they are elsewhere, it leads to their star system or their spot in hyperspace. A short message confirms, for example `Course set to Alex in Corvus.`
@@ -113,7 +114,7 @@ Download `Multiplayer-1.0.0-0.98.5a-RC10.zip` from the [Releases page](https://g
 3. To play online, start the Multiplayer Helper: on Windows run `start-multiplayer-helper.bat` in `mods/Multiplayer/helper/windows`, on Linux run `start-multiplayer-helper.sh` in `mods/Multiplayer/helper/linux`.
 4. Click **Multiplayer** on the main menu to host or join.
 
-Every game you host appears in the public Lobby Browser and also has a room code you can share with friends. To limit who can join, tick **Require a password** on the **Host Game** tab and enter a password. Password-protected games remain listed, and joining players must enter the correct password.
+Every game you host appears in the public Lobby Browser and also has a room code you can share with friends. To limit who can join, tick **Require a password** on the **Host Game** tab and enter a password. Password-protected games remain listed, and joining players must enter the correct password. If you try to join one without entering a password, the Join Game screen asks you to enter it before continuing. When you ask to ride in the Host's fleet, the joining screen tells you that it is waiting for the Host to approve; the save transfer progress bar appears once the Host approves and the transfer begins.
 
 Every game uses the same rules. Players can challenge each other to a duel, which starts only if the challenged player accepts. Co-op bounty and salvage credits are split among teammates, and planet surveys and charted star systems are shared with everyone. Under **More Game Settings** on the **Host Game** tab, the Host can change the maximum number of players and turn Shared Radar on or off.
 
@@ -121,7 +122,7 @@ Every game uses the same rules. Players can challenge each other to a duel, whic
 
 **Official support:** vanilla Starsector plus Multiplayer only. Multiplayer identifies things in the game by how they behave rather than by fixed vanilla lists, which gives other mods a better chance of working, but other mods are not officially supported yet.
 
-**Everyone needs:** the same Starsector version, the same Multiplayer version and the same enabled mods. Before joining, select a game in the Lobby Browser and click **Compare Mods** in the Selected Game Details panel on the right to see both players' mods and versions. If the Host hasn't shared a mod list, your mods are checked when you join. If something differs, a Mod List Mismatch window shows exactly what.
+**Everyone needs:** the same Starsector version, the same Multiplayer version and the same enabled mods. Before joining, select a game in the Lobby Browser and click **Compare Mods** in the Selected Game Details panel on the right to see whether your Starsector versions match, followed by both players' mods and their versions. The Host's game version shows as Unknown if the Host's game does not report it. If the Host hasn't shared a mod list, your mods are checked when you join. If something differs, a Mod List Mismatch window shows exactly what.
 
 ## Controls
 

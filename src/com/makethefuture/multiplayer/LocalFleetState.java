@@ -167,7 +167,9 @@ public final class LocalFleetState {
         }
         CampaignSpeedAndPauseController sp = CampaignSpeedAndPauseController.get();
         m.put("ff", sp.isLocalSpeedUpRequested());
-        m.put("pv", sp.isLocalPauseVoted());
+        m.put("pv", CampaignSpeedAndPauseController.localIsRider()
+                ? (sp.isLocalRiderPauseSignal() || FleetWarningPopupController.get().isPopupPauseVote())
+                : sp.isLocalPauseVoted());
         boolean busy = isLocallyBusyForTradeOrSpeed(sector, status);
         if (busy && FleetWarningPopupController.get().isWarningPopupOpenOnly(sector)) busy = false;
         m.put("busy", busy);

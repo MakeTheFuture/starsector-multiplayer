@@ -421,6 +421,61 @@ final class MultiplayerJoinView {
         }
     }
 
+    static final String RIDER_APPROVAL_WAIT = "Waiting for the Host to approve your Ride-Along request...";
+
+    static String normalizeGameVersion(String v) {
+        String s = MultiplayerSession.sanitizeUntrustedLabel(v, 64, "");
+        if (s.toLowerCase(Locale.ROOT).startsWith("starsector ")) s = s.substring(11).trim();
+        if (s.equalsIgnoreCase("Unknown") || s.equalsIgnoreCase("null")) return "";
+        return s;
+    }
+
+    /** Returns [name, yours, host, badge], aligned with the mod comparison columns. */
+    static String[] gameVersionComparison(MultiplayerHelperClient.Lobby lobby,
+                                          MultiplayerSession.ModMismatchReport report, String localVersion) {
+        String host = "";
+        if (report != null) host = normalizeGameVersion(report.hostGameVersion);
+        if (host.isEmpty() && lobby != null) host = normalizeGameVersion(lobby.starsectorVersion);
+        if (host.isEmpty() && lobby != null) host = normalizeGameVersion(lobby.advertisedGameVersion);
+        String mine = normalizeGameVersion(localVersion);
+        if (mine.isEmpty() && report != null) mine = normalizeGameVersion(report.clientGameVersion);
+        String badge = host.isEmpty() || mine.isEmpty() ? "[Unknown]"
+                : (host.equals(mine) ? "[Match]" : "[Mismatch]");
+        return new String[] { "Game Version",
+                mine.isEmpty() ? "Unknown" : "Starsector " + mine,
+                host.isEmpty() ? "Unknown" : "Starsector " + host,
+                badge };
+    }
+
+    private static void addGameVersionRow(TooltipMakerAPI t, float iw, MultiplayerHelperClient.Lobby lobby,
+                                          MultiplayerSession.ModMismatchReport report) {
+        String[] v = gameVersionComparison(lobby, report, MultiplayerSession.localGameVersion());
+        float[] cols = MultiplayerMenuShared.computeCompareModsColumns(iw - 12f);
+        CustomPanelAPI row = MultiplayerMenuShared.createForwardingCustom(iw - 12f, 28f);
+        Color badge = "[Match]".equals(v[3]) ? Misc.getPositiveHighlightColor()
+                : ("[Mismatch]".equals(v[3]) ? Misc.getNegativeHighlightColor() : MultiplayerMenuShared.SUB_TEXT);
+        TooltipMakerAPI c0 = row.createUIElement(cols[0], 26f, false);
+        com.fs.starfarer.api.ui.LabelAPI label = c0.addPara("Game Version  " + v[3], MultiplayerMenuShared.COL_HEAD_TEXT, 4f);
+        if (label != null) {
+            label.setHighlight(v[3]);
+            label.setHighlightColor(badge);
+        }
+        row.addUIElement(c0).inTL(4f, 0f);
+        TooltipMakerAPI c1 = row.createUIElement(cols[1], 26f, false);
+        c1.addPara("Yours: " + v[1], Misc.getTextColor(), 4f);
+        row.addUIElement(c1).inTL(cols[0] + 4f, 0f);
+        TooltipMakerAPI c2 = row.createUIElement(cols[2], 26f, false);
+        c2.addPara("Host: " + v[2], Misc.getTextColor(), 4f);
+        row.addUIElement(c2).inTL(cols[0] + cols[1] + 4f, 0f);
+        t.addCustom(row, 12f);
+        t.addSpacer(6f);
+    }
+
+    static boolean isWaitingForRiderApproval(MultiplayerHelperClient.Status status) {
+        return status != null && ("awaiting_rider_approval".equals(status.state)
+                || RIDER_APPROVAL_WAIT.equals(status.message));
+    }
+
     /** Sub-state: Compare Mods side-by-side table inside the 1120 x 660 frame. */
     static void buildCompareMods(CustomPanelAPI body, float w, float h,
                                  MultiplayerHelperClient.Lobby lobby,
@@ -432,6 +487,8 @@ final class MultiplayerJoinView {
         t.addPara("Compare Mods", MpUiPrimitives.safeBrightPlayerColor(), 0f);
         t.setParaFont(Fonts.DEFAULT_SMALL);
         t.addPara("All players need the same enabled mods to join this game.", MultiplayerMenuShared.SUB_TEXT, 6f);
+
+        addGameVersionRow(t, iw, lobby, report);
 
         String unavailable = MultiplayerMenuShared.compareModsUnavailableMessage(lobby, report);
         if (unavailable != null) {
@@ -490,6 +547,14 @@ final class MultiplayerJoinView {
         String progress = MultiplayerMenuUI.copyProgress(status);
         if (progress.isEmpty()) progress = "Connecting to host and preparing campaign save...";
         t.addPara(progress, Misc.getTextColor(), 12f);
+
+        if (isWaitingForRiderApproval(status)) {
+            if (note != null && !note.isEmpty()) {
+                t.addPara(note, noteError ? Misc.getNegativeHighlightColor() : Misc.getPositiveHighlightColor(), 10f);
+            }
+            pane.addUIElement(t).inTL(20f, 20f);
+            return;
+        }
 
         final float pct = MultiplayerMenuUI.downloadFraction(status);
         final float barW = Math.min(560f, iw - 20f);

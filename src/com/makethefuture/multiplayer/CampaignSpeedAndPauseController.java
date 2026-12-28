@@ -169,6 +169,10 @@ public final class CampaignSpeedAndPauseController {
     }
 
     private boolean localShiftHeld = false;
+    /** Ride-Along Space signal: display only, never a campaign pause vote. */
+    private boolean localRiderPauseSignal = false;
+    private boolean riderSignalPausedState = false;
+    private int lastRiderSignalSent = -1;
     private Boolean programmaticSpeedUp = null; // non-null when overridden by headless test harness
     private boolean localPauseVote = false;
     private boolean sharedPaused = false;
@@ -208,7 +212,41 @@ public final class CampaignSpeedAndPauseController {
 
     /** Called by MultiplayerHotkeyListener when Shift is pressed/released in open campaign flight. */
     public synchronized void onShiftKey(boolean down) {
+        boolean changed = localShiftHeld != down;
         localShiftHeld = down;
+        if (changed && localIsRider()) {
+            try {
+                MultiplayerSession session = MultiplayerSession.get();
+                if (session != null && session.isLinked()) {
+                    log.info("Multiplayer: Ride-Along non-voting speed-up signal=" + down);
+                    sendRiderSignal(session);
+                }
+            } catch (RuntimeException e) {
+                log.warn("Multiplayer: could not send Ride-Along speed-up signal", e);
+            }
+        }
+    }
+
+    /** Pause/resume signal shown for the local Ride-Along player; never counted as a vote. */
+    public synchronized boolean isLocalRiderPauseSignal() {
+        return localRiderPauseSignal;
+    }
+
+    private void sendRiderSignal(MultiplayerSession session) {
+        try {
+            String status = LocalFleetState.detectStatus();
+            MultiplayerMessage st = LocalFleetState.capture(status);
+            if (st != null) {
+                session.sendFleetState(st);
+                lastRiderSignalSent = riderSignalBits();
+            }
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: could not send Ride-Along time-control signal", e);
+        }
+    }
+
+    private int riderSignalBits() {
+        return (isLocalSpeedUpRequested() ? 1 : 0) | (localRiderPauseSignal ? 2 : 0);
     }
 
     /** Headless test harness hook: programmatically hold/release Shift speed-up request. */
@@ -229,8 +267,16 @@ public final class CampaignSpeedAndPauseController {
 
     public synchronized void onSpacePressed(SectorAPI sector, MultiplayerSession session, long nowMs) {
         if (session == null || !session.isLinked()) return;
-        // 1.1.0: ride-along co-pilots follow the Host's campaign pause automatically and never vote.
-        if (localIsRider()) return;
+        // Ride-along co-pilots follow the Host's campaign pause automatically and never vote.
+        // Space only toggles a gray signal on the Player List.
+        if (localIsRider()) {
+            localRiderPauseSignal = !localRiderPauseSignal;
+            riderSignalPausedState = sharedPaused;
+            log.info("Multiplayer: Ride-Along non-voting pause signal=" + localRiderPauseSignal
+                    + " paused=" + sharedPaused);
+            sendRiderSignal(session);
+            return;
+        }
         if (sharedPaused) {
             // Consensus to unpause: Space marks this fleet captain ready to resume (pressing again
             // takes it back). The campaign resumes only once every fleet captain is ready.
@@ -282,6 +328,7 @@ public final class CampaignSpeedAndPauseController {
 
     /** Immediately cancels/resets speed-up and shared pause when a new player joins. */
     public synchronized void onNewPlayerJoined(String joinerName, SectorAPI sector, long nowMs) {
+        localRiderPauseSignal = false;
         boolean wasSpeed = speedUpActive || isLocalSpeedUpRequested() || lastSpeedUpCount > 0;
         boolean wasPause = sharedPaused || localPauseVote || lastPauseCount > 0;
         localShiftHeld = false;
@@ -377,6 +424,57 @@ public final class CampaignSpeedAndPauseController {
 
     /** Main per-frame campaign tick with frame delta for true 2x follower fast-forward. */
     public synchronized void advance(SectorAPI sector, MultiplayerSession session, boolean localBlocked, float amount) {
+        advanceTimeControls(sector, session, localBlocked, amount);
+        if (sector != null && session != null && session.isLinked() && localIsRider()) {
+            if (riderSignalPausedState != sharedPaused && localRiderPauseSignal) {
+                localRiderPauseSignal = false;
+            }
+            int bits = riderSignalBits();
+            if (bits != lastRiderSignalSent) {
+                if (lastRiderSignalSent != -1 || bits != 0) sendRiderSignal(session);
+                lastRiderSignalSent = bits;
+            }
+        } else {
+            lastRiderSignalSent = -1;
+        }
+        clearMisleadingRiderSpeedText(sector, session);
+    }
+
+    private static MethodHandle mhIsSticky;
+    private static MethodHandle mhClearSticky;
+    private static boolean stickyLookupAttempted = false;
+
+    /** Removes vanilla's local "Speeding up time" banner on a Rider when shared time is not sped up. */
+    public synchronized void clearMisleadingRiderSpeedText(SectorAPI sector, MultiplayerSession session) {
+        if (sector == null || session == null || !session.isLinked() || !localIsRider()) return;
+        try {
+            if (speedUpActive && !sharedPaused && !sector.isPaused()) return;
+            CampaignUIAPI ui = sector.getCampaignUI();
+            if (ui == null) return;
+            com.fs.starfarer.api.campaign.MessageDisplayAPI display = ui.getMessageDisplay();
+            if (display == null) return;
+            if (!stickyLookupAttempted) {
+                stickyLookupAttempted = true;
+                Class<?> cls = Class.forName("com.fs.starfarer.campaign.ui.private");
+                mhIsSticky = MethodHandles.publicLookup().findVirtual(cls, "isSticky",
+                        MethodType.methodType(boolean.class, String.class));
+                mhClearSticky = MethodHandles.publicLookup().findVirtual(cls, "clearSticky",
+                        MethodType.methodType(void.class));
+            }
+            if (mhIsSticky == null || mhClearSticky == null) return;
+            if (!"com.fs.starfarer.campaign.ui.private".equals(display.getClass().getName())) return;
+            if ((boolean) mhIsSticky.invoke(display, "Speeding up time")) {
+                mhClearSticky.invoke(display);
+            }
+        } catch (Throwable e) {
+            if (e instanceof Error && !(e instanceof LinkageError)) throw (Error) e;
+            mhIsSticky = null;
+            mhClearSticky = null;
+            log.warn("Multiplayer: could not clear the Ride-Along speed-up message: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private synchronized void advanceTimeControls(SectorAPI sector, MultiplayerSession session, boolean localBlocked, float amount) {
         long nowMs = System.currentTimeMillis();
         if (sector == null || session == null || !(session.isLinked() || session.isHosting())) {
             reset(sector);
@@ -467,8 +565,17 @@ public final class CampaignSpeedAndPauseController {
             return;
         }
 
+        if (localRider) {
+            if (localHardBlocked || MultiplayerChatUI.isOpen() || riderSignalPausedState != sharedPaused) {
+                localRiderPauseSignal = false;
+            }
+            if (MultiplayerChatUI.isOpen()) localShiftHeld = false;
+        } else {
+            localRiderPauseSignal = false;
+        }
         votes.put(myId, new PeerVote(myId, myName, isLocalSpeedUpRequested() && !localHardBlocked,
-                isLocalPauseVoted() && !localHardBlocked && !localRider, localHardBlocked && !localRider, myFollowTarget, localRider));
+                localRider ? localRiderPauseSignal : (isLocalPauseVoted() && !localHardBlocked),
+                localHardBlocked && !localRider, myFollowTarget, localRider));
 
         for (MultiplayerSession.RemotePeer rp : peers) {
             MultiplayerMessage st = rp.lastState;
@@ -480,7 +587,7 @@ public final class CampaignSpeedAndPauseController {
             String rFolTo = (rFol && st != null) ? st.get("folTo", "") : "";
             if (rFol && rFolTo.isEmpty()) rFolTo = MultiplayerSession.HOST_PEER_ID;
             boolean rRider = com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(rp.riderOf);
-            votes.put(rp.id, new PeerVote(rp.id, rp.name, rFf, rPv && !rRider, rBlocked && !rRider, rFol ? rFolTo : null, rRider));
+            votes.put(rp.id, new PeerVote(rp.id, rp.name, rFf, rPv, rBlocked && !rRider, rFol ? rFolTo : null, rRider));
         }
 
         Consensus c = evaluate(votes, myId, sharedPaused);
@@ -673,6 +780,7 @@ public final class CampaignSpeedAndPauseController {
     }
 
     public synchronized void reset(SectorAPI sector) {
+        localRiderPauseSignal = false;
         localShiftHeld = false;
         programmaticSpeedUp = null;
         localPauseVote = false;
