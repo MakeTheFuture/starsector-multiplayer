@@ -353,6 +353,13 @@ public final class GuestFleetController {
         setupDialogWanted = false;
     }
 
+    /** 1.1.0: Switches to Live Read-Only Spectator Mode from the post-join setup dialog. */
+    public synchronized void chooseSpectate() {
+        MultiplayerSession.get().enterLocalSpectatorMode();
+        stage = Stage.READY;
+        setupDialogWanted = false;
+    }
+
     /** Pure: whether a saved helper fleet should be restored instead of running an explicit lobby start choice. */
     public static boolean shouldRestoreSavedGuestFleet(boolean lookupFound, String explicitLobbyChoice) {
         if (!lookupFound) return false;
@@ -593,7 +600,9 @@ public final class GuestFleetController {
             return;
         }
         if (com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equalsIgnoreCase(MultiplayerConfig.get().guestStartChoice)
-                || RiderFleetController.get().isLocalRider()) {
+                || RiderFleetController.get().isLocalRider()
+                || com.makethefuture.multiplayer.net.RiderProtocol.isSpectatorMode(MultiplayerConfig.get().guestStartChoice)
+                || session.isLocalSpectator()) {
             stage = Stage.READY;
             setupDialogWanted = false;
             return;

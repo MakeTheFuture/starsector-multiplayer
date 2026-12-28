@@ -35,6 +35,22 @@ final class SessionMessageRouter {
         }
         if (!SessionAuthorityPolicy.isAuthenticatedGuest(from.greeted)) return false;
 
+        // 1.1.0: One-way downgrade from normal guest to read-only Spectator (from GuestFleetSetupDialogPlugin).
+        if (com.makethefuture.multiplayer.net.RiderProtocol.SPECTATOR_JOIN.equals(type)) {
+            if (!from.spectator) {
+                session.promotePeerToSpectatorLocked(from);
+                return true;
+            }
+            return false;
+        }
+
+        // 1.1.0 security: Host-side read-only enforcement for Spectators (default-deny for all mutations).
+        if (SessionAuthorityPolicy.isSpectatorMutationBlocked(from.spectator, type)) {
+            Global.getLogger(SessionMessageRouter.class).warn(
+                    "Multiplayer [SECURITY]: rejected mutating packet " + type + " from read-only Spectator peer=" + from.id);
+            return false;
+        }
+
         if (SessionAuthorityPolicy.isMidSessionProfileChangeRejected(type)) {
             // Security: captain identity is locked on join/reconnect; drop all mid-session PLAYER_PROFILE packets.
             session.receiveProfileUpdateLocked(from, m);

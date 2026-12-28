@@ -1996,6 +1996,10 @@ public final class SharedFleetMirrorController {
     private void handle(SectorAPI sector, MultiplayerSession session, MultiplayerMessage m, boolean host, boolean rider) {
         String type = m.type;
         String from = m.get("peer", "").trim();
+        if (host && session.isPeerSpectator(from)) {
+            log.warn("Multiplayer [SECURITY]: rejected shared-fleet mutation " + type + " from read-only Spectator peer=" + from);
+            return;
+        }
         if (host && SharedFleetProtocol.RIDER_TRADE_HOLD.equals(type)) {
             RiderTradeLockController.get().onRiderTradeHold(session, m);
             return;

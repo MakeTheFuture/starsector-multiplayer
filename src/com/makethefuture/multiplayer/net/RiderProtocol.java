@@ -18,6 +18,14 @@ import java.util.Set;
 public final class RiderProtocol {
     /** Join fleet mode value saved in MultiplayerConfig.guestStartChoice. */
     public static final String CHOICE_RIDER = "rider";
+    /** 1.1.0: Read-only Spectator join mode value saved in MultiplayerConfig.guestStartChoice. */
+    public static final String CHOICE_SPECTATOR = "spectator";
+    /** 1.1.0: Canonical mode identifier for Live Read-Only Spectator Mode. */
+    public static final String MODE_SPECTATOR = CHOICE_SPECTATOR;
+    /** 1.1.0: Peer field in HELLO and ROSTER marking a read-only Spectator peer ("1" when true). */
+    public static final String KEY_SPECTATOR = "spectator";
+    /** 1.1.0: One-way Guest -> Host notification when switching to read-only Spectator mode from setup dialog. */
+    public static final String SPECTATOR_JOIN = "SPECTATOR_JOIN";
 
     /** Peer field in HELLO, ROSTER, and FLEET_STATE naming the Host peer id this peer rides with. */
     public static final String KEY_RIDER_OF = "riderOf";
@@ -126,9 +134,24 @@ public final class RiderProtocol {
         return riderOf != null && !riderOf.trim().isEmpty();
     }
 
+    /** 1.1.0: True when the given choice/mode string selects read-only Spectator mode. */
+    public static boolean isSpectatorMode(String choiceOrMode) {
+        return choiceOrMode != null && MODE_SPECTATOR.equalsIgnoreCase(choiceOrMode.trim());
+    }
+
+    /** 1.1.0: True only for an active co-pilot Rider (Spectators are never Riders and get zero ship assignment). */
+    public static boolean isActiveRiderPeer(String riderOf, boolean spectator) {
+        return !spectator && isRiderPeer(riderOf);
+    }
+
     /** Rider peers never spawn a separate map stand-in fleet next to the Host. */
     public static boolean shouldSkipStandInFleet(String riderOf) {
         return isRiderPeer(riderOf);
+    }
+
+    /** Rider and Spectator peers never spawn a separate map stand-in fleet next to the Host. */
+    public static boolean shouldSkipStandInFleet(String riderOf, boolean spectator) {
+        return spectator || isRiderPeer(riderOf);
     }
 
     /**

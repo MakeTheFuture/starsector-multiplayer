@@ -402,7 +402,8 @@ public final class SharedMissionController {
             long myShare = 0L;
             if (SharedMissionProtocol.OUTCOME_COMPLETED.equals(outcome)
                     && approvedReward > 0L && !ownedRecords.containsKey(mid)
-                    && !RiderFleetController.get().isLocalRider()) {
+                    && !RiderFleetController.get().isLocalRider()
+                    && !session.isLocalSpectator()) {
                 Long s = effectiveShares.get(myId);
                 if (s != null && s.longValue() > 0L) {
                     myShare = s.longValue();

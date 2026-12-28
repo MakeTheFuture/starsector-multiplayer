@@ -113,7 +113,7 @@ public final class RiderInputGuards {
     static boolean isLocalRider() {
         try {
             MultiplayerSession s = MultiplayerSession.get();
-            return s.isLinked() && RiderFleetController.get().isLocalRider();
+            return s.isLinked() && (RiderFleetController.get().isLocalRider() || s.isLocalSpectator());
         } catch (RuntimeException e) {
             return false;
         }
@@ -303,6 +303,7 @@ public final class RiderInputGuards {
         try {
             MultiplayerSession s = MultiplayerSession.get();
             if (!s.isLinked()) return false;
+            if (s.isLocalSpectator() || s.isPeerSpectator(otherPeerId)) return true;
             boolean localRider = RiderFleetController.get().isLocalRider();
             return pvpBlockedByRiders(localRider, localFleetHasActiveRiders(), false, peerFleetHasActiveRiders(otherPeerId));
         } catch (RuntimeException e) {

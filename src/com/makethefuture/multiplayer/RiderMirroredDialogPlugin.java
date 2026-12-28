@@ -67,9 +67,19 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
     private float originalTextHeight;
     private float originalYOffset;
     private float originalOptionsHeight;
+    private final boolean readOnlySpectator;
 
     public RiderMirroredDialogPlugin(DialogSnapshot initialSnapshot) {
+        this(initialSnapshot, false);
+    }
+
+    public RiderMirroredDialogPlugin(DialogSnapshot initialSnapshot, boolean readOnlySpectator) {
         this.currentSnapshot = initialSnapshot;
+        this.readOnlySpectator = readOnlySpectator;
+    }
+
+    public boolean isReadOnlySpectator() {
+        return readOnlySpectator;
     }
 
     public DialogSnapshot getCurrentSnapshot() {
@@ -143,6 +153,7 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
      * Fleet, Refit, Character, etc. while the Host remains in the market never yanks the Rider back.
      */
     boolean maybeAutoEnterHostMarket(DialogSnapshot snapshot) {
+        if (readOnlySpectator) return false;
         if (snapshot == null || !snapshot.active || !snapshot.isMarketScreenOpen()) {
             autoEnteredMarketKey = "";
             return false;
@@ -447,10 +458,17 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
                 applyParagraphHighlights(lbl, para, pHighlights.get(i));
             }
         }
-        text.addPara("Click an option below to suggest it to the Host. The Host makes the final choice.",
-                safeGrayColor());
+        if (readOnlySpectator) {
+            text.addPara("Spectating (Read-Only) - watching the Host's conversation. Press Esc to step out.",
+                    safeGrayColor());
+        } else {
+            text.addPara("Click an option below to suggest it to the Host. The Host makes the final choice.",
+                    safeGrayColor());
+        }
 
-        String prompt = snap.prompt.isEmpty() ? "Suggest a response to the Host" : snap.prompt;
+        String prompt = readOnlySpectator
+                ? "Spectating (Read-Only)"
+                : (snap.prompt.isEmpty() ? "Suggest a response to the Host" : snap.prompt);
         dialog.setPromptText(prompt);
 
         for (DialogOption opt : snap.options) {
@@ -464,14 +482,18 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
             } else if (opt.storyPoint) {
                 try { optColor = Misc.getStoryOptionColor(); } catch (RuntimeException e) { optColor = safeHighlightColor(); }
             }
+            String tip = (opt.tooltip != null && !opt.tooltip.isEmpty()) ? opt.tooltip : null;
+            if (readOnlySpectator) {
+                tip = (tip == null) ? "Spectating (Read-Only)" : (tip + " (Spectating - Read-Only)");
+            }
             if (optColor != null) {
-                opts.addOption(label, opt.id, optColor, (opt.tooltip != null && !opt.tooltip.isEmpty()) ? opt.tooltip : null);
-            } else if (opt.tooltip != null && !opt.tooltip.isEmpty()) {
-                opts.addOption(label, opt.id, opt.tooltip);
+                opts.addOption(label, opt.id, optColor, tip);
+            } else if (tip != null) {
+                opts.addOption(label, opt.id, tip);
             } else {
                 opts.addOption(label, opt.id);
             }
-            if (!opt.enabled) {
+            if (readOnlySpectator || !opt.enabled) {
                 opts.setEnabled(opt.id, false);
             }
             List<VoterEntry> voters = activeSuggestionVoters.get(opt.id);
@@ -482,7 +504,7 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         int rendered = baseOptionLabels.size();
         // Keep the mod-added station market entry option clearly tagged at the bottom so Riders
         // can enter the station market before the Host enters it or finishes the dialogue.
-        if (snap.hasMarket()) {
+        if (!readOnlySpectator && snap.hasMarket()) {
             opts.addOption("[Multiplayer] Open Station Market", OPTION_OPEN_SHARED_MARKET,
                     safeHighlightColor(),
                     "Opens this station's live shared market screen alongside the Host and other riders.");
@@ -569,6 +591,9 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         String optId = String.valueOf(optionData);
         if (OPTION_CLOSE_TEMPORARILY.equals(optId)) {
             stepOutTemporarily();
+            return;
+        }
+        if (readOnlySpectator) {
             return;
         }
         if (OPTION_OPEN_SHARED_MARKET.equals(optId)) {

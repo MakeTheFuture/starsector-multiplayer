@@ -413,7 +413,14 @@ public final class MpUiPrimitives {
 
     /** Attaches a concise vanilla Starsector hover tooltip below {@code comp}. */
     public static void addHoverTooltip(TooltipMakerAPI parent, UIComponentAPI comp, final String text, final float width) {
+        addHoverTooltip(parent, comp, text, width, TooltipMakerAPI.TooltipLocation.BELOW);
+    }
+
+    /** Attaches a concise vanilla Starsector hover tooltip at {@code location} relative to {@code comp}. */
+    public static void addHoverTooltip(TooltipMakerAPI parent, UIComponentAPI comp, final String text, final float width,
+                                       TooltipMakerAPI.TooltipLocation location) {
         if (parent == null || comp == null || text == null || text.isEmpty()) return;
+        TooltipMakerAPI.TooltipLocation loc = location == null ? TooltipMakerAPI.TooltipLocation.BELOW : location;
         try {
             parent.addTooltipTo(new TooltipMakerAPI.TooltipCreator() {
                 public boolean isTooltipExpandable(Object tooltipParam) { return false; }
@@ -421,7 +428,7 @@ public final class MpUiPrimitives {
                 public void createTooltip(TooltipMakerAPI tooltip, boolean expanded, Object tooltipParam) {
                     tooltip.addPara(text, Misc.getHighlightColor(), 0f);
                 }
-            }, comp, TooltipMakerAPI.TooltipLocation.BELOW);
+            }, comp, loc);
         } catch (RuntimeException ignored) {}
     }
 }

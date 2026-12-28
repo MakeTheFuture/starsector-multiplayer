@@ -89,6 +89,8 @@ public final class LiveCombatController {
     private boolean mapResendNeeded = false;
     private final java.util.Set<String> destroyedRemoteKeys = new java.util.HashSet<String>();
     private final java.util.Set<String> riderPeerIds = new java.util.HashSet<String>();
+    private final java.util.Set<String> spectatorPeerIds = new java.util.HashSet<String>();
+    private boolean localSpectatorObserver = false;
     private final java.util.Set<String> deployedShipKeys = new java.util.HashSet<String>();
     private int side0ReservedDp = 0;
     private int side1ReservedDp = 0;
@@ -776,7 +778,12 @@ public final class LiveCombatController {
 
     /** Challenge the partner to a Real or Simulated PvP battle. */
     public synchronized boolean challengePvp(String loc, boolean simulated, boolean linked, Sender out, long now) {
-        if (!linked || phase != Phase.IDLE) return false;
+        if (!linked || phase != Phase.IDLE || localSpectatorObserver) return false;
+        try {
+            if (MultiplayerSession.get().isLocalSpectator()) return false;
+        } catch (RuntimeException e) {
+            log.debug("Multiplayer: could not check local spectator mode during PvP challenge", e);
+        }
         String riderCheckTarget = (pvpTargetPeerId == null || pvpTargetPeerId.isEmpty())
                 ? PartnerTradeController.soleRemotePeerId() : pvpTargetPeerId;
         if (RiderInputGuards.isPvpBlocked(riderCheckTarget)) {
@@ -856,6 +863,14 @@ public final class LiveCombatController {
     public synchronized void handle(MultiplayerMessage m, Sender out, long now) {
         if (m == null || !CombatProtocol.isCombatMessage(m.type)) return;
         String type = m.type;
+        // 1.1.0 security: Read-only Spectators have ZERO combat authority (claims, deploys, orders, damage, PvP).
+        String wirePeer = m.get("peer", "").trim();
+        String wireFrom = m.get("from", "").trim();
+        if (isSpectatorPeer(wirePeer) || isSpectatorPeer(wireFrom)) {
+            log.warn("Multiplayer [SECURITY]: rejected combat packet " + type + " from read-only Spectator peer="
+                    + (!wirePeer.isEmpty() ? wirePeer : wireFrom));
+            return;
+        }
         String id = m.get("id", "");
         if (CombatPauseController.MSG_TIME.equals(type)) {
             CombatPauseController.get().onRemote(m);
@@ -1344,6 +1359,7 @@ public final class LiveCombatController {
 
     public synchronized boolean requestClaimVictory(Sender out) {
         if (authority || isPvp() || localSide != 0 || phase != Phase.IN_BATTLE || battleId == null || out == null) return false;
+        if (localSpectatorObserver) return false;
         if (claimPending) return false;
         claimPending = true;
         claimRequestSeq++;
@@ -1656,6 +1672,7 @@ public final class LiveCombatController {
         recentlyFinishedBattleIds.clear();
         reset("");
         notes.clear();
+        localSpectatorObserver = false;
         seenLinkEndSerial = 0;
         pendingAftermath = null;
     }
@@ -1670,6 +1687,41 @@ public final class LiveCombatController {
                 if (id != null && !id.isEmpty()) riderPeerIds.add(id);
             }
         }
+    }
+
+    /** 1.1.0: Sets connected read-only Spectator peer IDs so combat authority rejects all Spectator mutations. */
+    public synchronized void setSpectatorPeerIds(java.util.Collection<String> ids) {
+        spectatorPeerIds.clear();
+        if (ids != null) {
+            for (String id : ids) {
+                if (id != null && !id.isEmpty()) spectatorPeerIds.add(id);
+            }
+        }
+    }
+
+    /** 1.1.0: True when {@code peerId} is a read-only Spectator peer. */
+    public synchronized boolean isSpectatorPeer(String peerId) {
+        return peerId != null && !peerId.isEmpty() && spectatorPeerIds.contains(peerId);
+    }
+
+    /** 1.1.0: True when local client is watching the active battle as a read-only Spectator observer. */
+    public synchronized boolean isLocalSpectatorObserver() {
+        return localSpectatorObserver;
+    }
+
+    /**
+     * 1.1.0: Enters an announced Host co-op battle as a local read-only Spectator observer.
+     * Sends ZERO CB_JOIN, ZERO CB_DEPLOY, ZERO CB_CLAIM_REQ, and consumes ZERO DP budget.
+     */
+    public synchronized boolean enterSpectatorObservation(long now) {
+        if (phase != Phase.CAN_JOIN || isPvp()) return false;
+        localSpectatorObserver = true;
+        authority = false;
+        phase = Phase.IN_BATTLE;
+        phaseSinceMs = now;
+        battleEnteredMs = now;
+        launchRequested = true;
+        return true;
     }
 
     /**

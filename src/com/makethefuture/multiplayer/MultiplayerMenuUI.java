@@ -1171,6 +1171,11 @@ public final class MultiplayerMenuUI {
             buildOverlayContents();
             return;
         }
+        if (MultiplayerJoinView.BTN_CHOOSE_SPECTATE.equals(id)) {
+            joinFleetChoice = com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_SPECTATOR;
+            buildOverlayContents();
+            return;
+        }
         if (MultiplayerJoinView.BTN_FLEET_CLONE.equals(id)) {
             joinFleetChoice = "clone"; lastOwnFleetChoice = "clone"; buildOverlayContents(); return;
         }

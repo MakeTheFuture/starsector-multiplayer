@@ -1267,7 +1267,8 @@ public final class RiderFleetController {
     }
 
     private void advanceGuest(SectorAPI sector, MultiplayerSession session, PartnerFleetRegistry partnerRegistry) {
-        if (!isLocalRider()) {
+        boolean localSpectator = session != null && session.isLocalSpectator();
+        if (!isLocalRider() && !localSpectator) {
             // Switched back to Own Fleet while still linked: stop refreshing so the last timer expires.
             releaseRiderNoEngaging("guest is not riding");
             return;
@@ -1303,6 +1304,9 @@ public final class RiderFleetController {
                 pf.setMoveDestination(pf.getLocation().x, pf.getLocation().y);
             } catch (RuntimeException ignored) {}
         }
+
+        // 1.1.0: Read-only Spectators track Host smoothly on campaign map without ship assignment or refit sync.
+        if (localSpectator) return;
 
         // 2b. Returning rider: offer the rejoin choice once the Host has reported the remembered ship.
         maybeShowRejoinChoiceOnGuest(sector, session);

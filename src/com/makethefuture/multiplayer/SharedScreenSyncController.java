@@ -121,9 +121,9 @@ public final class SharedScreenSyncController {
         dialogueState.closeDialog();
         DialogSnapshot closed = dialogueState.getSnapshot();
         if (closed != null) {
-            Set<String> activeRiders = getActiveRiderPeerIds(session);
-            sendToRidersOnly(session, activeRiders, closed.toMessage());
-            log.info("Multiplayer: dismissed Host mirrored dialogue on combat entry | riders=" + activeRiders.size());
+            Set<String> recipients = getMirrorRecipientPeerIds(session);
+            sendToRidersOnly(session, recipients, closed.toMessage());
+            log.info("Multiplayer: dismissed Host mirrored dialogue on combat entry | viewers=" + recipients.size());
         }
     }
 
@@ -160,14 +160,15 @@ public final class SharedScreenSyncController {
 
         List<MultiplayerMessage> msgs = session.drainSharedScreenMessages();
         boolean isHost = session.isHostSide();
-        boolean isRider = !isHost && RiderFleetController.get().isLocalRider();
+        boolean isSpectator = !isHost && session.isLocalSpectator();
+        boolean isRider = !isHost && !isSpectator && RiderFleetController.get().isLocalRider();
 
         if (isHost) {
             handleHostMessages(sector, session, ui, msgs);
             tickHostPolls(sector, session, ui);
-        } else if (isRider) {
-            handleRiderMessages(sector, session, ui, msgs);
-            tickRiderScreenGuard(sector, ui);
+        } else if (isRider || isSpectator) {
+            handleRiderMessages(sector, session, ui, msgs, isSpectator);
+            tickRiderScreenGuard(sector, ui, isSpectator);
         } else {
             // Own-Fleet players elsewhere are NEVER interrupted by Host dialogue mirrors;
             // still process relevant world/colony/market refresh deltas if their screen is open.
@@ -188,6 +189,7 @@ public final class SharedScreenSyncController {
     private void handleHostMessages(SectorAPI sector, MultiplayerSession session, CampaignUIAPI ui,
             List<MultiplayerMessage> msgs) {
         Set<String> activeRiders = getActiveRiderPeerIds(session);
+        Set<String> mirrorRecipients = getMirrorRecipientPeerIds(session);
         marketArbitrator.setAuthorizedPeers(activeRiders);
 
         for (MultiplayerMessage m : msgs) {
@@ -195,6 +197,13 @@ public final class SharedScreenSyncController {
             if (SharedScreenSyncProtocol.MARKET_TRADE_TX_REQ.equals(m.type)) {
                 MarketTradeTxReq req = MarketTradeTxReq.fromMessage(m);
                 if (req == null) continue;
+                if (session.isPeerSpectator(peer)) {
+                    log.warn("Multiplayer [SECURITY]: rejected MARKET_TRADE_TX_REQ from read-only Spectator peer=" + peer);
+                    MarketTradeTxResult rej = new MarketTradeTxResult(req.txId, false, 0,
+                            "Spectators are read-only.", marketArbitrator.getCredits(), 0, 0);
+                    session.sendTo(peer, rej.toMessage());
+                    continue;
+                }
                 MarketTradeTxReq validatedReq = validateLiveMarketPriceOnHost(sector, req);
                 if (validatedReq == null) {
                     MarketTradeTxResult rej = new MarketTradeTxResult(req.txId, false, 0,
@@ -214,6 +223,10 @@ public final class SharedScreenSyncController {
                     VanillaScreenRefreshBridge.refreshOpenSurface(ui, Surface.MARKET_TRADE);
                 }
             } else if (SharedScreenSyncProtocol.DIALOG_SUGGEST.equals(m.type)) {
+                if (session.isPeerSpectator(peer)) {
+                    log.warn("Multiplayer [SECURITY]: rejected DIALOG_SUGGEST from read-only Spectator peer=" + peer);
+                    continue;
+                }
                 int epoch = m.getInt("epoch", 0);
                 String optId = m.get("optionId", "");
                 String playerName = m.get("playerName", peer);
@@ -226,7 +239,7 @@ public final class SharedScreenSyncController {
                     if (hostDialog != null) {
                         hostDialogBridge.applyVoteTagsToHostDialog(hostDialog, dialogueState);
                     }
-                    sendToRidersOnly(session, activeRiders, dialogueState.buildSuggestSyncMessage());
+                    sendToRidersOnly(session, mirrorRecipients, dialogueState.buildSuggestSyncMessage());
                 }
             }
         }
@@ -237,7 +250,7 @@ public final class SharedScreenSyncController {
         if (now - lastHostPollMs < HOST_POLL_INTERVAL_MS) return;
         lastHostPollMs = now;
 
-        Set<String> activeRiders = getActiveRiderPeerIds(session);
+        Set<String> activeRiders = getMirrorRecipientPeerIds(session);
         if (activeRiders.isEmpty()) {
             lastMirroredRiders.clear();
             return;
@@ -407,10 +420,18 @@ public final class SharedScreenSyncController {
         Set<String> out = new LinkedHashSet<String>();
         for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
             if (rp != null && rp.id != null && !rp.id.isEmpty()
+                    && !rp.spectator
                     && MultiplayerSession.HOST_PEER_ID.equals(rp.riderOf)) {
                 out.add(rp.id);
             }
         }
+        return out;
+    }
+
+    /** 1.1.0: Both active Riders and read-only Spectators receive mirrored dialogue snapshots. */
+    private Set<String> getMirrorRecipientPeerIds(MultiplayerSession session) {
+        Set<String> out = getActiveRiderPeerIds(session);
+        out.addAll(session.getActiveSpectatorPeerIds());
         return out;
     }
 
@@ -575,6 +596,11 @@ public final class SharedScreenSyncController {
 
     private void handleRiderMessages(SectorAPI sector, MultiplayerSession session, CampaignUIAPI ui,
             List<MultiplayerMessage> msgs) {
+        handleRiderMessages(sector, session, ui, msgs, false);
+    }
+
+    private void handleRiderMessages(SectorAPI sector, MultiplayerSession session, CampaignUIAPI ui,
+            List<MultiplayerMessage> msgs, boolean readOnlySpectator) {
         for (MultiplayerMessage m : msgs) {
             if (SharedScreenSyncProtocol.SCREEN_SYNC_DELTA.equals(m.type)) {
                 Surface s = SharedScreenSyncProtocol.parseSurface(m.get("surface", ""));
@@ -617,7 +643,7 @@ public final class SharedScreenSyncController {
                             if (activeRiderDialogPlugin != null) {
                                 activeRiderDialogPlugin.storeHiddenSnapshot(snap);
                             } else {
-                                activeRiderDialogPlugin = new RiderMirroredDialogPlugin(snap);
+                                activeRiderDialogPlugin = new RiderMirroredDialogPlugin(snap, readOnlySpectator);
                             }
                             continue;
                         }
@@ -644,7 +670,7 @@ public final class SharedScreenSyncController {
                     }
                     if (activeRiderDialogPlugin == null || curDlg == null || foreignLocalPopup) {
                         if (ui.getCurrentCoreTab() == null) {
-                            activeRiderDialogPlugin = new RiderMirroredDialogPlugin(snap);
+                            activeRiderDialogPlugin = new RiderMirroredDialogPlugin(snap, readOnlySpectator);
                             SectorEntityToken target = resolveDialogTarget(sector, snap);
                             boolean shown = ui.showInteractionDialog(activeRiderDialogPlugin, target);
             if (shown && latestRiderSnapshot != null) {
@@ -666,7 +692,7 @@ public final class SharedScreenSyncController {
                             }
                         } else {
                             // Rider currently has a CoreUITab open; store plugin so closing the tab restores it
-                            activeRiderDialogPlugin = new RiderMirroredDialogPlugin(snap);
+                            activeRiderDialogPlugin = new RiderMirroredDialogPlugin(snap, readOnlySpectator);
                             pendingRiderDialogRetry = false;
                         }
                     } else {
@@ -832,7 +858,7 @@ public final class SharedScreenSyncController {
         if (steppedOutDialogueEntityAt(sector, screenX, screenY) == null) return false;
         CampaignUIAPI ui = sector.getCampaignUI();
         DialogSnapshot snap = latestRiderSnapshot;
-        RiderMirroredDialogPlugin plugin = new RiderMirroredDialogPlugin(snap);
+        RiderMirroredDialogPlugin plugin = new RiderMirroredDialogPlugin(snap, MultiplayerSession.get().isLocalSpectator());
         if (activeRiderDialogPlugin != null) activeRiderDialogPlugin.transferSuggestionTagsTo(plugin);
         if (!ui.showInteractionDialog(plugin, resolveDialogTarget(sector, snap))) {
             log.warn("Multiplayer: could not reopen mirrored dialogue | session=" + snap.getDialogSessionId());
@@ -862,6 +888,10 @@ public final class SharedScreenSyncController {
     }
 
     private void tickRiderScreenGuard(SectorAPI sector, CampaignUIAPI ui) {
+        tickRiderScreenGuard(sector, ui, false);
+    }
+
+    private void tickRiderScreenGuard(SectorAPI sector, CampaignUIAPI ui, boolean readOnlySpectator) {
         if (riderOptedOutOfCurrentDialogue && LiveCombatGame.isLaunchOrCombatJoinActive()) {
             clearRiderMirroredDialogForCombat();
         }
@@ -898,7 +928,7 @@ public final class SharedScreenSyncController {
         if (pendingRiderDialogRetry && latestRiderSnapshot != null && latestRiderSnapshot.active
                 && !riderOptedOutOfCurrentDialogue && ui.getCurrentCoreTab() == null
                 && ui.getCurrentInteractionDialog() == null && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
-            activeRiderDialogPlugin = new RiderMirroredDialogPlugin(latestRiderSnapshot);
+            activeRiderDialogPlugin = new RiderMirroredDialogPlugin(latestRiderSnapshot, readOnlySpectator);
             if (ui.showInteractionDialog(activeRiderDialogPlugin, resolveDialogTarget(sector, latestRiderSnapshot))) {
                 pendingRiderDialogRetry = false;
                 screenGuard.setInMirroredDialogue(true);

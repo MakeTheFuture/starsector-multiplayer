@@ -90,6 +90,8 @@ public final class MultiplayerProtocol {
         public String riderOf = "";
         /** Assigned rider ship id (or preferred ship size on initial HELLO). */
         public String riderShipId = "";
+        /** 1.1.0: True when this peer joins in Live Read-Only Spectator Mode (zero ships, zero mutation rights). */
+        public boolean spectator = false;
         /** 0.9.0: Stable iroh node ID (or client identity fallback) for session kick/block and reconnect. */
         public String nodeId = "";
         /** Host: random in-memory id of the current hosting session (never saved). Empty on guest HELLOs. */
@@ -110,8 +112,12 @@ public final class MultiplayerProtocol {
             m.put(SharedRadarProtocol.SESSION_KEY, sharedRadar);
             m.put(MultiplayerQolProtocol.KEY_SHARED_SURVEYS, sharedSurveys);
             m.put(MultiplayerQolProtocol.KEY_LOOT_SPLIT, lootSplit);
-            if (riderOf != null && !riderOf.isEmpty()) m.put(RiderProtocol.KEY_RIDER_OF, riderOf);
-            if (riderShipId != null && !riderShipId.isEmpty()) m.put(RiderProtocol.KEY_RIDER_SHIP_ID, riderShipId);
+            if (spectator) {
+                m.put(RiderProtocol.KEY_SPECTATOR, true);
+            } else {
+                if (riderOf != null && !riderOf.isEmpty()) m.put(RiderProtocol.KEY_RIDER_OF, riderOf);
+                if (riderShipId != null && !riderShipId.isEmpty()) m.put(RiderProtocol.KEY_RIDER_SHIP_ID, riderShipId);
+            }
             if (nodeId != null && !nodeId.isEmpty()) m.put("nid", nodeId);
             if (sessionId != null && !sessionId.isEmpty()) m.put("sid", sessionId);
             return m;
@@ -132,8 +138,9 @@ public final class MultiplayerProtocol {
             h.sharedRadar = m.getBool(SharedRadarProtocol.SESSION_KEY, true);
             h.sharedSurveys = m.getBool(MultiplayerQolProtocol.KEY_SHARED_SURVEYS, true);
             h.lootSplit = m.getBool(MultiplayerQolProtocol.KEY_LOOT_SPLIT, true);
-            h.riderOf = m.get(RiderProtocol.KEY_RIDER_OF, "");
-            h.riderShipId = m.get(RiderProtocol.KEY_RIDER_SHIP_ID, "");
+            h.spectator = m.getBool(RiderProtocol.KEY_SPECTATOR, false);
+            h.riderOf = h.spectator ? "" : m.get(RiderProtocol.KEY_RIDER_OF, "");
+            h.riderShipId = h.spectator ? "" : m.get(RiderProtocol.KEY_RIDER_SHIP_ID, "");
             h.nodeId = m.get("nid", "");
             h.sessionId = m.get("sid", "");
             return h;
@@ -450,6 +457,8 @@ public final class MultiplayerProtocol {
         /** Milestone H: supplies carried (-1 = unknown) and days of supplies left (-1 = unknown). */
         public float supplies = -1f;
         public float supplyDays = -1f;
+        /** 1.1.0: True when this peer is in Live Read-Only Spectator Mode. */
+        public boolean spectator = false;
     }
 
     private static String escRoster(String s) {
@@ -482,7 +491,8 @@ public final class MultiplayerProtocol {
               .append(escRoster(p.riderOf)).append(',')
               .append(escRoster(p.riderShipId)).append(',')
               .append(p.supplies < 0f || !Float.isFinite(p.supplies) ? -1 : Math.round(p.supplies)).append(',')
-              .append(p.supplyDays < 0f || !Float.isFinite(p.supplyDays) ? -1 : Math.round(p.supplyDays * 10f));
+              .append(p.supplyDays < 0f || !Float.isFinite(p.supplyDays) ? -1 : Math.round(p.supplyDays * 10f)).append(',')
+              .append(p.spectator ? 1 : 0);
         }
         return sb.toString();
     }
@@ -539,6 +549,8 @@ public final class MultiplayerProtocol {
             if (f.size() > 14) p.riderShipId = f.get(14);
             if (f.size() > 15) try { int sn = Integer.parseInt(f.get(15)); p.supplies = sn < 0 ? -1f : sn; } catch (NumberFormatException ignored) {}
             if (f.size() > 16) try { int sd = Integer.parseInt(f.get(16)); p.supplyDays = sd < 0 ? -1f : sd / 10f; } catch (NumberFormatException ignored) {}
+            if (f.size() > 17) p.spectator = "1".equals(f.get(17)) || "true".equalsIgnoreCase(f.get(17));
+            if (p.spectator) { p.riderOf = ""; p.riderShipId = ""; }
             out.add(p);
         }
         return out;

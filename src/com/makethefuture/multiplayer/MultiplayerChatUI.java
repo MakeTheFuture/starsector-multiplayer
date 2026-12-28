@@ -116,7 +116,7 @@ public final class MultiplayerChatUI {
         });
         panel.addComponent(iconPanel).inTR(8f, 5f);
         TooltipMakerAPI tipZone = panel.createUIElement(iconSize + 6f, iconSize + 6f, false);
-        MpUiPrimitives.addHoverTooltip(tipZone, tipZone, tooltip, 330f);
+        MpUiPrimitives.addHoverTooltip(tipZone, tipZone, tooltip, 330f, TooltipMakerAPI.TooltipLocation.ABOVE);
         panel.addUIElement(tipZone).inTR(5f, 2f);
     }
 
@@ -424,9 +424,6 @@ public final class MultiplayerChatUI {
             }
             panel.addUIElement(header).inTL(28f, 4f);
 
-            // 1.1.0: Native vanilla info icon in the Chat header listing all Multiplayer controls & shortcuts.
-            addHeaderInfoIcon(panel, controlsTooltipText(keyLabel));
-
             // Milestone H: compact filter tabs
             addFilterTabs(panel);
 
@@ -454,6 +451,9 @@ public final class MultiplayerChatUI {
             cancelBtn = closeHost.addButton("Close", "cancel", btnW, 24f, 0f);
             panel.addUIElement(closeHost).inBR(8f, 10f);
             panel.addUIElement(sendHost).inBR(8f + btnW + 6f, 10f);
+
+            // 1.1.0: Add header info icon LAST so its ABOVE tooltip renders on top of all chat panel siblings.
+            addHeaderInfoIcon(panel, controlsTooltipText(keyLabel));
 
             float x = Math.max(16f, (sw - BAR_W) * 0.5f);
             float y = 78f;
@@ -683,8 +683,8 @@ public final class MultiplayerChatUI {
         public void processInput(List<InputEventAPI> events) {
             if (events == null) return;
             for (InputEventAPI e : events) {
-                if (e == null || !e.isKeyboardEvent()) continue;
-                boolean wasConsumed = e.isConsumed();
+                if (e == null || e.isConsumed() || !e.isKeyboardEvent()) continue;
+                boolean wasConsumed = false;
                 int k = e.getEventValue();
                 boolean enter = k == Keyboard.KEY_RETURN || k == Keyboard.KEY_NUMPADENTER;
                 boolean esc = k == Keyboard.KEY_ESCAPE;

@@ -421,6 +421,8 @@ public final class MultiplayerSession {
         /** Milestone H: supplies carried and days of supplies left (-1 = unknown). */
         public final float supplies;
         public final float supplyDays;
+        /** 1.1.0: True when this peer is in Live Read-Only Spectator Mode. */
+        public final boolean spectator;
 
         public RemotePeer(String id, String name, String status, MultiplayerMessage lastState, ConnectionQuality quality) {
             this(id, name, status, lastState, quality, -1L, -1, -1,
@@ -472,6 +474,15 @@ public final class MultiplayerSession {
                           long credits, int ships, int colonies, int pingMs, String locationId, float x, float y,
                           float fuelRatio, float supplyRatio, boolean distress,
                           String riderOf, String riderShipId, float supplies, float supplyDays, String nodeId) {
+            this(id, name, status, lastState, quality, credits, ships, colonies, pingMs, locationId, x, y,
+                    fuelRatio, supplyRatio, distress, riderOf, riderShipId, supplies, supplyDays, nodeId, false);
+        }
+
+        public RemotePeer(String id, String name, String status, MultiplayerMessage lastState, ConnectionQuality quality,
+                          long credits, int ships, int colonies, int pingMs, String locationId, float x, float y,
+                          float fuelRatio, float supplyRatio, boolean distress,
+                          String riderOf, String riderShipId, float supplies, float supplyDays, String nodeId,
+                          boolean spectator) {
             this.id = id == null ? "" : id;
             this.name = (name == null || name.trim().isEmpty()) ? "Player" : name.trim();
             this.status = status == null ? "" : status;
@@ -487,8 +498,9 @@ public final class MultiplayerSession {
             this.fuelRatio = fuelRatio;
             this.supplyRatio = supplyRatio;
             this.distress = distress;
-            this.riderOf = riderOf == null ? "" : riderOf;
-            this.riderShipId = riderShipId == null ? "" : riderShipId;
+            this.spectator = spectator;
+            this.riderOf = spectator ? "" : (riderOf == null ? "" : riderOf);
+            this.riderShipId = spectator ? "" : (riderShipId == null ? "" : riderShipId);
             this.supplies = supplies;
             this.supplyDays = supplyDays;
             this.nodeId = nodeId == null ? "" : nodeId.trim();
@@ -519,6 +531,7 @@ public final class MultiplayerSession {
         boolean distress = false;
         String riderOf = "";
         String riderShipId = "";
+        boolean spectator = false;
         float supplies = -1f;
         float supplyDays = -1f;
         String nodeId = "";
@@ -659,7 +672,7 @@ public final class MultiplayerSession {
                     out.add(new RemotePeer(p.id, dn, p.status, p.lastState, p.quality,
                             p.credits, p.ships, p.colonies, p.quality.getPingMs(), p.loc, p.x, p.y,
                             p.fuelRatio, p.supplyRatio, p.distress, p.riderOf, p.riderShipId, p.supplies, p.supplyDays,
-                            p.nodeId));
+                            p.nodeId, p.spectator));
                 }
             }
         } else if (state == State.LINKED && hostLink != null && hostLink.isOpen()) {
@@ -672,15 +685,86 @@ public final class MultiplayerSession {
         return out;
     }
 
-    /** Returns the Host peer id this remote peer is riding in, or "" if flying their own fleet. */
+    /** Returns the Host peer id this remote peer is riding in, or "" if flying their own fleet or spectating. */
     public synchronized String getPeerRiderOf(String peerId) {
         if (peerId == null || peerId.isEmpty()) return "";
         if (isHostSide()) {
             PeerConn p = peers.get(peerId);
-            return p == null || p.riderOf == null ? "" : p.riderOf;
+            return p == null || p.spectator || p.riderOf == null ? "" : p.riderOf;
         }
         RemotePeer rp = joinerRemotePeers.get(peerId);
-        return rp == null || rp.riderOf == null ? "" : rp.riderOf;
+        return rp == null || rp.spectator || rp.riderOf == null ? "" : rp.riderOf;
+    }
+
+    /** 1.1.0: True when the local client is connected in Live Read-Only Spectator Mode (never true on Host). */
+    public boolean isLocalSpectator() {
+        if (isHostSide()) return false;
+        try {
+            return com.makethefuture.multiplayer.net.RiderProtocol.isSpectatorMode(MultiplayerConfig.get().guestStartChoice);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** 1.1.0: True when the given peer id is a read-only Spectator peer. */
+    public synchronized boolean isPeerSpectator(String peerId) {
+        if (peerId == null || peerId.isEmpty() || HOST_PEER_ID.equals(peerId)) return false;
+        if (isHostSide()) {
+            PeerConn p = peers.get(peerId);
+            return p != null && p.spectator;
+        }
+        if (myPeerId != null && myPeerId.equals(peerId)) return isLocalSpectator();
+        RemotePeer rp = joinerRemotePeers.get(peerId);
+        return rp != null && rp.spectator;
+    }
+
+    /** 1.1.0: Connected greeted Spectator peer IDs (Host side). */
+    public synchronized java.util.Set<String> getActiveSpectatorPeerIds() {
+        java.util.Set<String> out = new java.util.LinkedHashSet<String>();
+        if (isHostSide()) {
+            for (PeerConn p : peers.values()) {
+                if (p != null && p.greeted && p.spectator && p.transport != null && p.transport.isOpen()) {
+                    out.add(p.id);
+                }
+            }
+        } else {
+            for (RemotePeer rp : joinerRemotePeers.values()) {
+                if (rp != null && rp.spectator) out.add(rp.id);
+            }
+        }
+        return out;
+    }
+
+    /** 1.1.0: Guest switches into read-only Spectator mode (one-way downgrade for this connection). */
+    public synchronized void enterLocalSpectatorMode() {
+        if (isHostSide()) return;
+        MultiplayerConfig.pinGuestStartChoice(com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_SPECTATOR, "", "");
+        if (state == State.LINKED && hostLink != null && hostLink.isOpen()) {
+            hostLink.send(new MultiplayerMessage(com.makethefuture.multiplayer.net.RiderProtocol.SPECTATOR_JOIN));
+        }
+    }
+
+    /** 1.1.0: Host-side one-way transition of an authenticated guest into read-only Spectator mode. */
+    void promotePeerToSpectatorLocked(PeerConn pc) {
+        if (pc == null) return;
+        pc.spectator = true;
+        pc.riderOf = "";
+        pc.riderShipId = "";
+        pc.ships = 0;
+        pc.credits = -1L;
+        pc.colonies = -1;
+        pc.hulls = null;
+        peerHulls.remove(pc.id);
+        syncCombatSpectatorsLocked();
+        recomputeRegionsLocked(System.currentTimeMillis());
+        broadcastRosterLocked();
+        log.info("Multiplayer: peer " + pc.id + " (" + pc.displayName() + ") entered read-only Spectator mode");
+    }
+
+    private void syncCombatSpectatorsLocked() {
+        try {
+            LiveCombatController.get().setSpectatorPeerIds(getActiveSpectatorPeerIds());
+        } catch (RuntimeException ignored) {}
     }
 
     /**
@@ -1177,7 +1261,7 @@ public final class MultiplayerSession {
 
     private PeerConn pickWorldAuthorityDelegateLocked() {
         for (PeerConn p : peers.values()) {
-            if (p.greeted && p.transport != null && p.transport.isOpen()
+            if (p.greeted && !p.spectator && p.transport != null && p.transport.isOpen()
                     && !LocalFleetState.isBlockingStatus(p.status)) {
                 return p;
             }
@@ -1200,9 +1284,9 @@ public final class MultiplayerSession {
                     HOST_PEER_ID, localPlayerDisplayName(), localLocationId, localX, localY,
                     effBlocked, entered));
         }
-        // All greeted remote peers
+        // All greeted remote peers (Spectators never hold region/world authority)
         for (PeerConn p : peers.values()) {
-            if (!p.greeted || p.transport == null || !p.transport.isOpen()) continue;
+            if (!p.greeted || p.spectator || p.transport == null || !p.transport.isOpen()) continue;
             if (p.loc == null || p.loc.isEmpty()) continue;
             long entered = recordRegionEntryLocked(p.id, p.loc, now);
             boolean rawBlocked = LocalFleetState.isBlockingStatus(p.status);
@@ -1546,8 +1630,15 @@ public final class MultiplayerSession {
     }
 
     void onHostPeerLinked(PeerConn pc, MultiplayerProtocol.Hello h) {
-        pc.riderOf = h != null && h.riderOf != null ? h.riderOf.trim() : "";
-        pc.riderShipId = h != null && h.riderShipId != null ? h.riderShipId.trim() : "";
+        pc.spectator = h != null && h.spectator;
+        pc.riderOf = pc.spectator ? "" : (h != null && h.riderOf != null ? h.riderOf.trim() : "");
+        pc.riderShipId = pc.spectator ? "" : (h != null && h.riderShipId != null ? h.riderShipId.trim() : "");
+        if (pc.spectator) {
+            pc.ships = 0;
+            pc.credits = -1L;
+            pc.colonies = -1;
+        }
+        syncCombatSpectatorsLocked();
         sessionSharedRadar = MultiplayerConfig.get().hostSharedRadar;
         sessionLobbyName = MultiplayerConfig.get().lobbyName == null ? "" : MultiplayerConfig.get().lobbyName.trim();
         newPeerJoined = true;
@@ -1556,8 +1647,9 @@ public final class MultiplayerSession {
         WorldDriftChecksumController.get().noteGraceWindow("peer-joined");
 
         String who = pc.displayName();
-        notice("Player Connected: " + who + " joined the game.", 1);
-        addSystemChatLine(who + " joined the game.");
+        String joinText = pc.spectator ? (who + " joined as a spectator (read-only).") : (who + " joined the game.");
+        notice("Player Connected: " + joinText, 1);
+        addSystemChatLine(joinText);
         checkPeerCompatibility(who, h);
 
         // Send existing peers' known fleet rosters to the newcomer so their stand-in ships render immediately.
@@ -1579,11 +1671,12 @@ public final class MultiplayerSession {
     void removeHostPeerLocked(String peerId, String reason) {
         PeerConn removed = peers.remove(peerId);
         if (removed == null) return;
-        if (removed.greeted && com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(removed.riderOf)) {
+        if (removed.greeted && !removed.spectator && com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(removed.riderOf)) {
             synchronized (disconnectedRiders) {
                 disconnectedRiders.add(new DisconnectedRider(removed.id, removed.displayName(), removed.riderShipId, removed.nodeId));
             }
         }
+        syncCombatSpectatorsLocked();
         peerHulls.remove(peerId);
         blockingDebouncer.remove(peerId);
         com.makethefuture.multiplayer.api.MultiplayerSyncAPI.onPeerDisconnected(peerId);
@@ -1677,8 +1770,14 @@ public final class MultiplayerSession {
             ps.supplies = p.supplies;
             ps.supplyDays = p.supplyDays;
             ps.distress = p.distress;
-            ps.riderOf = p.riderOf;
-            ps.riderShipId = p.riderShipId;
+            ps.spectator = p.spectator;
+            ps.riderOf = p.spectator ? "" : p.riderOf;
+            ps.riderShipId = p.spectator ? "" : p.riderShipId;
+            if (p.spectator) {
+                ps.ships = 0;
+                ps.credits = -1L;
+                ps.colonies = -1;
+            }
             list.add(ps);
         }
 
@@ -1918,7 +2017,8 @@ public final class MultiplayerSession {
             MultiplayerMessage last = prev != null ? prev.lastState : null;
             next.put(ps.id, new RemotePeer(ps.id, ps.name, ps.status, last, q,
                     ps.credits, ps.ships, ps.colonies, ping, ps.loc, ps.x, ps.y,
-                    ps.fuelRatio, ps.supplyRatio, ps.distress, ps.riderOf, ps.riderShipId, ps.supplies, ps.supplyDays));
+                    ps.fuelRatio, ps.supplyRatio, ps.distress, ps.riderOf, ps.riderShipId, ps.supplies, ps.supplyDays,
+                    "", ps.spectator));
         }
         joinerRemotePeers.clear();
         joinerRemotePeers.putAll(next);
@@ -2096,6 +2196,7 @@ public final class MultiplayerSession {
     /** Sends a FLEET_STATE (or general state) message to all connected peers and caches local stats on Host. */
     public void sendFleetState(MultiplayerMessage m) {
         if (!isLinked() || m == null) return;
+        if (!isHostSide() && isLocalSpectator()) return;
         if (MultiplayerProtocol.FLEET_STATE.equals(m.type)) {
             localStatus = m.get("status", localStatus);
             localLocationId = m.get("loc", localLocationId);
@@ -2132,6 +2233,7 @@ public final class MultiplayerSession {
         if (!isLinked() || hulls == null) return;
         if (hulls.equals(lastSentHulls)) return;
         lastSentHulls = hulls;
+        if (!isHostSide() && isLocalSpectator()) return;
         MultiplayerMessage m = new MultiplayerMessage(MultiplayerProtocol.FLEET_ROSTER).put("hulls", hulls);
         if (isHostSide()) m.put("peer", HOST_PEER_ID);
         send(m);
@@ -2267,7 +2369,11 @@ public final class MultiplayerSession {
         h.lobbyName = cfg.lobbyName == null ? "" : cfg.lobbyName.trim();
         h.nodeId = MultiplayerHelperClient.getLocalNodeId();
         if (isHostSide()) h.sessionId = hostSessionId;
-        if (!isHostSide() && com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equalsIgnoreCase(cfg.guestStartChoice)) {
+        if (!isHostSide() && com.makethefuture.multiplayer.net.RiderProtocol.isSpectatorMode(cfg.guestStartChoice)) {
+            h.spectator = true;
+            h.riderOf = "";
+            h.riderShipId = "";
+        } else if (!isHostSide() && com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equalsIgnoreCase(cfg.guestStartChoice)) {
             h.riderOf = HOST_PEER_ID;
             String assigned = RiderFleetController.get().getLocalRiderShipId();
             h.riderShipId = !assigned.isEmpty() ? assigned : (cfg.guestRiderShip == null ? "" : cfg.guestRiderShip.trim());

@@ -718,6 +718,16 @@ public final class LiveCombatGame {
                 && (c.getInviterPeerId().isEmpty()
                     || c.getInviterPeerId().equals(RiderFleetController.get().getLocalRiderOf()))) {
             c.requestJoin(sender(), System.currentTimeMillis());
+        } else if (!inCombat && session.isLinked() && session.isLocalSpectator()
+                && c.getPhase() == LiveCombatController.Phase.CAN_JOIN
+                && !c.isPvp()
+                && (c.getInviterPeerId().isEmpty()
+                    || MultiplayerSession.HOST_PEER_ID.equals(c.getInviterPeerId()))) {
+            // 1.1.0: Read-only Spectator enters Host co-op battle in observer mode (zero DP, zero ship claims).
+            if (c.enterSpectatorObservation(System.currentTimeMillis())) {
+                pendingJoinLaunch = true;
+                launchWaitSinceMs = System.currentTimeMillis();
+            }
         }
 
         // Show the Accept / Decline window to the challenged player as soon as a challenge arrives.
@@ -728,7 +738,7 @@ public final class LiveCombatGame {
         // mirrored encounter dialogues / warning popups as soon as a Host co-op battle invite arrives).
         if (!inCombat && ui != null && me != null
                 && shouldDismissRiderDialogForCombat(
-                        RiderFleetController.get().isLocalRider(), c.getPhase(), c.isPvp(),
+                        RiderFleetController.get().isLocalRider() || session.isLocalSpectator(), c.getPhase(), c.isPvp(),
                         pendingJoinLaunch, pendingPvpLaunch)) {
             dismissOurDialog(ui);
         }

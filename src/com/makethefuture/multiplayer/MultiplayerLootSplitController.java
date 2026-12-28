@@ -47,7 +47,8 @@ public final class MultiplayerLootSplitController {
     static boolean isRiderPeerForLootSplit(MultiplayerSession session, String peerId) {
         if (session == null || peerId == null || peerId.isEmpty()) return false;
         try {
-            if (peerId.equals(session.localPeerId())) return RiderFleetController.get().isLocalRider();
+            if (session.isPeerSpectator(peerId)) return true;
+            if (peerId.equals(session.localPeerId())) return RiderFleetController.get().isLocalRider() || session.isLocalSpectator();
             return com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(session.getPeerRiderOf(peerId));
         } catch (RuntimeException e) {
             return false;

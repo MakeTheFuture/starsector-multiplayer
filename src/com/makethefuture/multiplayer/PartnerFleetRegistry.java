@@ -85,7 +85,7 @@ public final class PartnerFleetRegistry {
         Set<String> activeIds = new LinkedHashSet<String>();
         if (activePeers != null) {
             for (MultiplayerSession.RemotePeer rp : activePeers) {
-                if (rp != null && rp.id != null && !rp.id.isEmpty()) activeIds.add(rp.id);
+                if (rp != null && !rp.spectator && rp.id != null && !rp.id.isEmpty()) activeIds.add(rp.id);
             }
         }
         for (String pid : new ArrayList<String>(byPeer.keySet())) {

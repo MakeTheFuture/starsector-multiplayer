@@ -222,7 +222,8 @@ public final class MultiplayerHotkeyListener implements CampaignInputListener {
     /** Records right-button presses so a right-drag camera pan does not reopen a dialogue. */
     private static void trackDialogueRightPress(List<InputEventAPI> events) {
         for (InputEventAPI e : events) {
-            if (e != null && e.isMouseEvent() && e.isRMBDownEvent()) {
+            if (e == null || e.isConsumed()) continue;
+            if (e.isMouseEvent() && e.isRMBDownEvent()) {
                 rightPressTracked = true;
                 rightPressX = e.getX();
                 rightPressY = e.getY();
@@ -231,7 +232,7 @@ public final class MultiplayerHotkeyListener implements CampaignInputListener {
     }
 
     static boolean deferDialogueRightClick(InputEventAPI e) {
-        if (!rightPressTracked) return false;
+        if (e == null || e.isConsumed() || !rightPressTracked) return false;
         rightPressTracked = false;
         int dx = e.getX() - rightPressX;
         int dy = e.getY() - rightPressY;
@@ -261,7 +262,7 @@ public final class MultiplayerHotkeyListener implements CampaignInputListener {
             return;
         }
         for (InputEventAPI e : events) {
-            if (e == null || !e.isMouseEvent()) continue;
+            if (e == null || e.isConsumed() || !e.isMouseEvent()) continue;
             if (consumeDialogueLeftRelease && e.isLMBUpEvent()) {
                 consumeDialogueLeftRelease = false;
                 e.consume();

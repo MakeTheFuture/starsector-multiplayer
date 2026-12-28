@@ -31,6 +31,9 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
     public static final String BACK = "Back";
     public static final String OWN_FLEET_SUMMARY = "Command your own fleet alongside the Host.";
     public static final String RIDE_FLEET_SUMMARY = "Pilot a ship inside the Host's fleet.";
+    public static final String SPECTATE_READ_ONLY = "Spectate (Read-Only)";
+    public static final String START_SPECTATING = "Start Spectating";
+    public static final String SPECTATE_SUMMARY = "Watch the Host's campaign, dialogues, and battles read-only without taking control.";
 
     static final String OPT_FRESH = "mp_guest_fresh";
     static final String OPT_IMPORT = "mp_guest_import";
@@ -38,6 +41,8 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
     static final String OPT_RIDE = "mp_guest_ride";
     static final String OPT_OWN_MODE = "mp_guest_mode_own";
     static final String OPT_RIDE_MODE = "mp_guest_mode_ride";
+    static final String OPT_SPECTATE_MODE = "mp_guest_mode_spectate";
+    static final String OPT_SPECTATE = "mp_guest_spectate";
     static final String OPT_BACK = "mp_guest_back";
     static final String OPT_BACK_SAVES = "mp_guest_back_saves";
     static final String OPT_PREV = "mp_guest_prev";
@@ -81,6 +86,7 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
         text().addPara("Choose how you want to join this game.");
         options().addOption(OWN_FLEET, OPT_OWN_MODE, OWN_FLEET_SUMMARY);
         options().addOption(RIDE_IN_HOST, OPT_RIDE_MODE, RIDE_FLEET_SUMMARY);
+        options().addOption(SPECTATE_READ_ONLY, OPT_SPECTATE_MODE, SPECTATE_SUMMARY);
     }
 
     private void showOwnFleet() {
@@ -103,6 +109,17 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
         text().addPara(RIDE_IN_HOST, Misc.getHighlightColor());
         text().addPara(RIDE_FLEET_SUMMARY + " The Host assigns your ship when you join.");
         options().addOption(JOIN_HOST_FLEET, OPT_RIDE, "Join the Host's fleet as a co-pilot.");
+        options().addOption(BACK, OPT_BACK);
+        dialog.setOptionOnEscape(BACK, OPT_BACK);
+    }
+
+    private void showSpectate() {
+        pickingSave = false;
+        text().clear();
+        options().clearOptions();
+        text().addPara(SPECTATE_READ_ONLY, Misc.getHighlightColor());
+        text().addPara(SPECTATE_SUMMARY + " No ships, crew, or upkeep are added to the Host's fleet.");
+        options().addOption(START_SPECTATING, OPT_SPECTATE, "Join in read-only Spectator mode.");
         options().addOption(BACK, OPT_BACK);
         dialog.setOptionOnEscape(BACK, OPT_BACK);
     }
@@ -208,6 +225,8 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
             showOwnFleet();
         } else if (OPT_RIDE_MODE.equals(id)) {
             showRide();
+        } else if (OPT_SPECTATE_MODE.equals(id)) {
+            showSpectate();
         } else if (OPT_BACK.equals(id)) {
             showMain();
         } else if (OPT_BACK_SAVES.equals(id)) {
@@ -227,6 +246,10 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
             decided = true;
             MultiplayerConfig.pinGuestStartChoice(com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER, "", "auto");
             GuestFleetController.get().chooseRideInHostFleet();
+            dialog.dismiss();
+        } else if (OPT_SPECTATE.equals(id)) {
+            decided = true;
+            GuestFleetController.get().chooseSpectate();
             dialog.dismiss();
         } else if (pickingSave && OPT_PREV.equals(id)) {
             if (page > 0) page--;

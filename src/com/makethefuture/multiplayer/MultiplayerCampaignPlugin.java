@@ -148,6 +148,11 @@ public final class MultiplayerCampaignPlugin extends BaseCampaignPlugin {
         return null;
     }
 
+    /** Pure: matches vanilla BattleCreationPluginImpl standoff range for synced battle maps. */
+    public static float syncedStandoffRange(boolean hasObjectives, float mapHeight) {
+        return hasObjectives ? Math.max(6000f, mapHeight - 4500f) : 6000f;
+    }
+
     /** Initializes exact map dimensions and Battle Objectives from Authority's CB_MAP manifest. */
     private static final class SyncedBattleCreationPlugin extends com.fs.starfarer.api.impl.combat.BattleCreationPluginImpl {
         @Override
@@ -162,6 +167,10 @@ public final class MultiplayerCampaignPlugin extends BaseCampaignPlugin {
                 float mw = lc.getSyncedMapWidth();
                 float mh = lc.getSyncedMapHeight();
                 loader.initMap(-mw / 2f, mw / 2f, -mh / 2f, mh / 2f);
+                if (context != null) {
+                    context.setStandoffRange(syncedStandoffRange(!lc.getSyncedObjectives().isEmpty(), mh));
+                    context.setFlankDeploymentDistance(mh / 2f);
+                }
                 boolean pvpFlip = com.makethefuture.multiplayer.net.CombatProtocol.shouldRotatePvpFrame(lc.isPvp(), lc.getLocalSide());
                 for (com.makethefuture.multiplayer.net.CombatProtocol.ObjectiveState raw : lc.getSyncedObjectives()) {
                     com.makethefuture.multiplayer.net.CombatProtocol.ObjectiveState obj =

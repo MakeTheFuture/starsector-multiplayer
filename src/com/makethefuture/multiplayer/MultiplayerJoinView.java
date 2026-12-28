@@ -28,6 +28,7 @@ public final class MultiplayerJoinView {
     static final String BTN_BACK_TO_JOIN = "join_back_to_list";
     static final String BTN_CHOOSE_RIDE = "join_mode_ride";
     static final String BTN_CHOOSE_OWN = "join_mode_own";
+    static final String BTN_CHOOSE_SPECTATE = "join_mode_spectate";
     static final String BTN_FLEET_CLONE = "fleet_clone";
     static final String BTN_FLEET_FRESH = "fleet_fresh";
     static final String BTN_FLEET_IMPORT = "fleet_import";
@@ -42,6 +43,11 @@ public final class MultiplayerJoinView {
     }
 
     private MultiplayerJoinView() {}
+
+    /** Pure: clamps the Join Game details Password field cleanly inside rightPane padding + scrollbar gutter. */
+    public static float detailPasswordFieldWidth(float detailsInnerWidth) {
+        return Math.max(120f, detailsInnerWidth - 16f);
+    }
 
     static JoinFields buildMain(CustomPanelAPI body, float w, float h,
                                 MultiplayerHelperClient.Snapshot snap,
@@ -297,15 +303,15 @@ public final class MultiplayerJoinView {
 
             // Password field shown ONLY when the selected game requires a password
             if (selected.hasPassword) {
-                out.passwordField = MultiplayerMenuShared.addLabeledField(rt, "Password", joinPassword, rw - 4f, 14f);
+                out.passwordField = MultiplayerMenuShared.addLabeledField(rt, "Password", joinPassword, detailPasswordFieldWidth(rw), 14f);
             }
         } else if (!curCode.isEmpty()) {
             rt.setParaFont(Fonts.ORBITRON_16);
             rt.addPara("Join by Room Code", MpUiPrimitives.safeBrightPlayerColor(), 2f);
             rt.setParaFont(Fonts.DEFAULT_SMALL);
             rt.addPara("Room code: " + curCode, Misc.getTextColor(), 10f);
-            rt.addPara("Click Join Game below to choose Ride-Along or Own Fleet and connect.", MultiplayerMenuShared.SUB_TEXT, 8f);
-            out.passwordField = MultiplayerMenuShared.addLabeledField(rt, "Password (if required)", joinPassword, rw - 4f, 14f);
+            rt.addPara("Click Join Game below to choose Ride-Along, Own Fleet, or Spectate.", MultiplayerMenuShared.SUB_TEXT, 8f);
+            out.passwordField = MultiplayerMenuShared.addLabeledField(rt, "Password (if required)", joinPassword, detailPasswordFieldWidth(rw), 14f);
         } else {
             rt.setParaFont(Fonts.ORBITRON_16);
             rt.addPara("Select a Game", MpUiPrimitives.safeBrightPlayerColor(), 2f);
@@ -338,19 +344,22 @@ public final class MultiplayerJoinView {
                                     String joinImportSave,
                                     List<MultiplayerHelperClient.Save> saves) {
         boolean isRide = com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equals(joinFleetChoice);
+        boolean isSpectate = com.makethefuture.multiplayer.net.RiderProtocol.isSpectatorMode(joinFleetChoice);
+        boolean isOwn = !isRide && !isSpectate;
 
         TooltipMakerAPI head = body.createUIElement(w, 46f, false);
         head.setParaFont(Fonts.ORBITRON_20AABOLD);
         head.addPara("Choose How to Play", MpUiPrimitives.safeBrightPlayerColor(), 0f);
         head.setParaFont(Fonts.DEFAULT_SMALL);
         head.addPara("Joining " + (roomDisplayName == null || roomDisplayName.isEmpty() ? "game" : roomDisplayName)
-                + " - pick whether to ride aboard the Host's fleet or command your own.", MultiplayerMenuShared.SUB_TEXT, 4f);
+                + " - pick Ride-Along, Own Fleet, or Spectate (Read-Only).", MultiplayerMenuShared.SUB_TEXT, 4f);
         body.addUIElement(head).inTL(0f, 0f);
 
         float cardY = 56f;
-        float cardGap = 16f;
-        float cardW = (w - cardGap) * 0.5f;
-        float cardH = 165f;
+        float cardGap = 14f;
+        float cardW = (w - cardGap * 2f) / 3f;
+        float cardH = 175f;
+        float btnW = Math.min(200f, cardW - 28f);
 
         // Card 1: Ride-Along
         CustomPanelAPI rideCard = MultiplayerMenuShared.createInnerPane(body, 0f, cardY, cardW, cardH, isRide);
@@ -359,25 +368,37 @@ public final class MultiplayerJoinView {
         rt.addPara("Ride-Along", isRide ? MpUiPrimitives.safeBrightPlayerColor() : Misc.getTextColor(), 4f);
         rt.setParaFont(Fonts.DEFAULT_SMALL);
         rt.addPara(MultiplayerMenuUI.RIDE_FLEET_SUMMARY, MultiplayerMenuShared.SUB_TEXT, 8f);
-        rt.addPara("Best for jumping straight into battles together without managing supplies, fuel, or a separate fleet.", Misc.getGrayColor(), 6f);
+        rt.addPara("Jump straight into battles together without managing supplies, fuel, or a separate fleet.", Misc.getGrayColor(), 6f);
         MultiplayerMenuShared.vanillaBtn(rt, isRide ? "Selected: Ride-Along" : "Choose Ride-Along",
-                BTN_CHOOSE_RIDE, 190f, 28f, 14f, CutStyle.ALL, isRide, isRide);
+                BTN_CHOOSE_RIDE, btnW, 28f, 12f, CutStyle.ALL, isRide, isRide);
         rideCard.addUIElement(rt).inTL(12f, 10f);
 
         // Card 2: Own Fleet
-        CustomPanelAPI ownCard = MultiplayerMenuShared.createInnerPane(body, cardW + cardGap, cardY, cardW, cardH, !isRide);
+        CustomPanelAPI ownCard = MultiplayerMenuShared.createInnerPane(body, cardW + cardGap, cardY, cardW, cardH, isOwn);
         TooltipMakerAPI ot = ownCard.createUIElement(cardW - 24f, cardH - 20f, false);
         ot.setParaFont(Fonts.ORBITRON_16);
-        ot.addPara("Own Fleet", !isRide ? MpUiPrimitives.safeBrightPlayerColor() : Misc.getTextColor(), 4f);
+        ot.addPara("Own Fleet", isOwn ? MpUiPrimitives.safeBrightPlayerColor() : Misc.getTextColor(), 4f);
         ot.setParaFont(Fonts.DEFAULT_SMALL);
         ot.addPara(MultiplayerMenuUI.OWN_FLEET_SUMMARY, MultiplayerMenuShared.SUB_TEXT, 8f);
-        ot.addPara("Fly your own ships across the sector, trade at markets, explore systems, and reinforce teammates in battle.", Misc.getGrayColor(), 6f);
-        MultiplayerMenuShared.vanillaBtn(ot, !isRide ? "Selected: Own Fleet" : "Choose Own Fleet",
-                BTN_CHOOSE_OWN, 190f, 28f, 14f, CutStyle.ALL, !isRide, !isRide);
+        ot.addPara("Fly your own ships across the sector, trade at markets, explore systems, and reinforce teammates.", Misc.getGrayColor(), 6f);
+        MultiplayerMenuShared.vanillaBtn(ot, isOwn ? "Selected: Own Fleet" : "Choose Own Fleet",
+                BTN_CHOOSE_OWN, btnW, 28f, 12f, CutStyle.ALL, isOwn, isOwn);
         ownCard.addUIElement(ot).inTL(12f, 10f);
 
+        // Card 3: Spectate (Read-Only)
+        CustomPanelAPI specCard = MultiplayerMenuShared.createInnerPane(body, (cardW + cardGap) * 2f, cardY, cardW, cardH, isSpectate);
+        TooltipMakerAPI st = specCard.createUIElement(cardW - 24f, cardH - 20f, false);
+        st.setParaFont(Fonts.ORBITRON_16);
+        st.addPara(GuestFleetSetupDialogPlugin.SPECTATE_READ_ONLY, isSpectate ? MpUiPrimitives.safeBrightPlayerColor() : Misc.getTextColor(), 4f);
+        st.setParaFont(Fonts.DEFAULT_SMALL);
+        st.addPara("Watch the Host's campaign, dialogues, and live battles read-only.", MultiplayerMenuShared.SUB_TEXT, 8f);
+        st.addPara("Zero ships, crew, or upkeep added to the Host's fleet. No control or voting.", Misc.getGrayColor(), 6f);
+        MultiplayerMenuShared.vanillaBtn(st, isSpectate ? "Selected: Spectate" : "Choose Spectate",
+                BTN_CHOOSE_SPECTATE, btnW, 28f, 12f, CutStyle.ALL, isSpectate, isSpectate);
+        specCard.addUIElement(st).inTL(12f, 10f);
+
         // Own Fleet options cleanly revealed below
-        if (!isRide) {
+        if (isOwn) {
             float optY = cardY + cardH + 14f;
             float optH = Math.max(120f, h - optY);
             CustomPanelAPI optPane = MultiplayerMenuShared.createInnerPane(body, 0f, optY, w, optH, false);

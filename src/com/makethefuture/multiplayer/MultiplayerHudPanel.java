@@ -113,6 +113,9 @@ public final class MultiplayerHudPanel {
     private static final Color PEER_NAME_COLOR = new Color(215, 230, 240);
     public static final Color DISTRESS_ALERT_COLOR = new Color(255, 95, 80);
     public static final Color RESOURCE_ALERT_COLOR = new Color(255, 195, 75);
+    /** 1.1.0: Player List status label and distinct muted neutral accent for read-only Spectators. */
+    public static final String STATUS_SPECTATING = "Spectating";
+    public static final Color SPECTATING_STATUS_COLOR = new Color(165, 175, 195);
 
     /** A single player row rendered inside the top-right HUD table (local player or remote peer). */
     public static final class PlayerRow {
@@ -486,7 +489,7 @@ public final class MultiplayerHudPanel {
         float wLoc = clamp(loc + COL_TEXT_PAD, 56f, 210f);
         float wDist = clamp(dist + COL_TEXT_PAD, 40f, 90f);
         float wCred = clamp(cred + COL_TEXT_PAD, 30f, 70f);
-        float wSup = clamp(sup + COL_TEXT_PAD, 56f, 110f);
+        float wSup = clamp(sup + COL_TEXT_PAD + 16f, 72f, 130f);
         float wShip = clamp(ship + COL_TEXT_PAD, 32f, 48f);
         float wPing = showLatency ? clamp(ping + COL_TEXT_PAD, 36f, 70f) : 0f;
 
@@ -836,6 +839,12 @@ public final class MultiplayerHudPanel {
         return r.isLocal ? SELF_NAME_COLOR : PEER_NAME_COLOR;
     }
 
+    /** Pure: formats a player's activity status into a subtle, plain-English cue (Spectators always show "Spectating"). */
+    public static String formatPartnerStatusCue(String rawStatus, boolean inBattle, boolean following, boolean riding, boolean spectating) {
+        if (spectating) return STATUS_SPECTATING;
+        return formatPartnerStatusCue(rawStatus, inBattle, following, riding);
+    }
+
     /** Pure: formats a player's activity status into a subtle, plain-English cue. */
     public static String formatPartnerStatusCue(String rawStatus, boolean inBattle, boolean following, boolean riding) {
         if (inBattle || LocalFleetState.IN_COMBAT.equalsIgnoreCase(rawStatus)) return "In Battle";
@@ -927,6 +936,7 @@ public final class MultiplayerHudPanel {
     public static Color displayStatusColor(PlayerRow r) {
         if (r == null) return statusTagColor(false, false);
         if (r.distress) return DISTRESS_ALERT_COLOR;
+        if (STATUS_SPECTATING.equals(r.statusTag)) return SPECTATING_STATUS_COLOR;
         if ("Market".equals(r.statusTag)) return RESOURCE_ALERT_COLOR;
         if ("In Market".equals(r.statusTag) || "In Dialogue".equals(r.statusTag)) return new Color(210, 200, 145);
         if ("Riding".equals(r.statusTag)) return new Color(145, 225, 255);
@@ -1233,10 +1243,12 @@ public final class MultiplayerHudPanel {
         boolean selfFollowing = FollowPartnerController.get().isFollowing();
         String selfLoc = localLocationName(sector);
         CampaignSpeedAndPauseController sp = CampaignSpeedAndPauseController.get();
-        boolean selfRider = com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(selfRiderOf);
-        // 1.1.0: the rider's own row shows Co-Pilot too, matching what the Host and other players see.
-        String selfTag = selfRider && !selfBattle ? "Co-Pilot"
-                : formatPlayerStatusTag(selfBattle, selfFollowing, sp.isPeerSpeedingUp(myPeerId), sp.isSpeedUpActive(), sp.isSharedPaused());
+        boolean selfSpectator = session.isLocalSpectator();
+        boolean selfRider = !selfSpectator && com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(selfRiderOf);
+        // 1.1.0: Spectators always show "Spectating"; riders show "Co-Pilot".
+        String selfTag = selfSpectator ? STATUS_SPECTATING
+                : (selfRider && !selfBattle ? "Co-Pilot"
+                : formatPlayerStatusTag(selfBattle, selfFollowing, sp.isPeerSpeedingUp(myPeerId), sp.isSpeedUpActive(), sp.isSharedPaused()));
         float selfFuel = -1f, selfSup = -1f;
         float selfSupplies = -1f, selfSupplyDays = -1f;
         boolean selfSos = MapPingController.get().isLocalDistressActive(System.currentTimeMillis());
@@ -1251,10 +1263,11 @@ public final class MultiplayerHudPanel {
                         me.getCargo().getSupplies(), me.getTotalSupplyCostPerDay());
             }
         } catch (RuntimeException ignored) {}
-        rows.add(PlayerRow.withSupplies(withPeerId(new PlayerRow(selfName, selfTag, selfBattle, selfFollowing,
-                true, localIsAuth, selfLoc, selfRider ? "Aboard" : "--", "You", ConnectionQuality.Level.GOOD,
-                localSummary.credits, localSummary.ships, localSummary.colonies, selfFuel, selfSup, selfSos),
-                myPeerId, selfRiderOf), selfSupplies, selfSupplyDays));
+        rows.add(PlayerRow.withSupplies(withPeerId(new PlayerRow(selfName, selfTag, selfSpectator ? false : selfBattle, selfFollowing,
+                true, !selfSpectator && localIsAuth, selfLoc, selfSpectator ? "Watching" : (selfRider ? "Aboard" : "--"), "You", ConnectionQuality.Level.GOOD,
+                selfSpectator ? -1L : localSummary.credits, selfSpectator ? 0 : localSummary.ships, selfSpectator ? -1 : localSummary.colonies,
+                selfSpectator ? -1f : selfFuel, selfSpectator ? -1f : selfSup, !selfSpectator && selfSos),
+                myPeerId, selfSpectator ? "" : selfRiderOf), selfSpectator ? -1f : selfSupplies, selfSpectator ? -1f : selfSupplyDays));
 
         // Rows 1..N: ALL connected remote peers (never inject a fake "Room <code> Waiting" row).
         List<MultiplayerSession.RemotePeer> peers = session.getRemotePeers();
@@ -1266,15 +1279,18 @@ public final class MultiplayerHudPanel {
             int pingMs = rp.pingMs >= 0 ? rp.pingMs : rp.quality.getPingMs();
             String lat = pingMs >= 0 ? (pingMs + " ms") : "--";
             boolean peerIsAuth = session.isPeerAnyRegionAuthority(rp.id);
-            boolean isRider = com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(rp.riderOf);
-            String pTag = isRider && !inBattle ? "Co-Pilot"
-                    : formatPlayerStatusTag(inBattle, peerFollowing, sp.isPeerSpeedingUp(rp.id), sp.isSpeedUpActive(), sp.isSharedPaused());
-            // 1.1.0: never show a raw distance to a rider's hidden position, on any player's screen.
-            String distText = isRider ? "Aboard" : locDist[1];
-            rows.add(PlayerRow.withSupplies(withPeerId(new PlayerRow(rp.name, pTag, inBattle, peerFollowing || isRider,
-                    false, peerIsAuth, locDist[0], distText, lat, rp.quality.level(),
-                    rp.credits, isRider ? 1 : rp.ships, rp.colonies, rp.fuelRatio, rp.supplyRatio, rp.distress),
-                    rp.id, isRider ? rp.riderOf : ""), rp.supplies, rp.supplyDays));
+            boolean isSpectator = rp.spectator;
+            boolean isRider = !isSpectator && com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(rp.riderOf);
+            String pTag = isSpectator ? STATUS_SPECTATING
+                    : (isRider && !inBattle ? "Co-Pilot"
+                    : formatPlayerStatusTag(inBattle, peerFollowing, sp.isPeerSpeedingUp(rp.id), sp.isSpeedUpActive(), sp.isSharedPaused()));
+            // 1.1.0: never show a raw distance to a rider's or spectator's hidden position, on any player's screen.
+            String distText = isSpectator ? "Watching" : (isRider ? "Aboard" : locDist[1]);
+            rows.add(PlayerRow.withSupplies(withPeerId(new PlayerRow(rp.name, pTag, isSpectator ? false : inBattle, !isSpectator && (peerFollowing || isRider),
+                    false, !isSpectator && peerIsAuth, locDist[0], distText, lat, rp.quality.level(),
+                    isSpectator ? -1L : rp.credits, isSpectator ? 0 : (isRider ? 1 : rp.ships), isSpectator ? -1 : rp.colonies,
+                    isSpectator ? -1f : rp.fuelRatio, isSpectator ? -1f : rp.supplyRatio, !isSpectator && rp.distress),
+                    rp.id, isRider ? rp.riderOf : ""), isSpectator ? -1f : rp.supplies, isSpectator ? -1f : rp.supplyDays));
         }
         // Names are already unique: the Host assigns each player a canonical name on join.
         rows = applySharedPoolToRiderRows(rows, session);

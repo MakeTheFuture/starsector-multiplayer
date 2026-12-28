@@ -8,7 +8,9 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import com.makethefuture.multiplayer.net.CombatProtocol;
+import com.makethefuture.multiplayer.net.ModSyncProtocol;
 import com.makethefuture.multiplayer.net.MultiplayerMessage;
+import com.makethefuture.multiplayer.net.MultiplayerProtocol;
 import com.makethefuture.multiplayer.net.PlayerFactionProtocol;
 import com.makethefuture.multiplayer.net.RegionAuthorityModel;
 import com.makethefuture.multiplayer.net.RiderProtocol;
@@ -33,6 +35,27 @@ public final class SessionAuthorityPolicy {
     /** True only when the joiner has completed HELLO_ACK and is actively linked. */
     public static boolean isLinkedJoiner(MultiplayerSession.State state) {
         return state == MultiplayerSession.State.LINKED;
+    }
+
+    /**
+     * 1.1.0 security: Strict default-deny allowlist for packets a read-only Spectator peer may send to Host.
+     * Spectators have ZERO gameplay mutation rights: only handshake/keepalive/disconnect, non-mutating chat,
+     * and read-only mod-sync messages are permitted. Every fleet, cargo, market trade, dialogue vote,
+     * combat claim/order/damage/PvP, shared loot, mission, or world packet is rejected server-side.
+     */
+    public static boolean isSpectatorAllowedHostMessage(String type) {
+        if (type == null || type.isEmpty()) return false;
+        return MultiplayerProtocol.HELLO.equals(type)
+                || MultiplayerProtocol.PING.equals(type)
+                || MultiplayerProtocol.PONG.equals(type)
+                || MultiplayerProtocol.BYE.equals(type)
+                || MultiplayerProtocol.CHAT.equals(type)
+                || ModSyncProtocol.isModSyncMessage(type);
+    }
+
+    /** 1.1.0 security: True when Host must drop packet {@code type} because the sender is a read-only Spectator. */
+    public static boolean isSpectatorMutationBlocked(boolean senderIsSpectator, String type) {
+        return senderIsSpectator && !isSpectatorAllowedHostMessage(type);
     }
 
     /** Security: captain identity is locked on join/reconnect; reject mid-session PLAYER_PROFILE packets from either side. */
