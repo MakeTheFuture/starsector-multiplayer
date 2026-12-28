@@ -149,6 +149,106 @@ public final class TradeProtocol {
         public boolean crashMothballed = false;
         /** Each entry is "<A|L><F|M>:slot1+slot2" (Alternating/Linked, autoFire/Manual). */
         public final List<String> weaponGroups = new ArrayList<String>();
+        /** Vanilla variant identity and additional variant state. Empty for designs from earlier builds. */
+        public String variantId = "";
+        public String originalVariant = "";
+        public String variantSource = "";
+        public String variantDisplayName = "";
+        public Boolean mayAutoAssignWeapons = null;
+        public final List<String> sModdedBuiltIns = new ArrayList<String>();
+        public final List<String> suppressedMods = new ArrayList<String>();
+        public final List<String> variantTags = new ArrayList<String>();
+        public final List<String> exactWings = new ArrayList<String>();
+        /** Slot -> encoded design of an attached module. */
+        public final java.util.Map<String, String> modules = new java.util.LinkedHashMap<String, String>();
+        /** Set when the additional variant state on the wire is malformed. */
+        public boolean malformedVariantMetadata = false;
+
+        private String encodeVariantMetadata() {
+            if (variantId.isEmpty() && originalVariant.isEmpty() && variantSource.isEmpty()) return "";
+            org.json.JSONObject o = new org.json.JSONObject();
+            try {
+                o.put("id", variantId);
+                o.put("original", originalVariant);
+                o.put("source", variantSource);
+                o.put("display", variantDisplayName);
+                if (mayAutoAssignWeapons != null) o.put("auto", mayAutoAssignWeapons.booleanValue());
+                o.put("sbi", new org.json.JSONArray(sModdedBuiltIns));
+                o.put("suppressed", new org.json.JSONArray(suppressedMods));
+                o.put("tags", new org.json.JSONArray(variantTags));
+                o.put("wings", new org.json.JSONArray(exactWings));
+                if (!modules.isEmpty()) {
+                    org.json.JSONArray ms = new org.json.JSONArray();
+                    for (java.util.Map.Entry<String, String> m : modules.entrySet()) {
+                        org.json.JSONArray pair = new org.json.JSONArray();
+                        pair.put(m.getKey());
+                        pair.put(m.getValue());
+                        ms.put(pair);
+                    }
+                    o.put("modules", ms);
+                }
+            } catch (org.json.JSONException ex) {
+                throw new IllegalStateException("Could not encode ship variant", ex);
+            }
+            return java.util.Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString(o.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+
+        private static void readList(org.json.JSONObject o, String key, List<String> out) throws org.json.JSONException {
+            org.json.JSONArray a = o.optJSONArray(key);
+            if (a == null) {
+                if (o.has(key)) throw new org.json.JSONException("Invalid " + key);
+                return;
+            }
+            if (a.length() > 256) throw new org.json.JSONException("Too many " + key);
+            for (int i = 0; i < a.length(); i++) {
+                Object v = a.get(i);
+                if (!(v instanceof String) || ((String) v).length() > 256) throw new org.json.JSONException("Invalid " + key);
+                out.add((String) v);
+            }
+        }
+
+        private static String readString(org.json.JSONObject o, String key) throws org.json.JSONException {
+            if (!o.has(key)) return "";
+            Object v = o.get(key);
+            if (!(v instanceof String) || ((String) v).length() > 256) throw new org.json.JSONException("Invalid " + key);
+            return (String) v;
+        }
+
+        private void decodeVariantMetadata(String encoded) {
+            try {
+                if (encoded.length() > 262144) throw new IllegalArgumentException("Variant metadata too large");
+                org.json.JSONObject o = new org.json.JSONObject(new String(
+                        java.util.Base64.getUrlDecoder().decode(encoded), java.nio.charset.StandardCharsets.UTF_8));
+                variantId = readString(o, "id");
+                originalVariant = readString(o, "original");
+                variantSource = readString(o, "source");
+                variantDisplayName = readString(o, "display");
+                if (o.has("auto")) {
+                    Object a = o.get("auto");
+                    if (!(a instanceof Boolean)) throw new org.json.JSONException("Invalid auto");
+                    mayAutoAssignWeapons = (Boolean) a;
+                }
+                readList(o, "sbi", sModdedBuiltIns);
+                readList(o, "suppressed", suppressedMods);
+                readList(o, "tags", variantTags);
+                readList(o, "wings", exactWings);
+                if (o.has("modules")) {
+                    org.json.JSONArray ms = o.getJSONArray("modules");
+                    if (ms.length() > 64) throw new org.json.JSONException("Too many modules");
+                    for (int i = 0; i < ms.length(); i++) {
+                        org.json.JSONArray pair = ms.getJSONArray(i);
+                        if (pair.length() != 2 || !(pair.get(0) instanceof String) || !(pair.get(1) instanceof String))
+                            throw new org.json.JSONException("Invalid module");
+                        String slot = pair.getString(0);
+                        if (modules.containsKey(slot)) throw new org.json.JSONException("Duplicate module");
+                        modules.put(slot, pair.getString(1));
+                    }
+                }
+            } catch (org.json.JSONException | RuntimeException ex) {
+                malformedVariantMetadata = true;
+            }
+        }
 
         public String encodeVariantField() {
             StringBuilder slots = new StringBuilder();
@@ -191,6 +291,7 @@ public final class TradeProtocol {
             }
             String hullPm = ratio(Math.max(0.01f, Math.min(1.0f, hullFraction)));
             String crPm = ratio(Math.max(0.0f, Math.min(1.0f, cr)));
+            String metadata = encodeVariantMetadata();
             return DESIGN_V2_PREFIX
                     + slots + "/"
                     + mods + "/"
@@ -202,7 +303,9 @@ public final class TradeProtocol {
                     + (mothballed ? "1" : "0") + "/"
                     + cleanToken(shipId) + "/"
                     + groups
-                    + ((suspendRepairs || crashMothballed)
+                    + (!metadata.isEmpty()
+                            ? ("/" + (suspendRepairs ? "1" : "0") + "/" + (crashMothballed ? "1" : "0") + "/" + metadata)
+                            : (suspendRepairs || crashMothballed)
                             ? ("/" + (suspendRepairs ? "1" : "0") + (crashMothballed ? "/1" : ""))
                             : "");
         }
@@ -251,6 +354,7 @@ public final class TradeProtocol {
             if (parts.length > 3) d.fluxVents = parseIntSafe(parts[3], 0);
             if (parts.length > 4) d.fluxCapacitors = parseIntSafe(parts[4], 0);
             if (isV2) {
+                if (parts.length > 12) d.decodeVariantMetadata(parts[12]);
                 if (parts.length > 5) d.hullFraction = Math.max(0.01f, Math.min(1.0f, parseRatioOrPermille(parts[5], 1000)));
                 if (parts.length > 6) d.cr = Math.max(0.0f, Math.min(1.0f, parseRatioOrPermille(parts[6], 700)));
                 if (parts.length > 7) d.mothballed = "1".equals(parts[7].trim());

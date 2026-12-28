@@ -48,6 +48,7 @@ public final class SpaceEntitiesSyncController {
     private float pollTimer = 0f;
     private long seq = 0L;
     private final Map<String, String> lastContainerSig = new LinkedHashMap<String, String>();
+    private final Map<String, String> lastContainerLoc = new LinkedHashMap<String, String>();
     private final Map<String, String> lastContainerCargoSig = new LinkedHashMap<String, String>();
     private final Map<String, String> lastMegaSig = new LinkedHashMap<String, String>();
     private String lastWormholeSig = "";
@@ -71,6 +72,7 @@ public final class SpaceEntitiesSyncController {
         saving = false;
         pollTimer = 0f;
         lastContainerSig.clear();
+        lastContainerLoc.clear();
         lastContainerCargoSig.clear();
         lastMegaSig.clear();
         lastWormholeSig = "";
@@ -84,6 +86,7 @@ public final class SpaceEntitiesSyncController {
 
     public void triggerSnapshotForNewPeer() {
         lastContainerSig.clear();
+        lastContainerLoc.clear();
         lastContainerCargoSig.clear();
         lastMegaSig.clear();
         lastWormholeSig = "";
@@ -308,11 +311,13 @@ public final class SpaceEntitiesSyncController {
             }
             for (LocationAPI loc : locs) {
                 String locId = LocalFleetState.locationId(loc);
+                Set<String> presentPodIds = new LinkedHashSet<String>();
                 for (CustomCampaignEntityAPI e : loc.getCustomEntities()) {
                     if (e == null || e.getId() == null) continue;
                     boolean isPods = isCargoPods(e);
                     boolean isAbandoned = isAbandonedStation(e);
                     if (!isPods && !isAbandoned) continue;
+                    if (isPods) { presentPodIds.add(e.getId()); lastContainerLoc.put(e.getId(), locId); }
                     CargoAPI cargo = isPods ? e.getCargo() : getAbandonedStationCargo(e);
                     ContainerSnapshot snap = new ContainerSnapshot();
                     snap.entityId = e.getId();
@@ -343,6 +348,24 @@ public final class SpaceEntitiesSyncController {
                         lastContainerCargoSig.put(e.getId(), cargoSig);
                         session.send(SpaceEntitiesProtocol.buildContainerMsg(localId, ++seq, snap));
                     }
+                }
+                List<String> removedPods = new ArrayList<String>();
+                for (Map.Entry<String, String> entry : lastContainerLoc.entrySet()) {
+                    if (locId.equals(entry.getValue()) && !presentPodIds.contains(entry.getKey())) {
+                        removedPods.add(entry.getKey());
+                    }
+                }
+                for (String rid : removedPods) {
+                    lastContainerLoc.remove(rid);
+                    lastContainerSig.remove(rid);
+                    lastContainerCargoSig.remove(rid);
+                    ContainerSnapshot rem = new ContainerSnapshot();
+                    rem.entityId = rid;
+                    rem.locationId = locId;
+                    rem.kind = "pods";
+                    rem.removed = true;
+                    rem.fromHost = isHost;
+                    session.send(SpaceEntitiesProtocol.buildContainerMsg(localId, ++seq, rem));
                 }
             }
         } catch (RuntimeException e) {
@@ -528,6 +551,7 @@ public final class SpaceEntitiesSyncController {
                     existing.getContainingLocation().removeEntity(existing);
                 }
                 lastContainerSig.remove(snap.entityId);
+                lastContainerLoc.remove(snap.entityId);
                 lastContainerCargoSig.remove(snap.entityId);
                 return;
             }
@@ -576,6 +600,7 @@ public final class SpaceEntitiesSyncController {
                 if (cargo != null) applyCargo(cargo, snap.cargoEncoded);
             }
             lastContainerSig.put(snap.entityId, snap.signature());
+            if ("pods".equals(snap.kind)) lastContainerLoc.put(snap.entityId, snap.locationId);
             lastContainerCargoSig.put(snap.entityId, snap.cargoSignature());
         } catch (RuntimeException e) {
             log.warn("Multiplayer: error applying container snapshot", e);

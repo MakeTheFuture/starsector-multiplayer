@@ -360,14 +360,209 @@ public final class PlayerGoods implements PartnerTradeController.FleetAccess {
         }
     }
 
+    private static String nz(String s) { return s == null ? "" : s; }
+
+    private static boolean safeVariantToken(String s) {
+        if (s == null || s.length() > 256) return false;
+        if (s.contains("..") || s.indexOf('/') >= 0 || s.indexOf('\\') >= 0) return false;
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.isISOControl(s.charAt(i))) return false;
+        }
+        return true;
+    }
+
+    private static boolean sameHull(com.fs.starfarer.api.combat.ShipHullSpecAPI a,
+                                    com.fs.starfarer.api.combat.ShipHullSpecAPI b) {
+        if (a == null || b == null) return false;
+        if (nz(a.getHullId()).equals(nz(b.getHullId()))) return true;
+        String ab = nz(a.getBaseHullId()).isEmpty() ? nz(a.getHullId()) : a.getBaseHullId();
+        String bb = nz(b.getBaseHullId()).isEmpty() ? nz(b.getHullId()) : b.getBaseHullId();
+        return ab.equals(bb);
+    }
+
+    /** Returns an empty string when a shared-fleet design is valid for the installed game. */
+    public static String validateSharedShipDesign(String fit, String hullId) {
+        return validateSharedShipDesign(fit, hullId, 0);
+    }
+
+    private static String validateSharedShipDesign(String fit, String hullId, int depth) {
+        try {
+            if (depth > 2) return "too many nested modules";
+            if (fit == null || !ShipDesign.isDesignField(fit)) return "missing or unknown ship design";
+            if (fit.length() > 524288) return "ship design too large";
+            if (hullId == null || hullId.isEmpty() || !safeVariantToken(hullId)) return "invalid hull";
+            com.fs.starfarer.api.SettingsAPI st = Global.getSettings();
+            com.fs.starfarer.api.combat.ShipHullSpecAPI spec = st.getHullSpec(hullId);
+            if (spec == null) return "unknown hull";
+            ShipDesign d = ShipDesign.decodeVariantField(fit, hullId, "");
+            if (d.malformedVariantMetadata) return "malformed variant metadata";
+            if (d.weaponSlots.size() > 256 || d.wings.size() > 64 || d.weaponGroups.size() > 64
+                    || d.sMods.size() + d.permaMods.size() + d.regularMods.size() > 256)
+                return "ship design exceeds limits";
+            if (d.fluxVents > 1000 || d.fluxCapacitors > 1000) return "invalid flux settings";
+
+            String[] raw = fit.substring(fit.indexOf(':') + 1).split("/", -1);
+            for (int i = 3; i <= 4 && i < raw.length; i++) {
+                if (!raw[i].isEmpty()) {
+                    int n = Integer.parseInt(raw[i].trim());
+                    if (n < 0 || n > 1000) return "invalid flux settings";
+                }
+            }
+
+            for (String id : new String[] {d.variantId, d.originalVariant}) {
+                if (!safeVariantToken(id)) return "invalid variant id";
+                if (!id.isEmpty() && st.doesVariantExist(id)) {
+                    ShipVariantAPI known = st.getVariant(id);
+                    if (known == null || !sameHull(spec, known.getHullSpec())) return "variant belongs to another hull";
+                }
+            }
+            if (!d.variantSource.isEmpty()) VariantSource.valueOf(d.variantSource);
+
+            java.util.Set<String> slots = new java.util.HashSet<String>();
+            for (String pair : d.weaponSlots) {
+                int eq = pair.indexOf('=');
+                if (eq <= 0 || eq == pair.length() - 1) return "malformed weapon";
+                String slot = pair.substring(0, eq).trim();
+                String weapon = pair.substring(eq + 1).trim();
+                if (!slots.add(slot)) return "duplicate weapon slot";
+                if (spec.getWeaponSlot(slot) == null) return "unknown weapon slot";
+                if (st.getWeaponSpec(weapon) == null) return "unknown weapon";
+            }
+            for (List<String> mods : java.util.Arrays.asList(d.sMods, d.permaMods, d.regularMods,
+                    d.sModdedBuiltIns, d.suppressedMods)) {
+                java.util.Set<String> seen = new java.util.HashSet<String>();
+                for (String h : mods) {
+                    if (h == null || h.isEmpty() || st.getHullModSpec(h) == null) return "unknown hullmod";
+                    if (!seen.add(h)) return "duplicate hullmod";
+                }
+            }
+            for (String h : d.sModdedBuiltIns) {
+                if (!spec.isBuiltInMod(h)) return "S-mod is not built into this hull";
+            }
+            for (List<String> wings : java.util.Arrays.asList(d.wings, d.exactWings)) {
+                for (String w : wings) {
+                    if (w != null && !w.isEmpty() && st.getFighterWingSpec(w) == null) return "unknown fighter wing";
+                }
+            }
+            for (String tag : d.variantTags) {
+                if (tag == null || tag.length() > 256 || tag.startsWith(com.makethefuture.multiplayer.net.RiderProtocol.TAG_RIDER_OWNER_PREFIX))
+                    return "invalid variant tag";
+            }
+            for (java.util.Map.Entry<String, String> module : d.modules.entrySet()) {
+                String value = module.getValue();
+                int split = value.indexOf('|');
+                if (split <= 0 || spec.getWeaponSlot(module.getKey()) == null) return "invalid module slot";
+                String err = validateSharedShipDesign(value.substring(split + 1), value.substring(0, split), depth + 1);
+                if (!err.isEmpty()) return "invalid module: " + err;
+            }
+            return "";
+        } catch (RuntimeException ex) {
+            return "invalid ship design (" + ex.getClass().getSimpleName() + ")";
+        }
+    }
+
+    private static void captureVariantMetadata(ShipVariantAPI v, ShipDesign d, int depth) {
+        d.variantId = nz(v.getHullVariantId());
+        try { d.originalVariant = nz(v.getOriginalVariant()); } catch (RuntimeException ex) { log.debug("Multiplayer: could not read original variant", ex); }
+        try { d.variantSource = v.getSource() == null ? "" : v.getSource().name(); } catch (RuntimeException ex) { log.debug("Multiplayer: could not read variant source", ex); }
+        try { d.variantDisplayName = nz(v.getDisplayName()); } catch (RuntimeException ex) { log.debug("Multiplayer: could not read variant name", ex); }
+        try { d.mayAutoAssignWeapons = Boolean.valueOf(v.isMayAutoAssignWeapons()); } catch (RuntimeException ex) { log.debug("Multiplayer: could not read autofit setting", ex); }
+        try {
+            if (v.getSModdedBuiltIns() != null) d.sModdedBuiltIns.addAll(v.getSModdedBuiltIns());
+        } catch (RuntimeException ex) { log.debug("Multiplayer: could not read built-in S-mods", ex); }
+        try {
+            if (v.getSuppressedMods() != null) d.suppressedMods.addAll(v.getSuppressedMods());
+        } catch (RuntimeException ex) { log.debug("Multiplayer: could not read suppressed hullmods", ex); }
+        try {
+            if (v.getTags() != null) {
+                for (String tag : v.getTags()) {
+                    if (tag != null && !tag.startsWith(com.makethefuture.multiplayer.net.RiderProtocol.TAG_RIDER_OWNER_PREFIX))
+                        d.variantTags.add(tag);
+                }
+            }
+        } catch (RuntimeException ex) { log.debug("Multiplayer: could not read variant tags", ex); }
+        try {
+            List<String> wings = v.getWings();
+            if (wings != null) for (String w : wings) d.exactWings.add(nz(w));
+        } catch (RuntimeException ex) { log.debug("Multiplayer: could not read fighter bays", ex); }
+        if (depth < 2) {
+            try {
+                java.util.Map<String, String> modules = v.getStationModules();
+                if (modules != null) {
+                    for (String slot : modules.keySet()) {
+                        ShipVariantAPI mv = v.getModuleVariant(slot);
+                        if (mv == null || mv.getHullSpec() == null) continue;
+                        ShipDesign md = new ShipDesign();
+                        md.hullId = nz(mv.getHullSpec().getHullId());
+                        captureVariant(mv, md, depth + 1);
+                        d.modules.put(slot, md.hullId + "|" + md.encodeVariantField());
+                    }
+                }
+            } catch (RuntimeException ex) {
+                log.debug("Multiplayer: could not read ship modules", ex);
+            }
+        }
+    }
+
+    private static void applyVariantMetadata(ShipVariantAPI v, ShipDesign d, int depth) {
+        com.fs.starfarer.api.SettingsAPI st = Global.getSettings();
+        if (!d.originalVariant.isEmpty()) v.setOriginalVariant(d.originalVariant);
+        if (!d.variantDisplayName.isEmpty()) v.setVariantDisplayName(d.variantDisplayName);
+        if (!d.variantSource.isEmpty()) v.setSource(VariantSource.valueOf(d.variantSource));
+        if (d.mayAutoAssignWeapons != null) v.setMayAutoAssignWeapons(d.mayAutoAssignWeapons.booleanValue());
+        for (String h : d.sModdedBuiltIns) {
+            if (v.getSModdedBuiltIns() != null) v.getSModdedBuiltIns().add(h);
+        }
+        for (String h : d.suppressedMods) v.addSuppressedMod(h);
+        for (String tag : d.variantTags) {
+            if (!tag.startsWith(com.makethefuture.multiplayer.net.RiderProtocol.TAG_RIDER_OWNER_PREFIX)) v.addTag(tag);
+        }
+        if (!d.exactWings.isEmpty()) {
+            for (int i = 0; i < d.exactWings.size(); i++) {
+                String w = d.exactWings.get(i);
+                if (w == null || w.isEmpty()) {
+                    String current = v.getWingId(i);
+                    if (current != null && !current.isEmpty()) v.setWingId(i, null);
+                } else if (st.getFighterWingSpec(w) != null) {
+                    v.setWingId(i, w);
+                }
+            }
+        }
+        if (depth < 2) {
+            for (java.util.Map.Entry<String, String> module : d.modules.entrySet()) {
+                String value = module.getValue();
+                int split = value.indexOf('|');
+                if (split <= 0) continue;
+                ShipDesign md = ShipDesign.decodeVariantField(value.substring(split + 1), value.substring(0, split), "");
+                FleetMemberAPI mm = createShipFromDesign(md, depth + 1);
+                if (mm != null && mm.getVariant() != null) v.setModuleVariant(module.getKey(), mm.getVariant());
+            }
+        }
+    }
+
     /** Reconstructs a FleetMemberAPI with full variant (weapons, wings, hullmods, S-mods, D-mods, vents, caps, weapon groups) and hull/CR state. */
     public static FleetMemberAPI createShipFromDesign(ShipDesign d) {
-        if (d == null || d.hullId == null || d.hullId.isEmpty()) return null;
+        return createShipFromDesign(d, 0);
+    }
+
+    private static FleetMemberAPI createShipFromDesign(ShipDesign d, int depth) {
+        if (d == null || d.hullId == null || d.hullId.isEmpty() || d.malformedVariantMetadata) return null;
         try {
             com.fs.starfarer.api.SettingsAPI st = Global.getSettings();
             com.fs.starfarer.api.combat.ShipHullSpecAPI spec = st.getHullSpec(d.hullId);
             if (spec == null) return null;
-            ShipVariantAPI v = st.createEmptyVariant(d.hullId + "_Hull", spec);
+            String variantId = nz(d.variantId).isEmpty() ? d.hullId + "_Hull" : d.variantId;
+            if (!nz(d.variantId).isEmpty()) {
+                if (!safeVariantToken(variantId)) return null;
+                if (st.doesVariantExist(variantId)) {
+                    ShipVariantAPI known = st.getVariant(variantId);
+                    if (known == null || !sameHull(spec, known.getHullSpec())) {
+                        log.warn("Multiplayer [SECURITY]: rejected ship variant for a different hull | hull=" + d.hullId);
+                        return null;
+                    }
+                }
+            }
+            ShipVariantAPI v = st.createEmptyVariant(variantId, spec);
             if (v == null) return null;
             v.setSource(VariantSource.REFIT);
 
@@ -383,6 +578,7 @@ public final class PlayerGoods implements PartnerTradeController.FleetAccess {
             }
             // Hullmods: S-mods, perma/D-mods, regular
             for (String h : d.sMods) {
+                if (d.sModdedBuiltIns.contains(h)) continue;
                 try {
                     if (st.getHullModSpec(h) != null && !v.getSMods().contains(h)) v.addPermaMod(h, true);
                 } catch (RuntimeException ignored) {}
@@ -437,6 +633,8 @@ public final class PlayerGoods implements PartnerTradeController.FleetAccess {
                 try { v.autoGenerateWeaponGroups(); } catch (RuntimeException ignored) {}
             }
 
+            if (!nz(d.variantId).isEmpty()) applyVariantMetadata(v, d, depth);
+
             FleetMemberAPI m = Global.getFactory().createFleetMember(FleetMemberType.SHIP, v);
             if (m == null) return null;
             if (d.customName != null && !d.customName.isEmpty()) m.setShipName(d.customName);
@@ -488,7 +686,12 @@ public final class PlayerGoods implements PartnerTradeController.FleetAccess {
 
         ShipVariantAPI v = null;
         try { v = m.getVariant(); } catch (RuntimeException ignored) {}
-        if (v != null) {
+        if (v != null) captureVariant(v, d, 0);
+        return d;
+    }
+
+    private static void captureVariant(ShipVariantAPI v, ShipDesign d, int depth) {
+        captureVariantMetadata(v, d, depth);
             try {
                 for (String slot : v.getFittedWeaponSlots()) {
                     String w = v.getWeaponId(slot);
@@ -544,9 +747,7 @@ public final class PlayerGoods implements PartnerTradeController.FleetAccess {
                     }
                 }
             } catch (RuntimeException ignored) {}
-        }
-        return d;
-    }
+            }
 
     /** Full live inventory snapshot (credits, cargo excluding mp_trade_cash, and all fleet ships) for live player trading. */
     public static Bundle snapshotFullInventory() {

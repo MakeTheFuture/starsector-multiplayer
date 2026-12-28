@@ -1904,6 +1904,8 @@ public final class RiderFleetController {
                 localRiderLastFit = PlayerGoods.captureShipDesign(ship).encodeVariantField();
                 localAssignmentApplied = true;
             }
+            SharedFleetMirrorController.get().restoreRiderCaptains(pf);
+            RiderOfficerController.get().requestGuestOfficerResync();
             applyLocalRiderModifiers(pf);
             GuestFleetController.get().markReadyExternal();
 

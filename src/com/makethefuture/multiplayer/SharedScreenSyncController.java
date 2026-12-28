@@ -204,6 +204,14 @@ public final class SharedScreenSyncController {
                     session.sendTo(peer, rej.toMessage());
                     continue;
                 }
+                if (!activeRiders.contains(peer) || !hostAllowsMarketTrade(ui, req.marketId)) {
+                    log.warn("Multiplayer [SECURITY]: rejected MARKET_TRADE_TX_REQ outside Host market dialogue | peer=" + peer);
+                    MarketTradeTxResult rej = new MarketTradeTxResult(req.txId, false, 0,
+                            "The Host's current dialogue does not offer this market.",
+                            marketArbitrator.getCredits(), 0, 0);
+                    session.sendTo(peer, rej.toMessage());
+                    continue;
+                }
                 MarketTradeTxReq validatedReq = validateLiveMarketPriceOnHost(sector, req);
                 if (validatedReq == null) {
                     MarketTradeTxResult rej = new MarketTradeTxResult(req.txId, false, 0,
@@ -433,6 +441,36 @@ public final class SharedScreenSyncController {
         Set<String> out = getActiveRiderPeerIds(session);
         out.addAll(session.getActiveSpectatorPeerIds());
         return out;
+    }
+
+    /** Checks the Host's live dialogue rather than trusting a rider's market identifier. */
+    boolean hostAllowsMarketTrade(CampaignUIAPI ui, String marketId) {
+        if (ui == null || marketId == null || marketId.isEmpty()) return false;
+        try {
+            CoreUITabId tab = ui.getCurrentCoreTab();
+            if (tab == CoreUITabId.CARGO) {
+                SubmarketAPI sub = VanillaScreenRefreshBridge.getActiveSubmarket(ui);
+                if (sub != null && sub.getMarket() != null && marketId.equals(sub.getMarket().getId())) return true;
+            }
+            InteractionDialogAPI dlg = ui.getCurrentInteractionDialog();
+            if (dlg == null || HostDialogMirrorBridge.isModInternalDialog(dlg)) return false;
+            HostDialogMirrorBridge.ScrapedDialog live = hostDialogBridge.scrape(dlg);
+            if (live == null || !marketId.equals(live.marketId)) return false;
+            DialogSnapshot current = new DialogSnapshot(1, true, live.entityId, live.entityName, live.prompt,
+                    false, live.paragraphs, live.toProtocolOptions(), live.marketId, "",
+                    live.activePersonId, live.activePersonName, live.activePersonPortrait,
+                    live.commDirOpen, live.commDirEntries);
+            if (current.offersMarketInteraction()) return true;
+            // Opening a core tab can clear the underlying dialogue options until the Host returns.
+            if (tab != null && live.options.isEmpty() && dlg == lastHostDialog) {
+                DialogSnapshot previous = dialogueState.getSnapshot();
+                return previous != null && marketId.equals(previous.marketId) && previous.offersMarketInteraction();
+            }
+            return false;
+        } catch (RuntimeException ex) {
+            log.warn("Multiplayer [SECURITY]: could not verify Host market dialogue", ex);
+            return false;
+        }
     }
 
     /**

@@ -95,10 +95,18 @@ public final class RiderOfficerController {
             }
         } else if (session.isLinked()) {
             advanceGuest(sector, session);
+        } else {
+            guestLastFingerprint = null;
+            guestWasCharacterTab = false;
+            guestWasRider = false;
         }
     }
 
     // ------------------------------------------------------------------ guest
+
+    void requestGuestOfficerResync() {
+        guestLastFingerprint = null;
+    }
 
     private void advanceGuest(SectorAPI sector, MultiplayerSession session) {
         RiderFleetController riders = RiderFleetController.get();
@@ -224,12 +232,71 @@ public final class RiderOfficerController {
             String shipId = e.getKey();
             String peer = e.getValue();
             if (peer == null || shipId == null) continue;
+            MultiplayerSession.RemotePeer connected = null;
+            for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
+                if (rp != null && peer.equals(rp.id) && RiderProtocol.isRiderPeer(rp.riderOf) && !rp.spectator) {
+                    connected = rp;
+                    break;
+                }
+            }
+            if (connected == null) continue;
+            FleetMemberAPI member = RiderFleetController.findRiderMember(hostFleet, shipId, "");
+            if (member == null || member.isFlagship() || member == hostFleet.getFlagship()) continue;
             RiderOfficerSync sync;
             synchronized (this) { sync = hostSyncByPeer.get(peer); }
-            if (sync == null) continue;
-            FleetMemberAPI member = RiderFleetController.findRiderMember(hostFleet, shipId, "");
-            if (member == null || member.isFlagship()) continue;
+            if (sync == null) {
+                // A rejoining rider may not have resent its character yet. Restore the captain from
+                // the Host's authenticated assignment so the first fleet snapshot is already correct.
+                restoreAssignedCaptainBeforeSync(session, hostFleet, connected, member);
+                continue;
+            }
             applyOfficerToShip(session, hostFleet, peer, member, sync);
+        }
+    }
+
+    void restoreHostCaptains(MultiplayerSession session, CampaignFleetAPI hostFleet) {
+        if (session == null || hostFleet == null || !session.isHostSide()) return;
+        applyAssignedOfficersOnHost(session, hostFleet);
+    }
+
+    private void restoreAssignedCaptainBeforeSync(MultiplayerSession session, CampaignFleetAPI hostFleet,
+                                                  MultiplayerSession.RemotePeer rp, FleetMemberAPI member) {
+        try {
+            String peer = rp.id;
+            String ownerKey = RiderProtocol.ownerKeyFor(session.getPeerNodeId(peer), peer);
+            String wantId = RiderProtocol.riderOfficerPersonId(ownerKey);
+            PersonAPI current = member.getCaptain();
+            if (current != null && wantId.equals(current.getId()) && isRiderOfficer(current)) return;
+            // Never take a ship from the Host commander or another rider.
+            if (current != null && (current.isPlayer()
+                    || (isRiderOfficer(current) && !wantId.equals(current.getId())))) {
+                log.warn("Multiplayer: rider captain restore skipped conflicting captain | peer=" + peer
+                        + " ship=" + member.getId());
+                return;
+            }
+            PersonAPI officer;
+            synchronized (this) { officer = hostOfficerByPeer.get(peer); }
+            if (officer == null) officer = findExistingOfficer(hostFleet, ownerKey);
+            if (officer != null) {
+                synchronized (this) {
+                    if (!hostPreviousCaptured.contains(peer)) {
+                        hostPreviousCaptainByPeer.put(peer, current == null || current.isDefault() ? null : current);
+                        hostPreviousCaptured.add(peer);
+                    }
+                    hostOfficerByPeer.put(peer, officer);
+                    hostOfficerShipByPeer.put(peer, member.getId());
+                }
+                member.setCaptain(officer);
+                removeFromOfficerPool(hostFleet.getFleetData(), officer);
+                return;
+            }
+            RiderOfficerSync provisional = new RiderOfficerSync();
+            provisional.riderPeerId = peer;
+            provisional.displayName = rp.name == null ? "" : rp.name;
+            provisional.level = 0;
+            applyOfficerToShip(session, hostFleet, peer, member, provisional);
+        } catch (RuntimeException ex) {
+            log.warn("Multiplayer: could not restore rider captain before fleet sync | peer=" + rp.id, ex);
         }
     }
 

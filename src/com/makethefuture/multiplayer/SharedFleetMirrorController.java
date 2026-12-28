@@ -74,6 +74,8 @@ public final class SharedFleetMirrorController {
     private long seq = 0L;
 
     private Snapshot riderMirror = null;
+    private Map<String, String> lastBroadcastRiderAssignments = new LinkedHashMap<String, String>();
+    private long lastRiderCaptainRestoreMs = 0L;
     private boolean localHoldsLock = false;
     private boolean lockRequested = false;
     private boolean deniedWhileOpen = false;
@@ -198,6 +200,8 @@ public final class SharedFleetMirrorController {
         lastHostSnapshot = null;
         lastHostEncoded = "";
         riderMirror = null;
+        lastBroadcastRiderAssignments = new LinkedHashMap<String, String>();
+        lastRiderCaptainRestoreMs = 0L;
         localHoldsLock = false;
         lockRequested = false;
         deniedWhileOpen = false;
@@ -438,10 +442,27 @@ public final class SharedFleetMirrorController {
                 // Also carry non-pool captains (Host commander "@player" and cap-exempt rider officers)
                 // in s.officers so riders see both the Host's captain portrait and every rider's officer
                 // portrait on the Fleet screen without adding them to FleetDataAPI.addOfficer.
-                if (!r.captainId.isEmpty() && !capturedOfficerIds.contains(r.captainId)
-                        && SharedFleetProtocol.isNonPoolCaptainId(r.captainId)) {
+                if (!r.captainId.isEmpty() && !capturedOfficerIds.contains(r.captainId)) {
                     try {
                         PersonAPI cap = m.getCaptain();
+                        if (riderLocal && cap != null && (cap.isPlayer() || cap == player)
+                                && !isLocalRiderOfficerId(r.captainId)) {
+                            // The vanilla flagship getter masks the captain stored by the Host.
+                            Snapshot mirror;
+                            synchronized (SharedFleetMirrorController.get()) {
+                                mirror = SharedFleetMirrorController.get().riderMirror;
+                            }
+                            if (mirror != null) {
+                                for (OfficerRec known : mirror.officers) {
+                                    if (known != null && r.captainId.equals(known.id)) {
+                                        s.officers.add(known);
+                                        capturedOfficerIds.add(r.captainId);
+                                        break;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         if (cap != null && !cap.isDefault()) {
                             OfficerRec o = officerRec(cap);
                             o.id = r.captainId;
@@ -477,6 +498,24 @@ public final class SharedFleetMirrorController {
                 } else if (riderLocal && (cap.isPlayer() || (player != null && cap == player))) {
                     String myOff = localRiderOfficerId();
                     r.captainId = myOff.isEmpty() ? (cap.getId() == null ? "" : cap.getId()) : myOff;
+                    // Vanilla reports the local player for the local flagship. Preserve the Host's
+                    // captain identity when that ship is not commanded by this rider.
+                    Snapshot mirror;
+                    synchronized (SharedFleetMirrorController.get()) {
+                        mirror = SharedFleetMirrorController.get().riderMirror;
+                    }
+                    if (mirror != null) {
+                        for (ShipRec known : mirror.ships) {
+                            if (known != null && r.shipId.equals(known.shipId)) {
+                                String assigned = RiderFleetController.get().getLocalRiderShipId();
+                                if (!known.captainId.isEmpty()
+                                        && (!r.shipId.equals(assigned) || isLocalRiderCaptain(known))) {
+                                    r.captainId = known.captainId;
+                                }
+                                break;
+                            }
+                        }
+                    }
                 } else if (cap.getId() != null) {
                     r.captainId = cap.getId();
                 }
@@ -995,39 +1034,9 @@ public final class SharedFleetMirrorController {
             HumanPortraitBadgeController.markMirrored(en.getKey(), en.getValue(), riderLocal);
         }
 
-        // Captains.
-        for (ShipRec r : s.ships) {
-            FleetMemberAPI m = byId.get(r.shipId);
-            if (m == null) continue;
-            try {
-                if (CAPTAIN_PLAYER.equals(r.captainId)) {
-                    if (!riderLocal && player != null) {
-                        m.setCaptain(player);
-                    } else if (riderLocal) {
-                        PersonAPI hostCmd = officers.get(CAPTAIN_PLAYER);
-                        if (hostCmd != null) m.setCaptain(hostCmd);
-                        else {
-                            PersonAPI cap = m.getCaptain();
-                            if (cap != null && cap.isPlayer()) m.setCaptain(null);
-                        }
-                    }
-                } else if (riderLocal && isLocalRiderOfficerId(r.captainId) && player != null) {
-                    m.setCaptain(player);
-                } else if (r.captainId.isEmpty()) {
-                    String assignedNow = riderLocal ? RiderFleetController.get().getLocalRiderShipId() : "";
-                    if (riderLocal && !assignedNow.isEmpty() && assignedNow.equals(r.shipId) && player != null) {
-                        m.setCaptain(player);
-                    } else {
-                        PersonAPI cap = m.getCaptain();
-                        if (cap != null && !cap.isDefault()) m.setCaptain(null);
-                    }
-                } else {
-                    PersonAPI p = officers.get(r.captainId);
-                    if (p != null) m.setCaptain(p);
-                }
-            } catch (RuntimeException ignored) {}
-        }
+        // Captains: synchronize the fleet first so vanilla cannot reset restored captains afterwards.
         try { fd.syncIfNeeded(); } catch (RuntimeException ignored) {}
+        applyCaptains(fd, byId, officers, s, riderLocal, player);
 
         // Cargo.
         CargoAPI cargo = fleet.getCargo();
@@ -1079,6 +1088,229 @@ public final class SharedFleetMirrorController {
                 player.getStats().setBonusXp(Math.max(0L, s.bonusXp));
             } catch (RuntimeException ignored) {}
         }
+    }
+
+    private static boolean isLocalRiderCaptain(ShipRec r) {
+        if (r == null || r.captainId == null || r.captainId.isEmpty()) return false;
+        if (isLocalRiderOfficerId(r.captainId)) return true;
+        if (!RiderProtocol.isRiderOfficerIdentity(r.captainId, null)) return false;
+        try {
+            String assigned = RiderFleetController.get().getLocalRiderShipId();
+            if (assigned.isEmpty() || !assigned.equals(r.shipId)) return false;
+            MultiplayerSession sess = MultiplayerSession.get();
+            String peer = sess == null ? "" : sess.getMyPeerId();
+            // Older assignments identify the rider by the connection's peer id.
+            if (!peer.isEmpty() && r.captainId.equals(RiderProtocol.riderOfficerPersonId(peer))) return true;
+        } catch (RuntimeException ex) {
+            log.debug("Multiplayer: could not resolve local rider captain", ex);
+        }
+        return false;
+    }
+
+    private static void applyCaptains(FleetDataAPI fd, Map<String, FleetMemberAPI> byId,
+                                      Map<String, PersonAPI> officers, Snapshot s,
+                                      boolean riderLocal, PersonAPI player) {
+        for (ShipRec r : s.ships) {
+            FleetMemberAPI m = byId.get(r.shipId);
+            if (m == null) continue;
+            try {
+                if (CAPTAIN_PLAYER.equals(r.captainId)) {
+                    if (!riderLocal && player != null) {
+                        if (m.getCaptain() != player) m.setCaptain(player);
+                    } else if (riderLocal) {
+                        PersonAPI hostCmd = officers.get(CAPTAIN_PLAYER);
+                        if (hostCmd != null) {
+                            if (m.getCaptain() != hostCmd) m.setCaptain(hostCmd);
+                        } else {
+                            PersonAPI cap = m.getCaptain();
+                            if (cap != null && cap.isPlayer()) m.setCaptain(null);
+                        }
+                    }
+                } else if (riderLocal && isLocalRiderCaptain(r) && player != null) {
+                    if (m.getCaptain() != player) m.setCaptain(player);
+                } else if (r.captainId == null || r.captainId.isEmpty()) {
+                    String assignedNow = riderLocal ? RiderFleetController.get().getLocalRiderShipId() : "";
+                    if (riderLocal && !assignedNow.isEmpty() && assignedNow.equals(r.shipId) && player != null) {
+                        if (m.getCaptain() != player) m.setCaptain(player);
+                    } else {
+                        PersonAPI cap = m.getCaptain();
+                        if (cap != null && !cap.isDefault()) m.setCaptain(null);
+                    }
+                } else {
+                    PersonAPI p = officers.get(r.captainId);
+                    if (p == null) p = findFleetCaptain(fd, r.captainId);
+                    if (p != null) {
+                        if (m.getCaptain() != p) m.setCaptain(p);
+                    } else {
+                        log.warn("Multiplayer: shared fleet captain could not be resolved | ship=" + r.shipId
+                                + " captain=" + r.captainId);
+                    }
+                }
+            } catch (RuntimeException ex) {
+                log.warn("Multiplayer: shared fleet captain restore failed | ship=" + r.shipId
+                        + " captain=" + r.captainId, ex);
+            }
+        }
+    }
+
+    private static PersonAPI findFleetCaptain(FleetDataAPI fd, String id) {
+        if (fd == null || id == null || id.isEmpty()) return null;
+        for (OfficerDataAPI od : fd.getOfficersCopy()) {
+            if (od != null && od.getPerson() != null && id.equals(od.getPerson().getId())) return od.getPerson();
+        }
+        for (FleetMemberAPI m : fd.getMembersListCopy()) {
+            if (m == null) continue;
+            PersonAPI cap = m.getCaptain();
+            if (cap != null && !cap.isDefault() && !cap.isPlayer() && id.equals(cap.getId())) return cap;
+        }
+        return null;
+    }
+
+    /** Restores captains from the latest validated Host snapshot after a rider assignment or rejoin. */
+    void restoreRiderCaptains(CampaignFleetAPI fleet) {
+        if (fleet == null || fleet.getFleetData() == null) return;
+        Snapshot s;
+        synchronized (this) {
+            if (localHoldsLock || tradeLockWanted || !pendingMarketTxIds.isEmpty()
+                    || !stashedForBattle.isEmpty()) return;
+            s = riderMirror;
+        }
+        if (s == null) return;
+        try {
+            FleetDataAPI fd = fleet.getFleetData();
+            Map<String, FleetMemberAPI> byId = new LinkedHashMap<String, FleetMemberAPI>();
+            for (FleetMemberAPI m : fd.getMembersListCopy()) {
+                if (m != null && !m.isFighterWing()) byId.put(m.getId(), m);
+            }
+            String assigned = RiderFleetController.get().getLocalRiderShipId();
+            FleetMemberAPI mine = assigned.isEmpty() ? null : byId.get(assigned);
+            if (mine != null && fleet.getFlagship() != mine) {
+                fd.setFlagship(mine);
+            }
+            Map<String, PersonAPI> officers = new LinkedHashMap<String, PersonAPI>();
+            for (OfficerRec o : s.officers) {
+                if (o == null || o.id == null || o.id.isEmpty()) continue;
+                PersonAPI p = findFleetCaptain(fd, o.id);
+                if (p == null) {
+                    p = buildOfficer(o);
+                    if (p != null) {
+                        if (!SharedFleetProtocol.isNonPoolCaptainId(o.id)) fd.addOfficer(p);
+                        if (isMirroredHumanOfficerId(o.id, true)) labelMirroredHumanOfficer(p);
+                        try {
+                            Misc.setUnremovable(p, SharedFleetProtocol.shouldLockMirroredCaptain(
+                                    o.id, true, localRiderOfficerId()));
+                        } catch (RuntimeException ex) {
+                            log.debug("Multiplayer: could not lock restored mirrored captain", ex);
+                        }
+                        HumanPortraitBadgeController.markMirrored(o.id, p, true);
+                    }
+                }
+                if (p != null) officers.put(o.id, p);
+            }
+            PersonAPI player = null;
+            try { player = Global.getSector().getPlayerPerson(); } catch (RuntimeException ex) {
+                log.debug("Multiplayer: could not resolve local player while restoring captains", ex);
+            }
+            applyCaptains(fd, byId, officers, s, true, player);
+        } catch (RuntimeException ex) {
+            log.warn("Multiplayer: could not restore rider captains after assignment", ex);
+        }
+    }
+
+    /** Validates an incoming shared-fleet snapshot before any fleet state is changed. */
+    static String validateIncomingSnapshot(String encoded, Snapshot s) {
+        if (encoded == null || encoded.isEmpty() || s == null) return "empty snapshot";
+        if (!encoded.equals("H") && !encoded.startsWith("H\u001f")) return "missing snapshot header";
+        try {
+            Set<String> shipIds = new LinkedHashSet<String>();
+            Set<String> officerIds = new LinkedHashSet<String>();
+            Set<String> assignedCaptains = new LinkedHashSet<String>();
+            for (OfficerRec o : s.officers) {
+                if (o == null || o.id == null || o.id.isEmpty()) return "officer without an id";
+                if (!officerIds.add(o.id)) return "duplicate officer " + o.id;
+            }
+            for (ShipRec r : s.ships) {
+                if (r == null || r.shipId == null || r.shipId.isEmpty()) return "ship without an id";
+                if (!shipIds.add(r.shipId)) return "duplicate ship " + r.shipId;
+                String err = PlayerGoods.validateSharedShipDesign(r.fit, r.hullId);
+                if (!err.isEmpty()) return "ship " + r.shipId + ": " + err;
+                String cap = r.captainId == null ? "" : r.captainId;
+                if (!cap.isEmpty()) {
+                    if (!officerIds.contains(cap)) return "ship " + r.shipId + ": unknown captain " + cap;
+                    if (!assignedCaptains.add(cap)) return "captain assigned to multiple ships: " + cap;
+                }
+                if (CAPTAIN_PLAYER.equals(cap) && !s.flagshipId.isEmpty() && !s.flagshipId.equals(r.shipId))
+                    return "Host commander assigned outside the Host flagship";
+                if (!s.flagshipId.isEmpty() && s.flagshipId.equals(r.shipId)
+                        && RiderProtocol.isRiderOfficerIdentity(cap, null))
+                    return "rider assigned to the Host flagship";
+            }
+            for (ShipRec r : s.mothballed) {
+                if (r == null || r.shipId == null || r.shipId.isEmpty()) return "mothballed ship without an id";
+                if (!shipIds.add(r.shipId)) return "duplicate ship " + r.shipId;
+                String err = PlayerGoods.validateSharedShipDesign(r.fit, r.hullId);
+                if (!err.isEmpty()) return "mothballed ship " + r.shipId + ": " + err;
+            }
+            if (!s.flagshipId.isEmpty()) {
+                boolean found = false;
+                for (ShipRec r : s.ships) if (s.flagshipId.equals(r.shipId)) found = true;
+                if (!found) return "flagship is not in the fleet";
+            }
+            return "";
+        } catch (RuntimeException ex) {
+            return "invalid snapshot (" + ex.getClass().getSimpleName() + ")";
+        }
+    }
+
+    /** Rejects a rider edit that introduces or impersonates a human captain. */
+    static String validateRiderHumanCaptains(Snapshot edited, Snapshot hostNow, String editingPeer,
+                                             String editingOfficerId, String editingShipId) {
+        if (edited == null || hostNow == null) return "missing snapshot";
+        Set<String> knownHumans = new LinkedHashSet<String>();
+        Map<String, String> hostCaptains = new LinkedHashMap<String, String>();
+        for (OfficerRec o : hostNow.officers) {
+            if (o != null && SharedFleetProtocol.isNonPoolCaptainId(o.id)) knownHumans.add(o.id);
+        }
+        for (ShipRec r : hostNow.ships) {
+            hostCaptains.put(r.shipId, r.captainId);
+            if (SharedFleetProtocol.isNonPoolCaptainId(r.captainId)) knownHumans.add(r.captainId);
+        }
+        for (OfficerRec o : edited.officers) {
+            if (o != null && SharedFleetProtocol.isNonPoolCaptainId(o.id) && !knownHumans.contains(o.id))
+                return "unknown human officer " + o.id;
+        }
+        String requested = edited.requestedRiderShipId == null ? "" : edited.requestedRiderShipId.trim();
+        for (ShipRec r : edited.ships) {
+            String cap = r.captainId == null ? "" : r.captainId;
+            if (!SharedFleetProtocol.isNonPoolCaptainId(cap)) continue;
+            if (cap.equals(hostCaptains.get(r.shipId))) continue;
+            boolean ownSwitch = editingOfficerId != null && !editingOfficerId.isEmpty()
+                    && cap.equals(editingOfficerId) && !requested.isEmpty() && requested.equals(r.shipId)
+                    && !requested.equals(hostNow.flagshipId) && hostCaptains.containsKey(requested);
+            if (ownSwitch) {
+                String targetCaptain = hostCaptains.get(requested);
+                if (!SharedFleetProtocol.isNonPoolCaptainId(targetCaptain)) continue;
+            }
+            return "unauthorized human captain " + cap + " on ship " + r.shipId;
+        }
+        return "";
+    }
+
+    private boolean rejectInvalidHostEdit(SectorAPI sector, MultiplayerSession session, String from,
+                                          String encoded, Snapshot edited) {
+        String err = validateIncomingSnapshot(encoded, edited);
+        if (err.isEmpty()) {
+            CampaignFleetAPI pf = sector.getPlayerFleet();
+            Snapshot hostNow = pf == null ? null : capture(pf, seq, false);
+            String ship = RiderFleetController.get().getAssignedShipForPeer(from);
+            String officer = RiderProtocol.riderOfficerPersonId(
+                    RiderProtocol.ownerKeyFor(session.getPeerNodeId(from), from));
+            err = validateRiderHumanCaptains(edited, hostNow, from, officer, ship);
+        }
+        if (err.isEmpty()) return false;
+        log.warn("Multiplayer [SECURITY]: rejected shared fleet edit from peer=" + from + " | " + err);
+        broadcastSnapshot(sector, session, true);
+        return true;
     }
 
     /** Rider: pin local resources to the latest Host snapshot unless the rider holds the lock. */
@@ -1300,6 +1532,13 @@ public final class SharedFleetMirrorController {
     private void broadcastSnapshot(SectorAPI sector, MultiplayerSession session, boolean force) {
         CampaignFleetAPI fleet = sector.getPlayerFleet();
         if (fleet == null) return;
+        RiderOfficerController.get().restoreHostCaptains(session, fleet);
+        Map<String, String> assignments = new LinkedHashMap<String, String>(
+                RiderFleetController.get().getHostRiderShipToPeer());
+        if (!assignments.equals(lastBroadcastRiderAssignments)) {
+            lastBroadcastRiderAssignments = assignments;
+            force = true;
+        }
         Snapshot s = capture(fleet, seq + 1);
         String enc = SharedFleetProtocol.encodeSnapshot(s);
         // Compare everything after the sequence number so an unchanged fleet is not re-sent.
@@ -1362,6 +1601,10 @@ public final class SharedFleetMirrorController {
         }
         if (!hasPendingMarketTx && SharedFleetProtocol.shouldPinRiderResources(open, tradeWants, holds)) {
             pinRiderResources(pf);
+        }
+        if (!holds && !tradeWants && !hasPendingMarketTx && now - lastRiderCaptainRestoreMs >= HOST_SYNC_INTERVAL_MS) {
+            lastRiderCaptainRestoreMs = now;
+            restoreRiderCaptains(pf);
         }
         // Live-stream concurrent Fleet/Refit/Cargo/Officers edits while the tab stays open.
         if (open && holds) {
@@ -2115,12 +2358,24 @@ public final class SharedFleetMirrorController {
                         return;
                     }
                     Snapshot edited = SharedFleetProtocol.decodeSnapshot(m.get("snap", ""));
+                    if (rejectInvalidHostEdit(sector, session, from, m.get("snap", ""), edited)) return;
                     String baseEnc = m.get("baseSnap", "");
                     Snapshot baseSnap = !baseEnc.isEmpty() ? SharedFleetProtocol.decodeSnapshot(baseEnc) : lastHostSnapshot;
+                    if (!baseEnc.isEmpty()) {
+                        String baseErr = validateIncomingSnapshot(baseEnc, baseSnap);
+                        if (!baseErr.isEmpty()) {
+                            log.warn("Multiplayer [SECURITY]: rejected shared fleet edit baseline from peer=" + from
+                                    + " | " + baseErr);
+                            broadcastSnapshot(sector, session, true);
+                            return;
+                        }
+                    }
                     CampaignFleetAPI pf = sector.getPlayerFleet();
                     if (pf == null) return;
                     Snapshot hostNow = capture(pf, seq, false);
                     Snapshot merged = SharedFleetProtocol.mergeConcurrentEdit(hostNow, baseSnap, edited, false);
+                    if (rejectInvalidHostEdit(sector, session, from,
+                            merged == null ? "" : SharedFleetProtocol.encodeSnapshot(merged), merged)) return;
                     String switchShipId = enforceRiderHumanShipGuardrails(sector, session, pf, merged, hostNow, true, from);
                     apply(pf, merged, false);
                     if (!switchShipId.isEmpty()) {
@@ -2164,6 +2419,17 @@ public final class SharedFleetMirrorController {
                 }
                 lock.recordAppliedEditSeq(pushEditSeq);
                 Snapshot s = SharedFleetProtocol.decodeSnapshot(m.get("snap", ""));
+                if (rejectInvalidHostEdit(sector, session, from, m.get("snap", ""), s)) {
+                    if (!livePush) {
+                        lock.release(from);
+                        synchronized (this) {
+                            riderEditBaseline = null;
+                            knownPodIdsBeforeDenied.clear();
+                            knownPodIdsCaptured = false;
+                        }
+                    }
+                    return;
+                }
                 Snapshot baseSnap;
                 synchronized (this) {
                     baseSnap = riderEditBaseline;
@@ -2201,7 +2467,27 @@ public final class SharedFleetMirrorController {
             }
         } else if (rider) {
             if (SharedFleetProtocol.SHARED_FLEET_SYNC.equals(type)) {
+                String riderHost = RiderFleetController.get().getLocalRiderOf();
+                if (riderHost == null || riderHost.isEmpty()) riderHost = MultiplayerSession.HOST_PEER_ID;
                 Snapshot s = SharedFleetProtocol.decodeSnapshot(m.get("snap", ""));
+                String err = (!from.isEmpty() && !from.equals(riderHost) && !MultiplayerSession.HOST_PEER_ID.equals(from))
+                        ? "snapshot sender is not the Host"
+                        : validateIncomingSnapshot(m.get("snap", ""), s);
+                if (err.isEmpty()) {
+                    String assigned = RiderFleetController.get().getLocalRiderShipId();
+                    for (ShipRec r : s.ships) {
+                        if (!assigned.isEmpty() && assigned.equals(r.shipId)
+                                && RiderProtocol.isRiderOfficerIdentity(r.captainId, null)
+                                && !isLocalRiderCaptain(r)) {
+                            err = "another rider is assigned to this player's ship";
+                            break;
+                        }
+                    }
+                }
+                if (!err.isEmpty()) {
+                    log.warn("Multiplayer [SECURITY]: rejected shared fleet snapshot from peer=" + from + " | " + err);
+                    return;
+                }
                 boolean hasPendingMarket;
                 boolean holds;
                 boolean tradeWants;

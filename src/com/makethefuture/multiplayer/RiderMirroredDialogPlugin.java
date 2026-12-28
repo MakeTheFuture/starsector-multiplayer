@@ -393,6 +393,12 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
     public boolean openSharedMarketScreen(SectorAPI sector, String marketId, String submarketId) {
         if (dialog == null || dialog.getVisualPanel() == null || sector == null) return false;
         if (LiveCombatGame.isLaunchOrCombatJoinActive()) return false;
+        if (readOnlySpectator || currentSnapshot == null || !currentSnapshot.offersMarketInteraction()
+                || marketId == null || !marketId.equals(currentSnapshot.marketId)) {
+            org.apache.log4j.Logger.getLogger(RiderMirroredDialogPlugin.class).warn(
+                    "Multiplayer [SECURITY]: rejected market open outside an available Host market dialogue");
+            return false;
+        }
 
         SectorEntityToken marketEntity = resolveMarketEntity(sector, marketId);
         if (marketEntity == null) return false;
@@ -504,7 +510,7 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         int rendered = baseOptionLabels.size();
         // Keep the mod-added station market entry option clearly tagged at the bottom so Riders
         // can enter the station market before the Host enters it or finishes the dialogue.
-        if (!readOnlySpectator && snap.hasMarket()) {
+        if (!readOnlySpectator && snap.offersMarketInteraction()) {
             opts.addOption("[Multiplayer] Open Station Market", OPTION_OPEN_SHARED_MARKET,
                     safeHighlightColor(),
                     "Opens this station's live shared market screen alongside the Host and other riders.");
@@ -597,6 +603,7 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
             return;
         }
         if (OPTION_OPEN_SHARED_MARKET.equals(optId)) {
+            if (!currentSnapshot.offersMarketInteraction()) return;
             openSharedMarketScreen(Global.getSector(), currentSnapshot.marketId, currentSnapshot.activeSubmarketId);
             return;
         }

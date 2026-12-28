@@ -918,6 +918,43 @@ public final class SharedScreenSyncProtocol {
         return new VoteHighlightPlan(mask, colorIdx, voters, hasShortcut);
     }
 
+    /**
+     * Pure: computes a shortcut-only highlight plan (leading "1.".. "9." and trailing "[Esc]")
+     * for clearing voter tags without stripping vanilla shortcut color highlights.
+     */
+    public static VoteHighlightPlan computeShortcutOnlyHighlightPlan(String renderedText) {
+        if (renderedText == null || renderedText.isEmpty()) return null;
+        String clean = renderedText.replace("\n", "");
+        boolean[] mask = new boolean[clean.length()];
+        int[] colorIdx = new int[clean.length()];
+        boolean hasShortcut = false;
+
+        int dotIdx = clean.indexOf(". ");
+        if (dotIdx > 0 && dotIdx <= 2) {
+            boolean allDigits = true;
+            for (int i = 0; i < dotIdx; i++) {
+                if (!Character.isDigit(clean.charAt(i))) { allDigits = false; break; }
+            }
+            if (allDigits) {
+                for (int i = 0; i <= dotIdx; i++) {
+                    mask[i] = true;
+                    colorIdx[i] = 0;
+                }
+                hasShortcut = true;
+            }
+        }
+        int escStart = clean.lastIndexOf(" [");
+        int escEnd = escStart >= 0 ? clean.indexOf(']', escStart + 2) : -1;
+        if (escStart >= 0 && escEnd == clean.length() - 1 && escEnd > escStart + 2) {
+            for (int i = escStart + 2; i < escEnd; i++) {
+                mask[i] = true;
+                colorIdx[i] = 0;
+            }
+            hasShortcut = true;
+        }
+        return hasShortcut ? new VoteHighlightPlan(mask, colorIdx, Collections.<VoterEntry>emptyList(), true) : null;
+    }
+
     public static final class CommDirEntrySnapshot {
         public final String personId;
         public final String name;
@@ -1151,6 +1188,47 @@ public final class SharedScreenSyncProtocol {
 
         public boolean isMarketScreenOpen() {
             return !marketId.isEmpty() && !activeSubmarketId.isEmpty();
+        }
+
+        /** True only when the current Host dialogue offers trading or the Host has the market open. */
+        public boolean offersMarketInteraction() {
+            if (!active || !hasMarket()) return false;
+            if (isMarketScreenOpen()) return true;
+            if (commDirOpen || options == null) return false;
+            for (DialogOption o : options) {
+                if (isMarketTradeOption(o)) return true;
+            }
+            return false;
+        }
+
+        public static boolean isMarketTradeOption(DialogOption o) {
+            if (o == null || !o.enabled || o.storyPoint || o.id.isEmpty()) return false;
+            String label = o.baseLabel.trim().replaceFirst("^[0-9]+[.] +", "");
+            String lower = label.toLowerCase(java.util.Locale.ROOT);
+            // Vanilla reuses marketOpenCoreUI when the port refuses trade.
+            if (lower.equals("view colony info")) return false;
+            switch (o.id) {
+                case "marketOpenCoreUI":
+                case "marketOpenCargo":
+                case "marketOpenFleet":
+                case "marketTradeCargo":
+                case "marketTradeShips":
+                case "OPEN_MARKET":
+                    return true;
+                default:
+                    break;
+            }
+            // Modded dialogue plugins can use their own option data for the same vanilla action.
+            return lower.equals("open the market")
+                    || lower.equals("open market")
+                    || lower.equals("open the black market")
+                    || lower.equals("open black market")
+                    || lower.equals("access the market")
+                    || lower.equals("access the black market")
+                    || lower.equals("trade goods or hire crew [i], buy or sell ships [f], or refit [r]")
+                    || lower.equals("trade goods or hire crew, buy or sell ships, or refit")
+                    || lower.equals("trade goods or hire crew")
+                    || lower.equals("transfer goods or ships");
         }
 
         public MultiplayerMessage toMessage() {
