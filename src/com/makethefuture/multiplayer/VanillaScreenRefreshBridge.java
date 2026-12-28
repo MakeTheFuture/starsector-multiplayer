@@ -23,6 +23,10 @@ import com.fs.starfarer.api.campaign.TextPanelAPI;
 import com.fs.starfarer.api.campaign.econ.SubmarketAPI;
 import com.fs.starfarer.api.ui.LabelAPI;
 import com.fs.starfarer.api.ui.UIPanelAPI;
+import com.fs.starfarer.api.Global;
+import com.fs.starfarer.api.campaign.FactionAPI;
+import com.fs.starfarer.api.util.Misc;
+import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.ParagraphHighlight;
 
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.CommDirEntrySnapshot;
@@ -262,14 +266,24 @@ public final class VanillaScreenRefreshBridge {
      */
     public static List<String> scrapeTextPanelParagraphs(TextPanelAPI textPanel, int maxParagraphs,
             List<Integer> outColorRgbs) {
+        return scrapeTextPanelParagraphs(textPanel, maxParagraphs, outColorRgbs, null);
+    }
+
+    /**
+     * Scrapes live dialogue paragraphs, per-paragraph RGB base colors, and per-paragraph inline
+     * highlight spans (with highlight RGB colors) via public MethodHandles on LabelAPI.getRenderer().
+     */
+    public static List<String> scrapeTextPanelParagraphs(TextPanelAPI textPanel, int maxParagraphs,
+            List<Integer> outColorRgbs, List<List<ParagraphHighlight>> outHighlights) {
         List<String> all = new ArrayList<String>();
         List<Integer> colors = outColorRgbs != null ? new ArrayList<Integer>() : null;
+        List<List<ParagraphHighlight>> highlights = outHighlights != null ? new ArrayList<List<ParagraphHighlight>>() : null;
         if (textPanel == null || maxParagraphs <= 0) return all;
         try {
             Object scroller = invokeZeroArg(textPanel, "getScroller");
             Object root = scroller != null ? invokeZeroArg(scroller, "getContentContainer") : null;
             if (root == null) root = scroller != null ? scroller : textPanel;
-            collectLabelTextAndColors(root, all, colors, 0);
+            collectLabelTextAndColors(root, all, colors, highlights, 0);
         } catch (Throwable e) {
             log.debug("Multiplayer: TextPanelAPI scrape skipped: " + e.getMessage());
             MpTestMode.onCaughtError("text-panel-scrape", e);
@@ -279,13 +293,18 @@ public final class VanillaScreenRefreshBridge {
             if (outColorRgbs != null && colors != null && colors.size() >= all.size()) {
                 outColorRgbs.addAll(colors.subList(start, all.size()));
             }
+            if (outHighlights != null && highlights != null && highlights.size() >= all.size()) {
+                outHighlights.addAll(highlights.subList(start, all.size()));
+            }
             return new ArrayList<String>(all.subList(start, all.size()));
         }
         if (outColorRgbs != null && colors != null) outColorRgbs.addAll(colors);
+        if (outHighlights != null && highlights != null) outHighlights.addAll(highlights);
         return all;
     }
 
-    private static void collectLabelTextAndColors(Object node, List<String> out, List<Integer> colors, int depth) {
+    private static void collectLabelTextAndColors(Object node, List<String> out, List<Integer> colors,
+            List<List<ParagraphHighlight>> highlights, int depth) {
         if (node == null || depth > 4) return;
         if (node instanceof LabelAPI) {
             LabelAPI lbl = (LabelAPI) node;
@@ -297,15 +316,157 @@ public final class VanillaScreenRefreshBridge {
                     try { c = lbl.getColor(); } catch (RuntimeException ignored) {}
                     colors.add(Integer.valueOf(c != null ? (c.getRGB() & 0xFFFFFF) : 0));
                 }
+                if (highlights != null) {
+                    highlights.add(extractLabelHighlights(lbl, t));
+                }
             }
             return;
         }
         Object children = invokeZeroArg(node, "getChildrenCopy");
         if (children instanceof List<?>) {
             for (Object child : (List<?>) children) {
-                collectLabelTextAndColors(child, out, colors, depth + 1);
+                collectLabelTextAndColors(child, out, colors, highlights, depth + 1);
             }
         }
+    }
+
+    /**
+     * Extracts inline highlight spans [start, end) and RGB colors from a vanilla LabelAPI
+     * via public MethodHandles on getRenderer() -> Object.super() (boolean[]) and Òo0000() (Color).
+     * Uses dynamic runtime faction lookup over Global.getSector().getAllFactions() to preserve
+     * faction-colored spans when vanilla's default highlight color is set.
+     */
+    public static List<ParagraphHighlight> extractLabelHighlights(LabelAPI lbl, String text) {
+        if (lbl == null || text == null || text.isEmpty()) return java.util.Collections.emptyList();
+        try {
+            Object renderer = invokeZeroArg(lbl, "getRenderer");
+            if (renderer == null) return java.util.Collections.emptyList();
+            boolean[] mask = null;
+            try {
+                MethodHandle mhMask = PUBLIC_LOOKUP.findVirtual(renderer.getClass(), "Object.super",
+                        MethodType.methodType(boolean[].class));
+                mask = (boolean[]) mhMask.invoke(renderer);
+            } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandle.invoke declares Throwable
+                if (t instanceof Error) throw (Error) t;
+            }
+            if (mask == null || mask.length == 0) return java.util.Collections.emptyList();
+
+            Color hlColor = null;
+            try {
+                MethodHandle mhCol = PUBLIC_LOOKUP.findVirtual(renderer.getClass(), "Òo0000",
+                        MethodType.methodType(Color.class));
+                hlColor = (Color) mhCol.invoke(renderer);
+            } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandle.invoke declares Throwable
+                if (t instanceof Error) throw (Error) t;
+            }
+            int defaultHlRgb = 0;
+            try {
+                Color mc = Misc.getHighlightColor();
+                if (mc != null) defaultHlRgb = mc.getRGB() & 0xFFFFFF;
+            } catch (RuntimeException ex) {
+                defaultHlRgb = 0;
+            }
+            int baseHlRgb = hlColor != null ? (hlColor.getRGB() & 0xFFFFFF) : defaultHlRgb;
+            return extractSpansFromHighlightMask(text, mask, baseHlRgb, defaultHlRgb);
+        } catch (RuntimeException ex) {
+            return java.util.Collections.emptyList();
+        }
+    }
+
+    /** Pure span extractor from a per-character boolean[] highlight mask. */
+    public static List<ParagraphHighlight> extractSpansFromHighlightMask(
+            String text, boolean[] mask, int baseHlRgb, int defaultHlRgb) {
+        if (text == null || mask == null || text.isEmpty() || mask.length == 0) {
+            return java.util.Collections.emptyList();
+        }
+        int len = Math.min(text.length(), mask.length);
+        List<ParagraphHighlight> spans = new ArrayList<ParagraphHighlight>();
+        int i = 0;
+        while (i < len && spans.size() < ParagraphHighlight.MAX_SPANS_PER_PARA) {
+            if (!mask[i]) { i++; continue; }
+            int start = i;
+            while (i < len && mask[i]) i++;
+            int end = i;
+            String sub = text.substring(start, end).trim();
+            if (sub.isEmpty()) continue;
+            int rgb = baseHlRgb;
+            if (rgb == 0 || rgb == defaultHlRgb) {
+                int factionRgb = resolveDynamicFactionColorRgb(sub);
+                if (factionRgb != 0) rgb = factionRgb;
+            }
+            spans.add(new ParagraphHighlight(start, end, rgb));
+        }
+        return spans;
+    }
+
+    private static int resolveDynamicFactionColorRgb(String spanText) {
+        if (spanText == null || spanText.length() < 3) return 0;
+        try {
+            if (Global.getSector() == null) return 0;
+            String lower = spanText.trim().toLowerCase(java.util.Locale.ROOT);
+            for (FactionAPI f : Global.getSector().getAllFactions()) {
+                if (f == null || f.getBaseUIColor() == null) continue;
+                if (matchesFactionLabel(lower, f.getDisplayName())
+                        || matchesFactionLabel(lower, f.getDisplayNameWithArticle())
+                        || matchesFactionLabel(lower, f.getDisplayNameLong())
+                        || matchesFactionLabel(lower, f.getPersonNamePrefix())) {
+                    return f.getBaseUIColor().getRGB() & 0xFFFFFF;
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        return 0;
+    }
+
+    private static boolean matchesFactionLabel(String lowerSpan, String candidate) {
+        if (candidate == null || candidate.trim().isEmpty()) return false;
+        String c = candidate.trim().toLowerCase(java.util.Locale.ROOT);
+        return lowerSpan.equals(c) || (c.length() >= 4 && lowerSpan.startsWith(c + " "));
+    }
+
+    /** Scraped visual-panel flags from vanilla's active person visual (minimalMode + withRelBar). */
+    public static final class PersonVisualFlags {
+        public final boolean found;
+        public final boolean minimalMode;
+        public final boolean withRelBar;
+
+        public PersonVisualFlags(boolean found, boolean minimalMode, boolean withRelBar) {
+            this.found = found;
+            this.minimalMode = minimalMode;
+            this.withRelBar = withRelBar;
+        }
+    }
+
+    /** Dynamically probes the dialog's visual panel children for vanilla PersonInfo flags (public MethodHandles only). */
+    public static PersonVisualFlags scrapePersonVisualFlags(InteractionDialogAPI dialog) {
+        if (dialog == null) return new PersonVisualFlags(false, false, true);
+        try {
+            return findPersonVisualFlags(dialog, 0);
+        } catch (RuntimeException ex) {
+            return new PersonVisualFlags(false, false, true);
+        }
+    }
+
+    private static PersonVisualFlags findPersonVisualFlags(Object node, int depth) {
+        if (node == null || depth > 4) return new PersonVisualFlags(false, false, true);
+        try {
+            MethodHandle mhMin = PUBLIC_LOOKUP.findVirtual(node.getClass(), "isMinimalMode",
+                    MethodType.methodType(boolean.class));
+            MethodHandle mhRel = PUBLIC_LOOKUP.findVirtual(node.getClass(), "isWithRelBar",
+                    MethodType.methodType(boolean.class));
+            boolean min = (Boolean) mhMin.invoke(node);
+            boolean rel = (Boolean) mhRel.invoke(node);
+            return new PersonVisualFlags(true, min, rel);
+        } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandle.invoke declares Throwable
+            if (t instanceof Error) throw (Error) t;
+        }
+        Object children = invokeZeroArg(node, "getChildrenCopy");
+        if (children instanceof List<?>) {
+            for (Object child : (List<?>) children) {
+                PersonVisualFlags found = findPersonVisualFlags(child, depth + 1);
+                if (found.found) return found;
+            }
+        }
+        return new PersonVisualFlags(false, false, true);
     }
 
     private static void collectLabelText(Object node, List<String> out, int depth) {
@@ -404,6 +565,7 @@ public final class VanillaScreenRefreshBridge {
             "com.fs.starfarer.api.campaign.econ.SubmarketAPI",
             "com.fs.starfarer.ui.z",
             "com.fs.starfarer.campaign.ui.trade.F",
+            "com.fs.graphics.A.C",
             "com.fs.starfarer.campaign.ui.trade.return",
             "java.util.Map"
         };

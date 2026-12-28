@@ -156,6 +156,12 @@ public final class RiderFleetController {
             }
         } catch (RuntimeException ignored) {}
         String ownerKey = ownerKeyForPeer(session, rp);
+        boolean hasPriorFlag = false;
+        try {
+            hasPriorFlag = hostFleet.getMemoryWithoutUpdate() != null
+                    && hostFleet.getMemoryWithoutUpdate().contains(MEM_RIDER_BORROWED_PREFIX + chosen.getId());
+        } catch (RuntimeException ignored) {}
+        if (!hasPriorFlag) markBorrowedHostShip(hostFleet, chosen, true);
         tagRiderOwner(hostFleet, chosen, ownerKey);
         recordRiderShipAlive(hostFleet, ownerKey, chosen);
         synchronized (this) {
@@ -331,8 +337,49 @@ public final class RiderFleetController {
         try {
             if (hostFleet != null && hostFleet.getMemoryWithoutUpdate() != null && member.getId() != null) {
                 hostFleet.getMemoryWithoutUpdate().unset(RiderProtocol.MEM_RIDER_OWNER_PREFIX + member.getId());
+                hostFleet.getMemoryWithoutUpdate().unset(MEM_RIDER_BORROWED_PREFIX + member.getId());
             }
         } catch (RuntimeException ignored) {}
+    }
+
+    public static final String MEM_RIDER_BORROWED_PREFIX = "$mp_riderBorrowed_";
+
+    /** Pure policy: borrowed Host ships return silently on disconnect; newly spawned Rider ships prompt Keep/Mothball/Remove. */
+    public static boolean shouldPromptDisconnectForShip(boolean borrowedHostShip) {
+        return !borrowedHostShip;
+    }
+
+    /**
+     * Pure policy (1.1.0 single-screen rejoin): returning riders whose remembered ship is still in
+     * the Host's fleet (ALIVE or MOTHBALLED) go straight to Host approval pre-selecting that ship;
+     * everyone else goes straight to normal Host approval / ship selection (no separate rider popup).
+     */
+    public static String selectHostApprovalRequestForRider(RememberedShipStatus remembered) {
+        if (remembered != null && remembered.isAlive()) {
+            return RiderProtocol.REJOIN_CHOICE_REJOIN;
+        }
+        return RiderProtocol.JOIN_REQUEST_FIRST;
+    }
+
+    /** Records whether a Rider's ship was borrowed from Host's existing fleet (true) vs newly spawned (false). */
+    public static void markBorrowedHostShip(CampaignFleetAPI hostFleet, FleetMemberAPI member, boolean borrowed) {
+        if (hostFleet == null || member == null || member.getId() == null) return;
+        try {
+            if (hostFleet.getMemoryWithoutUpdate() != null) {
+                hostFleet.getMemoryWithoutUpdate().set(MEM_RIDER_BORROWED_PREFIX + member.getId(), Boolean.valueOf(borrowed));
+            }
+        } catch (RuntimeException ignored) {}
+    }
+
+    /** True when the ship was borrowed from the Host's existing fleet rather than newly spawned for the Rider. */
+    public static boolean isBorrowedHostShip(CampaignFleetAPI hostFleet, FleetMemberAPI member) {
+        if (hostFleet == null || member == null || member.getId() == null) return false;
+        try {
+            if (hostFleet.getMemoryWithoutUpdate() != null) {
+                return hostFleet.getMemoryWithoutUpdate().getBoolean(MEM_RIDER_BORROWED_PREFIX + member.getId());
+            }
+        } catch (RuntimeException ignored) {}
+        return false;
     }
 
     private static void removeOwnerTagsFromVariant(ShipVariantAPI v) {
@@ -607,12 +654,15 @@ public final class RiderFleetController {
                     synchronized (this) {
                         waiting = approvals.isWaiting(rp.id);
                     }
-                    // The rider already chose and the Host is deciding (or declined): do not restart the
-                    // rejoin hold, which would otherwise stay behind after the ship is assigned.
                     if (waiting) continue;
-                    if (holdForRejoinChoiceOnHost(sector, session, hostFleet, rp)) continue;
-                    // First-time rider: ask the Host before assigning a ship.
-                    queueJoinApprovalOnHost(session, hostFleet, rp, RiderProtocol.JOIN_REQUEST_FIRST, "", false);
+                    // Single-screen Host join approval & ship picker handles both first-time and returning riders:
+                    // if the rider's remembered ship is still in Host's fleet, pre-select it; otherwise fall back
+                    // to normal Host ship selection / approval.
+                    RememberedShipStatus remembered;
+                    synchronized (this) { remembered = rejoinSnapshots.get(rp.id); }
+                    String reqType = selectHostApprovalRequestForRider(remembered);
+                    boolean isRejoin = RiderProtocol.REJOIN_CHOICE_REJOIN.equals(reqType);
+                    queueJoinApprovalOnHost(session, hostFleet, rp, reqType, "", isRejoin);
                 }
             }
         }
@@ -638,9 +688,20 @@ public final class RiderFleetController {
                 member = findRiderMember(hostFleet, shipId, dr.peerId);
             }
             if (member != null) {
-                ResourceBreakdown b = buildResourceBreakdown(hostFleet, member, dr.peerId, dr.name);
-                synchronized (this) {
-                    pendingDisconnectPrompts.add(b);
+                if (shouldPromptDisconnectForShip(isBorrowedHostShip(hostFleet, member))) {
+                    ResourceBreakdown b = buildResourceBreakdown(hostFleet, member, dr.peerId, dr.name);
+                    synchronized (this) {
+                        pendingDisconnectPrompts.add(b);
+                    }
+                } else {
+                    clearRiderOwner(hostFleet, member);
+                    String shipName = member.getShipName() == null ? "Ship" : member.getShipName();
+                    CampaignUIAPI ui = sector.getCampaignUI();
+                    String note = shipName + " has been returned to your fleet.";
+                    MultiplayerChatUI.recordSystemNotice(note);
+                    if (ui != null) ui.addMessage("Multiplayer: " + note, Misc.getPositiveHighlightColor());
+                    log.info("Multiplayer: silently returned borrowed Host ship on rider disconnect | peer="
+                            + dr.peerId + " shipId=" + member.getId() + " shipName=" + shipName);
                 }
             }
         }
@@ -1036,6 +1097,7 @@ public final class RiderFleetController {
 
             // If Host has only a single flagship (or all non-flagships are taken), clone a light escort
             // copy into Host's fleet so Host never loses their flagship.
+            boolean borrowedHostShip = chosen != null;
             if (chosen == null) {
                 FleetMemberAPI template = members.get(0);
                 ShipDesign d = PlayerGoods.captureShipDesign(template);
@@ -1050,6 +1112,15 @@ public final class RiderFleetController {
             }
             if (chosen == null) return;
 
+            // Preserve spawned-ship status if this ship was previously spawned for a rider; otherwise record borrowed flag.
+            boolean hasPriorBorrowedFlag = false;
+            try {
+                hasPriorBorrowedFlag = hostFleet.getMemoryWithoutUpdate() != null
+                        && hostFleet.getMemoryWithoutUpdate().contains(MEM_RIDER_BORROWED_PREFIX + chosen.getId());
+            } catch (RuntimeException ignored) {}
+            if (!hasPriorBorrowedFlag || !borrowedHostShip) {
+                markBorrowedHostShip(hostFleet, chosen, borrowedHostShip);
+            }
             tagRiderOwner(hostFleet, chosen, ownerKey);
             recordRiderShipAlive(hostFleet, ownerKey, chosen);
             synchronized (this) {
@@ -1268,6 +1339,9 @@ public final class RiderFleetController {
      * is shown the rejoin choice dialog. First-time riders (NONE) and Own Fleet guests never see it.
      */
     private void maybeShowRejoinChoiceOnGuest(SectorAPI sector, MultiplayerSession session) {
+        // 1.1.0: Returning riders no longer see a separate 4-option rejoin popup; the Host's single
+        // join-approval + ship-picker screen handles every Rider join and rejoin cleanly.
+        if (true) return;
         boolean linked = session != null && session.isLinked() && !session.isHostSide();
         if (!linked) {
             if (rejoinChoiceWasLinked) {

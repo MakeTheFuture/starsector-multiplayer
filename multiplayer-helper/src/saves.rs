@@ -217,6 +217,31 @@ pub fn delete_temp_save_if_unmodified(save_dir: &Path, downloaded_mtime: std::ti
     fs::remove_dir_all(save_dir).is_ok()
 }
 
+/// Restores a previously backed-up save from `multiplayer-save-backups/<backup_name>`
+/// back into `saves_dir/<folder>` if the destination does not already exist.
+/// Returns `Ok(true)` if restored, `Ok(false)` if skipped (target exists or backup missing).
+pub fn restore_backup_save(saves_dir: &Path, folder: &str, backup_name: &str) -> Result<bool> {
+    check_save_name(folder)?;
+    if backup_name.is_empty()
+        || backup_name.contains('/')
+        || backup_name.contains('\\')
+        || backup_name.contains("..")
+    {
+        bail!("invalid backup folder name");
+    }
+    let target = saves_dir.join(folder);
+    if target.exists() {
+        return Ok(false);
+    }
+    let backup_path = backup_dir_for(saves_dir).join(backup_name);
+    if !backup_path.is_dir() {
+        return Ok(false);
+    }
+    fs::create_dir_all(saves_dir)?;
+    move_dir(&backup_path, &target).context("could not restore backed-up save")?;
+    Ok(true)
+}
+
 #[cfg(test)]
 fn count_player_fleet_ships(save_dir: &Path) -> u32 {
     inspect_campaign_xml(save_dir).0
@@ -1457,5 +1482,46 @@ mod metadata_tests {
         assert!(!old_tmp.exists());
         assert!(normal_save.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_machine_backup_restored_after_unmodified_guest_leave() {
+        let root = std::env::temp_dir().join(format!("mp_save_restore_test_{}", rand::random::<u64>()));
+        let saves_dir = root.join("saves");
+        let folder = "save_PheonixTest_4379156858274197139";
+        let orig_dir = saves_dir.join(folder);
+        fs::create_dir_all(&orig_dir).unwrap();
+        let orig_camp = "<CampaignEngine><seed>ORIGINAL_HOST_SAVE</seed></CampaignEngine>";
+        let orig_desc = "<SaveGameData><characterName>Phoenix</characterName></SaveGameData>";
+        fs::write(orig_dir.join("campaign.xml"), orig_camp).unwrap();
+        fs::write(orig_dir.join("descriptor.xml"), orig_desc).unwrap();
+
+        // Build a valid zip containing the guest copy of the same save folder.
+        let guest_src = root.join("guest_src").join(folder);
+        fs::create_dir_all(&guest_src).unwrap();
+        fs::write(guest_src.join("campaign.xml"), "<CampaignEngine><seed>GUEST_COPY</seed></CampaignEngine>").unwrap();
+        fs::write(guest_src.join("descriptor.xml"), orig_desc).unwrap();
+        let zip_bytes = zip_save(&root.join("guest_src"), folder).unwrap();
+
+        // Same-machine extract moves original to multiplayer-save-backups and extracts guest copy.
+        let outcome = extract_save_zip(&zip_bytes, &saves_dir, folder).unwrap();
+        assert_eq!(outcome.folder, folder);
+        let backup_name = outcome.backup.expect("expected existing save to be backed up");
+        assert!(backup_dir_for(&saves_dir).join(&backup_name).is_dir());
+        assert!(fs::read_to_string(orig_dir.join("campaign.xml")).unwrap().contains("GUEST_COPY"));
+
+        // Guest leaves without saving -> temp save deleted, original backup restored!
+        let mtime = fs::metadata(orig_dir.join("campaign.xml")).unwrap().modified().unwrap();
+        assert!(delete_temp_save_if_unmodified(&orig_dir, mtime));
+        assert!(!orig_dir.exists());
+        assert!(restore_backup_save(&saves_dir, folder, &backup_name).unwrap());
+        assert!(orig_dir.is_dir());
+        assert!(fs::read_to_string(orig_dir.join("campaign.xml")).unwrap().contains("ORIGINAL_HOST_SAVE"));
+        assert!(!backup_dir_for(&saves_dir).join(&backup_name).exists());
+
+        // Never clobbers an existing save if called when destination already exists.
+        assert!(!restore_backup_save(&saves_dir, folder, &backup_name).unwrap());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

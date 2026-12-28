@@ -420,9 +420,15 @@ public final class FleetWarningPopupController {
         log.info("Multiplayer: fleet warning received kind=" + w.kind + " action=" + w.action);
     }
 
+    /** True when {@code plugin} is a Multiplayer fleet warning popup dialog. */
+    public static boolean isWarningDialogPlugin(Object plugin) {
+        return plugin instanceof WarningDialogPlugin;
+    }
+
     private void advanceRider(SectorAPI sector, MultiplayerSession session) {
         // Incoming FLEET_WARNING_POPUP messages are handed over by RiderFleetController, which drains the rider queue.
         if (riderDialogOpen || riderQueue.isEmpty()) return;
+        if (LiveCombatGame.isLaunchOrCombatJoinActive()) return;
         CampaignUIAPI ui = sector.getCampaignUI();
         if (ui == null || sector.getPlayerFleet() == null) return;
         if (ui.isShowingDialog() || ui.isShowingMenu() || ui.getCurrentCoreTab() != null

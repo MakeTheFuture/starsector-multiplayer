@@ -2298,6 +2298,26 @@ public final class MultiplayerSession {
         return out;
     }
 
+    /** Resolves a human-readable mod display name (ModSpecAPI.getName()) for a mod ID, or empty string if unknown. */
+    public static String localModDisplayName(String modId) {
+        if (modId == null || modId.trim().isEmpty()) return "";
+        String want = modId.trim();
+        try {
+            if (Global.getSettings() == null || Global.getSettings().getModManager() == null) return "";
+            ModSpecAPI direct = Global.getSettings().getModManager().getModSpec(want);
+            if (direct != null && direct.getName() != null && !direct.getName().trim().isEmpty()) {
+                return direct.getName().trim();
+            }
+            for (ModSpecAPI m : Global.getSettings().getModManager().getAvailableModsCopy()) {
+                if (m != null && m.getId() != null && m.getId().trim().equalsIgnoreCase(want)
+                        && m.getName() != null && !m.getName().trim().isEmpty()) {
+                    return m.getName().trim();
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        return "";
+    }
+
     synchronized void shutdownAll(String byeReason) {
         ControllerLifecycle.onSessionDisconnect();
         if (state == State.LINKED) linkEndSerial++;

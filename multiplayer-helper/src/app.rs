@@ -176,6 +176,7 @@ struct Joined {
     save_name: Option<String>,
     save_dir: Option<PathBuf>,
     downloaded_mtime: Option<std::time::SystemTime>,
+    backup_of_older_save: Option<String>,
 }
 
 struct PendingJoin {
@@ -1471,6 +1472,15 @@ impl App {
             }
         };
         if *cancel_rx.borrow() {
+            let joined_dir = self.config.saves_dir.join(&outcome.folder);
+            let _ = std::fs::remove_dir_all(&joined_dir);
+            if let Some(ref backup_name) = outcome.backup {
+                match saves::restore_backup_save(&self.config.saves_dir, &outcome.folder, backup_name) {
+                    Ok(true) => tracing::info!("restored backed-up save {} after cancelled join", outcome.folder),
+                    Ok(false) => {}
+                    Err(e) => tracing::warn!("could not restore backed-up save {} after cancelled join: {e:#}", outcome.folder),
+                }
+            }
             conn.close(0u32.into(), b"cancelled");
             self.clear_pending_join(my_gen).await;
             return Err("Join cancelled".into());
@@ -1587,6 +1597,7 @@ impl App {
                     save_name: Some(outcome.folder.clone()),
                     save_dir: Some(joined_dir),
                     downloaded_mtime: dl_mtime,
+                    backup_of_older_save: outcome.backup.clone(),
                 });
             }
             let mut s = self.status.lock().await;
@@ -1625,17 +1636,42 @@ impl App {
             if let (Some(dir), Some(mtime)) = (&j.save_dir, j.downloaded_mtime) {
                 if saves::delete_temp_save_if_unmodified(dir, mtime) {
                     tracing::info!("removed unmodified temporary joined save {}", dir.display());
-                    // Never leave Starsector's Continue choice pointing at the deleted folder.
                     if let Some(folder) = dir.file_name().map(|n| n.to_string_lossy().to_string()) {
-                        if let Some(next) = saves::retarget_continue_after_delete(
-                            &self.config.saves_dir,
-                            &folder,
-                            self.config.prefs_path.as_deref(),
-                        ) {
-                            if next.is_empty() {
-                                tracing::info!("cleared Continue choice that pointed at the removed joined save");
-                            } else {
-                                tracing::info!("moved Continue choice off the removed joined save to {next}");
+                        let restored = if let Some(ref backup_name) = j.backup_of_older_save {
+                            match saves::restore_backup_save(&self.config.saves_dir, &folder, backup_name) {
+                                Ok(true) => {
+                                    tracing::info!(
+                                        "restored backed-up save {} from {}",
+                                        folder,
+                                        backup_name
+                                    );
+                                    true
+                                }
+                                Ok(false) => false,
+                                Err(e) => {
+                                    tracing::warn!(
+                                        "could not restore backed-up save {} from {}: {e:#}",
+                                        folder,
+                                        backup_name
+                                    );
+                                    false
+                                }
+                            }
+                        } else {
+                            false
+                        };
+                        if !restored {
+                            // Never leave Starsector's Continue choice pointing at the deleted folder.
+                            if let Some(next) = saves::retarget_continue_after_delete(
+                                &self.config.saves_dir,
+                                &folder,
+                                self.config.prefs_path.as_deref(),
+                            ) {
+                                if next.is_empty() {
+                                    tracing::info!("cleared Continue choice that pointed at the removed joined save");
+                                } else {
+                                    tracing::info!("moved Continue choice off the removed joined save to {next}");
+                                }
                             }
                         }
                     }

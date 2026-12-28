@@ -839,6 +839,7 @@ public final class MultiplayerHudPanel {
     /** Pure: formats a player's activity status into a subtle, plain-English cue. */
     public static String formatPartnerStatusCue(String rawStatus, boolean inBattle, boolean following, boolean riding) {
         if (inBattle || LocalFleetState.IN_COMBAT.equalsIgnoreCase(rawStatus)) return "In Battle";
+        if (riding && LocalFleetState.IN_MARKET.equalsIgnoreCase(rawStatus)) return "Market";
         if (riding) return "Riding";
         if (following) return "Following";
         if (LocalFleetState.IN_MARKET.equalsIgnoreCase(rawStatus)) return "In Market";
@@ -926,6 +927,7 @@ public final class MultiplayerHudPanel {
     public static Color displayStatusColor(PlayerRow r) {
         if (r == null) return statusTagColor(false, false);
         if (r.distress) return DISTRESS_ALERT_COLOR;
+        if ("Market".equals(r.statusTag)) return RESOURCE_ALERT_COLOR;
         if ("In Market".equals(r.statusTag) || "In Dialogue".equals(r.statusTag)) return new Color(210, 200, 145);
         if ("Riding".equals(r.statusTag)) return new Color(145, 225, 255);
         if (com.makethefuture.multiplayer.net.MultiplayerQolProtocol.isLowFuel(r.fuelRatio)) {

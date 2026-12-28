@@ -33,6 +33,7 @@ import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.DialogOption;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.DialogSnapshot;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.VoterEntry;
+import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.ParagraphHighlight;
 
 /**
  * 100% vanilla InteractionDialogPlugin rendered on Ride-Along peers whenever the Host opens
@@ -215,6 +216,12 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
                     dialog.getVisualPanel().showFleetInfo("Your forces", pf, enemyTitle, enemy, null);
                     return;
                 }
+            } else if ("large_planet".equals(snap.getVisualKind()) && Global.getSector() != null && !snap.entityId.isEmpty()) {
+                SectorEntityToken ent = Global.getSector().getEntityById(snap.entityId);
+                if (ent != null) {
+                    dialog.getVisualPanel().showLargePlanet(ent);
+                    return;
+                }
             } else if ("planet".equals(snap.getVisualKind()) && Global.getSector() != null && !snap.entityId.isEmpty()) {
                 SectorEntityToken ent = Global.getSector().getEntityById(snap.entityId);
                 if (ent instanceof PlanetAPI) {
@@ -280,7 +287,38 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
             }
         }
         if (person != null) {
-            dialog.getVisualPanel().showPersonInfo(person, false, true);
+            dialog.getVisualPanel().showPersonInfo(person, snap.isPersonMinimalMode(), snap.isPersonWithRelBar());
+        }
+    }
+
+    /** Replays scraped inline highlight spans and colors onto a mirrored Rider TextPanelAPI LabelAPI. */
+    static void applyParagraphHighlights(com.fs.starfarer.api.ui.LabelAPI lbl, String para,
+            List<ParagraphHighlight> spans) {
+        if (lbl == null || para == null || spans == null || spans.isEmpty()) return;
+        try {
+            if (spans.size() == 1) {
+                ParagraphHighlight h = spans.get(0);
+                if (h != null && h.start >= 0 && h.end > h.start && h.end <= para.length()) {
+                    lbl.setHighlight(h.start, h.end);
+                    lbl.setHighlightColor(h.colorRgb != 0 ? new Color(h.colorRgb) : safeHighlightColor());
+                }
+                return;
+            }
+            List<String> subs = new java.util.ArrayList<String>(spans.size());
+            List<Color> cols = new java.util.ArrayList<Color>(spans.size());
+            for (ParagraphHighlight h : spans) {
+                if (h == null || h.start < 0 || h.end <= h.start || h.end > para.length()) continue;
+                String sub = para.substring(h.start, h.end);
+                if (sub.trim().isEmpty()) continue;
+                subs.add(sub);
+                cols.add(h.colorRgb != 0 ? new Color(h.colorRgb) : safeHighlightColor());
+            }
+            if (!subs.isEmpty()) {
+                lbl.setHighlight(subs.toArray(new String[subs.size()]));
+                lbl.setHighlightColors(cols.toArray(new Color[cols.size()]));
+            }
+        } catch (RuntimeException ex) {
+            Global.getLogger(RiderMirroredDialogPlugin.class).debug("Multiplayer: applyParagraphHighlights failed: " + ex);
         }
     }
 
@@ -396,15 +434,17 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
             text.addPara(snap.entityName, safeHighlightColor());
         }
         List<Integer> pColors = snap.getParagraphColors();
+        List<List<ParagraphHighlight>> pHighlights = snap.getParagraphHighlights();
         for (int i = 0; i < snap.paragraphs.size(); i++) {
             String para = snap.paragraphs.get(i);
             if (para == null || para.isEmpty()) continue;
             int rgb = (pColors != null && i < pColors.size() && pColors.get(i) != null)
                     ? pColors.get(i).intValue() : 0;
-            if (rgb != 0) {
-                text.addPara(para, new Color(rgb));
-            } else {
-                text.addPara(para);
+            com.fs.starfarer.api.ui.LabelAPI lbl = (rgb != 0)
+                    ? text.addPara(para, new Color(rgb))
+                    : text.addPara(para);
+            if (lbl != null && pHighlights != null && i < pHighlights.size()) {
+                applyParagraphHighlights(lbl, para, pHighlights.get(i));
             }
         }
         text.addPara("Click an option below to suggest it to the Host. The Host makes the final choice.",

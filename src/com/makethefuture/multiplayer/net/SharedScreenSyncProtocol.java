@@ -968,6 +968,57 @@ public final class SharedScreenSyncProtocol {
         }
     }
 
+    /** One inline highlight span [start, end) with RGB color on a mirrored dialogue paragraph. */
+    public static final class ParagraphHighlight {
+        public static final int MAX_SPANS_PER_PARA = 24;
+        public final int start;
+        public final int end;
+        public final int colorRgb;
+
+        public ParagraphHighlight(int start, int end, int colorRgb) {
+            this.start = Math.max(0, start);
+            this.end = Math.max(this.start, end);
+            this.colorRgb = colorRgb & 0xFFFFFF;
+        }
+
+        public static String encodeList(List<ParagraphHighlight> spans) {
+            if (spans == null || spans.isEmpty()) return "";
+            StringBuilder sb = new StringBuilder();
+            int n = Math.min(spans.size(), MAX_SPANS_PER_PARA);
+            for (int i = 0; i < n; i++) {
+                ParagraphHighlight h = spans.get(i);
+                if (h == null || h.end <= h.start) continue;
+                if (sb.length() > 0) sb.append(';');
+                sb.append(h.start).append(':').append(h.end).append(':').append(Integer.toHexString(h.colorRgb));
+            }
+            return sb.toString();
+        }
+
+        public static List<ParagraphHighlight> decodeList(String raw) {
+            if (raw == null || raw.isEmpty()) return Collections.emptyList();
+            List<ParagraphHighlight> out = new ArrayList<ParagraphHighlight>();
+            String[] parts = raw.split(";");
+            for (String p : parts) {
+                if (out.size() >= MAX_SPANS_PER_PARA) break;
+                if (p == null || p.isEmpty()) continue;
+                String[] f = p.split(":");
+                if (f.length < 2) continue;
+                try {
+                    int s = Integer.parseInt(f[0]);
+                    int e = Integer.parseInt(f[1]);
+                    int rgb = f.length >= 3 && !f[2].isEmpty() ? Integer.parseInt(f[2], 16) : 0;
+                    if (s >= 0 && e > s) {
+                        out.add(new ParagraphHighlight(s, e, rgb));
+                    }
+                } catch (NumberFormatException malformed) {
+                    // Skip malformed highlight span token safely; remaining spans still decode.
+                    continue;
+                }
+            }
+            return out.isEmpty() ? Collections.<ParagraphHighlight>emptyList() : Collections.unmodifiableList(out);
+        }
+    }
+
     public static final class DialogSnapshot {
         public final int epoch;
         public final boolean active;
@@ -990,6 +1041,9 @@ public final class SharedScreenSyncProtocol {
         private String visualKind = "";
         /** Parallel optional base RGB colors per paragraph (0 = default). */
         private List<Integer> paragraphColors = Collections.emptyList();
+        private List<List<ParagraphHighlight>> paragraphHighlights = Collections.emptyList();
+        private boolean personMinimalMode = false;
+        private boolean personWithRelBar = true;
         /** Optional active person details so Rider comm-link portraits show Rank, Post, and Faction crest. */
         private String activePersonRank = "";
         private String activePersonPost = "";
@@ -1005,6 +1059,28 @@ public final class SharedScreenSyncProtocol {
 
         public List<Integer> getParagraphColors() {
             return paragraphColors;
+        }
+        public List<List<ParagraphHighlight>> getParagraphHighlights() { return paragraphHighlights; }
+        public boolean isPersonMinimalMode() { return personMinimalMode; }
+        public boolean isPersonWithRelBar() { return personWithRelBar; }
+
+        public void setParagraphHighlights(List<List<ParagraphHighlight>> highlights) {
+            if (highlights == null || highlights.isEmpty()) {
+                this.paragraphHighlights = Collections.emptyList();
+                return;
+            }
+            List<List<ParagraphHighlight>> copy = new ArrayList<List<ParagraphHighlight>>(highlights.size());
+            for (List<ParagraphHighlight> list : highlights) {
+                copy.add(list == null || list.isEmpty()
+                        ? Collections.<ParagraphHighlight>emptyList()
+                        : Collections.unmodifiableList(new ArrayList<ParagraphHighlight>(list)));
+            }
+            this.paragraphHighlights = Collections.unmodifiableList(copy);
+        }
+
+        public void setPersonDisplayFlags(boolean minimalMode, boolean withRelBar) {
+            this.personMinimalMode = minimalMode;
+            this.personWithRelBar = withRelBar;
         }
 
         public String getActivePersonRank() {
@@ -1094,6 +1170,8 @@ public final class SharedScreenSyncProtocol {
             if (!activePersonRank.isEmpty()) m.put("apRank", activePersonRank);
             if (!activePersonPost.isEmpty()) m.put("apPost", activePersonPost);
             if (!activePersonFactionId.isEmpty()) m.put("apFac", activePersonFactionId);
+            if (personMinimalMode) m.put("apMin", "1");
+            if (!personWithRelBar) m.put("apRel", "0");
             m.put("cdOpen", commDirOpen ? "1" : "0");
             int cdCount = commDirOpen ? Math.min(commDirEntries.size(), MAX_COMM_DIR_ENTRIES) : 0;
             m.put("cdCount", Integer.toString(cdCount));
@@ -1115,6 +1193,10 @@ public final class SharedScreenSyncProtocol {
                 if (i < paragraphColors.size()) {
                     Integer pc = paragraphColors.get(i);
                     if (pc != null && pc.intValue() != 0) m.put("pc" + i, Integer.toString(pc.intValue()));
+                }
+                if (i < paragraphHighlights.size() && paragraphHighlights.get(i) != null && !paragraphHighlights.get(i).isEmpty()) {
+                    String enc = ParagraphHighlight.encodeList(paragraphHighlights.get(i));
+                    if (!enc.isEmpty()) m.put("ph" + i, enc);
                 }
             }
             int oCount = Math.min(options.size(), MAX_OPTIONS);
@@ -1138,9 +1220,11 @@ public final class SharedScreenSyncProtocol {
             int pCount = Math.max(0, Math.min(MAX_PARAGRAPHS, m.getInt("pCount", 0)));
             List<String> paras = new ArrayList<String>(pCount);
             List<Integer> pColors = new ArrayList<Integer>(pCount);
+            List<List<ParagraphHighlight>> pHighlights = new ArrayList<List<ParagraphHighlight>>(pCount);
             for (int i = 0; i < pCount; i++) {
                 paras.add(m.get("p" + i, ""));
                 pColors.add(Integer.valueOf(m.getInt("pc" + i, 0)));
+                pHighlights.add(ParagraphHighlight.decodeList(m.get("ph" + i, "")));
             }
             int oCount = Math.max(0, Math.min(MAX_OPTIONS, m.getInt("oCount", 0)));
             List<DialogOption> opts = new ArrayList<DialogOption>(oCount);
@@ -1176,7 +1260,9 @@ public final class SharedScreenSyncProtocol {
                     cdOpen, cdEntries);
             decoded.dialogSessionId = Math.max(0, m.getInt("dialogSessionId", 0));
             decoded.setVisualMetadata(m.get("vk", ""), pColors);
+            decoded.setParagraphHighlights(pHighlights);
             decoded.setActivePersonMeta(m.get("apRank", ""), m.get("apPost", ""), m.get("apFac", ""));
+            decoded.setPersonDisplayFlags(m.getInt("apMin", 0) != 0, m.getInt("apRel", 1) != 0);
             return decoded;
         }
     }

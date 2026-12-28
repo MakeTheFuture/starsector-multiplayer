@@ -32,6 +32,7 @@ import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.DialogSnapshot
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.CommDirEntrySnapshot;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.DialogueMirrorState;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.VoterEntry;
+import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.ParagraphHighlight;
 
 /**
  * Bytecode-verified Host-side bridge for scraping live InteractionDialogAPI state
@@ -91,6 +92,9 @@ public final class HostDialogMirrorBridge {
         public final String fingerprint;
         public final String visualKind;
         public final List<Integer> paragraphColors;
+        public final List<List<ParagraphHighlight>> paragraphHighlights;
+        public final boolean personMinimalMode;
+        public final boolean personWithRelBar;
         public final String activePersonRank;
         public final String activePersonPost;
         public final String activePersonFactionId;
@@ -115,7 +119,8 @@ public final class HostDialogMirrorBridge {
                 List<String> paragraphs, List<ScrapedOption> options, String fingerprint,
                 String visualKind, List<Integer> paragraphColors) {
             this(entityId, entityName, prompt, marketId, activePersonId, activePersonName, activePersonPortrait,
-                    "", "", "", commDirOpen, commDirEntries, paragraphs, options, fingerprint, visualKind, paragraphColors);
+                    "", "", "", commDirOpen, commDirEntries, paragraphs, options, fingerprint, visualKind, paragraphColors,
+                    Collections.<List<ParagraphHighlight>>emptyList(), false, true);
         }
 
         public ScrapedDialog(String entityId, String entityName, String prompt, String marketId,
@@ -123,7 +128,9 @@ public final class HostDialogMirrorBridge {
                 String activePersonRank, String activePersonPost, String activePersonFactionId,
                 boolean commDirOpen, List<CommDirEntrySnapshot> commDirEntries,
                 List<String> paragraphs, List<ScrapedOption> options, String fingerprint,
-                String visualKind, List<Integer> paragraphColors) {
+                String visualKind, List<Integer> paragraphColors,
+                List<List<ParagraphHighlight>> paragraphHighlights,
+                boolean personMinimalMode, boolean personWithRelBar) {
             this.entityId = entityId == null ? "" : entityId;
             this.entityName = entityName == null ? "" : entityName;
             this.prompt = prompt == null ? "" : prompt;
@@ -145,6 +152,11 @@ public final class HostDialogMirrorBridge {
             this.visualKind = visualKind == null ? "" : visualKind;
             this.paragraphColors = paragraphColors == null ? Collections.<Integer>emptyList()
                     : Collections.unmodifiableList(new ArrayList<Integer>(paragraphColors));
+            this.paragraphHighlights = paragraphHighlights == null
+                    ? Collections.<List<ParagraphHighlight>>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<List<ParagraphHighlight>>(paragraphHighlights));
+            this.personMinimalMode = personMinimalMode;
+            this.personWithRelBar = personWithRelBar;
         }
 
         public List<DialogOption> toProtocolOptions() {
@@ -242,8 +254,9 @@ public final class HostDialogMirrorBridge {
         String prompt = dialog.getPromptText() != null ? dialog.getPromptText() : "";
 
         List<Integer> paragraphColors = new ArrayList<Integer>();
+        List<List<ParagraphHighlight>> paragraphHighlights = new ArrayList<List<ParagraphHighlight>>();
         List<String> paragraphs = VanillaScreenRefreshBridge.scrapeTextPanelParagraphs(
-                dialog.getTextPanel(), SharedScreenSyncProtocol.MAX_PARAGRAPHS, paragraphColors);
+                dialog.getTextPanel(), SharedScreenSyncProtocol.MAX_PARAGRAPHS, paragraphColors, paragraphHighlights);
         if (paragraphs.isEmpty()) {
             paragraphs = Collections.singletonList("Host is speaking with " + entityName + ".");
             paragraphColors.clear();
@@ -284,11 +297,14 @@ public final class HostDialogMirrorBridge {
         List<ScrapedOption> scrapedOptions = scrapeOptions(dialog.getOptionPanel());
         String fingerprint = computeFingerprint(entityId, entityName, prompt, marketId,
                 activePersonId + "|" + visualKind, paragraphs, scrapedOptions);
+        VanillaScreenRefreshBridge.PersonVisualFlags pvFlags =
+                VanillaScreenRefreshBridge.scrapePersonVisualFlags(dialog);
         return new ScrapedDialog(entityId, entityName, prompt, marketId,
                 activePersonId, activePersonName, activePersonPortrait,
                 activePersonRank, activePersonPost, activePersonFactionId,
                 commDirOpen, commDirEntries, paragraphs, scrapedOptions, fingerprint,
-                visualKind, paragraphColors);
+                visualKind, paragraphColors, paragraphHighlights,
+                pvFlags.minimalMode, pvFlags.withRelBar);
     }
 
     /**
@@ -426,6 +442,10 @@ public final class HostDialogMirrorBridge {
 
                 Object optionData = extractOptionData(itemObj);
                 String tooltip = extractOptionTooltip(itemObj);
+                String confirmNote = extractOptionConfirmPrompt(itemObj);
+                if (!confirmNote.isEmpty() && !tooltip.contains(confirmNote)) {
+                    tooltip = tooltip.isEmpty() ? confirmNote : (tooltip + "\n" + confirmNote);
+                }
 
                 if (optionData == null) {
                     if (itemObj instanceof DialogOption) {
@@ -633,6 +653,17 @@ public final class HostDialogMirrorBridge {
             return c != null ? (c.getRGB() & 0xFFFFFF) : 0;
         } catch (Throwable t) { // THROWABLE-EXEMPT: optional O$Oo.Ô00000 probe
             return 0;
+        }
+    }
+
+    private static String extractOptionConfirmPrompt(Object item) {
+        if (item == null || item instanceof DialogOption) return "";
+        try {
+            MethodHandle gh = PUBLIC_LOOKUP.findGetter(item.getClass(), "float", String.class);
+            String s = (String) gh.invoke(item);
+            return s != null ? s.trim() : "";
+        } catch (Throwable t) { // THROWABLE-EXEMPT: optional O$Oo.float confirmation prompt probe
+            return "";
         }
     }
 

@@ -492,10 +492,11 @@ public final class MultiplayerMenuShared {
             if (!reportHasHostMods(report)) return rows;
             for (com.makethefuture.multiplayer.net.MultiplayerProtocol.ModCompareRow r : report.rows) {
                 if (r == null) continue;
+                String display = resolveModDisplayName(r.modId, null);
                 rows.add(new String[] {
-                    r.modId,
-                    r.clientVersion != null && !r.clientVersion.isEmpty() ? r.clientVersion : "Not enabled",
-                    r.hostVersion != null && !r.hostVersion.isEmpty() ? r.hostVersion : "Not enabled"
+                    display,
+                    r.clientVersion != null && !r.clientVersion.isEmpty() ? r.clientVersion : "Missing",
+                    r.hostVersion != null && !r.hostVersion.isEmpty() ? r.hostVersion : "Not used"
                 });
             }
             return rows;
@@ -517,10 +518,23 @@ public final class MultiplayerMenuShared {
             }
             if (differs || includeMatching) {
                 String id = h != null ? h.id : l.id;
-                rows.add(new String[] { id, versionLabel(l, "Missing"), versionLabel(h, "Not used") });
+                rows.add(new String[] { resolveModDisplayName(id, null), versionLabel(l, "Missing"), versionLabel(h, "Not used") });
             }
         }
         return rows;
+    }
+
+    /** Resolves a mod ID to its human-readable display name (ModSpecAPI.getName()), falling back to modId. */
+    static String resolveModDisplayName(String modId, Map<String, String> remoteNames) {
+        if (modId == null) return "";
+        String id = modId.trim();
+        if (id.isEmpty()) return "";
+        if (remoteNames != null) {
+            String remote = remoteNames.get(id.toLowerCase(Locale.ROOT));
+            if (remote != null && !remote.trim().isEmpty()) return remote.trim();
+        }
+        String local = MultiplayerSession.localModDisplayName(id);
+        return !local.isEmpty() ? local : id;
     }
 
     static String compareModsUnavailableMessage(MultiplayerHelperClient.Lobby lobby, MultiplayerSession.ModMismatchReport report) {

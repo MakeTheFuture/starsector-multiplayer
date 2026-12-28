@@ -456,6 +456,9 @@ public final class LiveCombatGame {
         try {
             CampaignFleetAPI me = Global.getSector() == null ? null : Global.getSector().getPlayerFleet();
             if (me == null) return;
+            if (c.getPhase() == LiveCombatController.Phase.ENDED && !engine.isCombatOver()) {
+                c.finishBattle();
+            }
             BattleAPI battle = me.getBattle();
             if (c.getPhase() == LiveCombatController.Phase.IDLE && battle != null && !battleInvolvesPartner(battle)) {
                 if (!isInitialDeploymentConfirmed(engine)) {
@@ -476,7 +479,9 @@ public final class LiveCombatGame {
                     && (c.getPhase() == LiveCombatController.Phase.HOSTING_COOP || c.isInLiveBattle())) {
                 sendEnemyRosterIfNeeded(session, c);
             }
-        } catch (RuntimeException ignored) {}
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: ensureCoopBattleAnnouncedInCombat error", e);
+        }
     }
 
     /** Battle authority: captures and sends which computer ships are in the co-op battle (works in both campaign & COMBAT). */
@@ -719,8 +724,12 @@ public final class LiveCombatGame {
         CampaignUIAPI ui = sector.getCampaignUI();
         maybeShowPvpChallengePopup(sector, ui, c, inCombat);
 
-        // Launch battles that were agreed while on the campaign map.
-        if (!inCombat && ui != null && (pendingPvpLaunch || pendingJoinLaunch) && me != null) {
+        // Launch battles that were agreed while on the campaign map (and immediately dismiss Rider
+        // mirrored encounter dialogues / warning popups as soon as a Host co-op battle invite arrives).
+        if (!inCombat && ui != null && me != null
+                && shouldDismissRiderDialogForCombat(
+                        RiderFleetController.get().isLocalRider(), c.getPhase(), c.isPvp(),
+                        pendingJoinLaunch, pendingPvpLaunch)) {
             dismissOurDialog(ui);
         }
         if (!inCombat && ui != null && !ui.isShowingDialog() && me != null) {
@@ -1245,18 +1254,34 @@ public final class LiveCombatGame {
         }
     }
 
+    /** Pure: true when a Rider's mirrored dialogue or warning popup must yield immediately for combat entry. */
+    public static boolean shouldDismissRiderDialogForCombat(
+            boolean isLocalRider, LiveCombatController.Phase phase, boolean isPvp,
+            boolean pendingJoin, boolean pendingPvp) {
+        if (pendingJoin || pendingPvp) return true;
+        if (!isLocalRider || isPvp) return false;
+        return phase == LiveCombatController.Phase.CAN_JOIN
+                || phase == LiveCombatController.Phase.JOIN_REQUESTED
+                || phase == LiveCombatController.Phase.IN_BATTLE;
+    }
+
     /** True while a live combat join or battle launch is active (used to suppress Rider dialogue mirroring). */
     public static boolean isLaunchOrCombatJoinActive() {
         if (pendingPvpLaunch || pendingJoinLaunch) return true;
-        LiveCombatController.Phase ph = LiveCombatController.get().getPhase();
-        return ph == LiveCombatController.Phase.JOIN_REQUESTED || ph == LiveCombatController.Phase.IN_BATTLE;
+        LiveCombatController c = LiveCombatController.get();
+        LiveCombatController.Phase ph = c.getPhase();
+        if (ph == LiveCombatController.Phase.JOIN_REQUESTED || ph == LiveCombatController.Phase.IN_BATTLE) {
+            return true;
+        }
+        return RiderFleetController.get().isLocalRider() && !c.isPvp() && ph == LiveCombatController.Phase.CAN_JOIN;
     }
 
     /** Pure: true for Multiplayer-owned interaction dialogs that must yield to a live combat launch. */
     public static boolean isDismissibleOurDialog(Object plugin) {
         return plugin instanceof PartnerInteractionDialogPlugin
                 || plugin instanceof PvpChallengeDialogPlugin
-                || plugin instanceof RiderMirroredDialogPlugin;
+                || plugin instanceof RiderMirroredDialogPlugin
+                || FleetWarningPopupController.isWarningDialogPlugin(plugin);
     }
 
     /** Closes a Multiplayer window (partner menu, challenge window, or rider mirrored dialog) so the battle can start right away. */

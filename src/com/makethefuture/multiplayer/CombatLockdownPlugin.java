@@ -146,6 +146,9 @@ public class CombatLockdownPlugin extends BaseEveryFrameCombatPlugin {
         try {
             if (session.isHostSide() && !engine.isCombatOver()) {
                 session.setHostInCombat(true);
+                if (session.isLinked()) {
+                    SharedScreenSyncController.get().dismissHostDialogueForCombat(session);
+                }
             }
             session.advance();
             for (String chatLine : session.drainChatLines()) {
