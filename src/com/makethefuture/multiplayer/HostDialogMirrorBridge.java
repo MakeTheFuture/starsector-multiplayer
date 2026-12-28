@@ -262,17 +262,26 @@ public final class HostDialogMirrorBridge {
             paragraphColors.clear();
         }
 
-        PersonAPI activePerson = target != null ? target.getActivePerson() : null;
+        VanillaScreenRefreshBridge.DisplayedPerson displayed =
+                VanillaScreenRefreshBridge.scrapeDisplayedPerson(dialog);
+        PersonAPI activePerson = displayed != null ? displayed.person
+                : (target != null ? target.getActivePerson() : null);
         String activePersonId = (activePerson != null && activePerson.getId() != null) ? activePerson.getId() : "";
         String activePersonName = (activePerson != null && activePerson.getNameString() != null) ? activePerson.getNameString() : "";
-        String activePersonPortrait = (activePerson != null && activePerson.getPortraitSprite() != null) ? activePerson.getPortraitSprite() : "";
+        String activePersonPortrait = (activePerson != null && activePerson.getPortraitSprite() != null)
+                ? HumanPortraitBadgeController.unwrapOriginalPath(activePerson.getPortraitSprite()) : "";
+        if (activePersonPortrait == null) activePersonPortrait = "";
+        if (!SharedScreenSyncProtocol.isSafeDialogPortrait(activePersonPortrait)) {
+            log.debug("Multiplayer: omitted unsupported dialogue portrait path");
+            activePersonPortrait = "";
+        }
         String activePersonRank = (activePerson != null && activePerson.getRankId() != null) ? activePerson.getRankId() : "";
         String activePersonPost = (activePerson != null && activePerson.getPostId() != null) ? activePerson.getPostId() : "";
         String activePersonFactionId = (activePerson != null && activePerson.getFaction() != null && activePerson.getFaction().getId() != null)
                 ? activePerson.getFaction().getId() : "";
 
-        boolean showingPerson = false;
-        if (activePerson != null && dialog.getVisualPanel() != null) {
+        boolean showingPerson = displayed != null;
+        if (!showingPerson && activePerson != null && dialog.getVisualPanel() != null) {
             try {
                 showingPerson = dialog.getVisualPanel().isShowingPersonInfo(activePerson);
             } catch (RuntimeException e) {
@@ -295,10 +304,14 @@ public final class HostDialogMirrorBridge {
         }
 
         List<ScrapedOption> scrapedOptions = scrapeOptions(dialog.getOptionPanel());
+        VanillaScreenRefreshBridge.PersonVisualFlags pvFlags = displayed != null
+                ? new VanillaScreenRefreshBridge.PersonVisualFlags(true, displayed.minimalMode, displayed.withRelBar)
+                : VanillaScreenRefreshBridge.scrapePersonVisualFlags(dialog);
+        String personFingerprint = activePersonId + "|" + visualKind + "|" + activePersonName + "|"
+                + activePersonPortrait + "|" + activePersonRank + "|" + activePersonPost + "|"
+                + activePersonFactionId + "|" + pvFlags.minimalMode + "|" + pvFlags.withRelBar;
         String fingerprint = computeFingerprint(entityId, entityName, prompt, marketId,
-                activePersonId + "|" + visualKind, paragraphs, scrapedOptions);
-        VanillaScreenRefreshBridge.PersonVisualFlags pvFlags =
-                VanillaScreenRefreshBridge.scrapePersonVisualFlags(dialog);
+                personFingerprint, paragraphs, scrapedOptions);
         return new ScrapedDialog(entityId, entityName, prompt, marketId,
                 activePersonId, activePersonName, activePersonPortrait,
                 activePersonRank, activePersonPost, activePersonFactionId,

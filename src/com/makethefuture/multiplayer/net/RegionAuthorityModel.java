@@ -302,7 +302,9 @@ public final class RegionAuthorityModel {
         for (List<PlayerNode> cluster : clusters) {
             // Find incumbent authority among any previous hyperspace region whose authority is in this cluster
             String incumbent = findBestHyperspaceIncumbent(cluster);
-            String anchor = incumbent != null ? incumbent : pickDeterministicLeader(authorityCandidates(cluster));
+            List<PlayerNode> candidates = authorityCandidates(cluster);
+            String anchor = incumbent != null ? incumbent
+                    : (candidates.isEmpty() ? HOST_PEER_ID : pickDeterministicLeader(candidates));
             String rid = HYP_PREFIX + anchor;
             // Avoid rare regionId collision if two clusters somehow share an anchor
             while (nextRegions.containsKey(rid)) rid = rid + "_x";

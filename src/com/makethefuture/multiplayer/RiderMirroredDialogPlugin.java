@@ -18,7 +18,6 @@ import com.fs.starfarer.api.campaign.SectorAPI;
 import com.fs.starfarer.api.campaign.SectorEntityToken;
 import com.fs.starfarer.api.characters.PersonAPI;
 import com.fs.starfarer.api.campaign.TextPanelAPI;
-import com.fs.starfarer.api.ui.PositionAPI;
 import com.fs.starfarer.api.ui.ScrollPanelAPI;
 import com.fs.starfarer.api.ui.UIComponentAPI;
 import com.fs.starfarer.api.ui.UIPanelAPI;
@@ -63,10 +62,6 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
     private boolean sharedMarketCoreOpen = false;
     /** Tracks the last Host market-entry key auto-opened so switching to Fleet/Refit never yanks the Rider back. */
     private String autoEnteredMarketKey = "";
-    private boolean layoutCaptured = false;
-    private float originalTextHeight;
-    private float originalYOffset;
-    private float originalOptionsHeight;
     private final boolean readOnlySpectator;
 
     public RiderMirroredDialogPlugin(DialogSnapshot initialSnapshot) {
@@ -237,9 +232,7 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
                 SectorEntityToken ent = Global.getSector().getEntityById(snap.entityId);
                 if (ent instanceof PlanetAPI) {
                     dialog.getVisualPanel().showPlanetInfo((PlanetAPI) ent);
-                    if (!snap.activePersonId.isEmpty() || !snap.activePersonPortrait.isEmpty()) {
-                        updateActivePersonVisual(snap);
-                    }
+                    updateActivePersonVisual(snap);
                     return;
                 }
             } else if ("entity".equals(snap.getVisualKind()) && Global.getSector() != null && !snap.entityId.isEmpty()) {
@@ -250,9 +243,7 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
                     } else if (ent.getMarket() != null && ent.getMarket().getPlanetEntity() != null) {
                         dialog.getVisualPanel().showPlanetInfo(ent.getMarket().getPlanetEntity());
                     }
-                    if (!snap.activePersonId.isEmpty() || !snap.activePersonPortrait.isEmpty()) {
-                        updateActivePersonVisual(snap);
-                    }
+                    updateActivePersonVisual(snap);
                     return;
                 }
             }
@@ -264,42 +255,80 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
 
     private void updateActivePersonVisual(DialogSnapshot snap) {
         if (dialog == null || dialog.getVisualPanel() == null || snap == null) return;
-        if (snap.activePersonId.isEmpty() && snap.activePersonPortrait.isEmpty()) return;
-        PersonAPI person = null;
-        if (Global.getSector() != null && !snap.activePersonId.isEmpty()) {
-            person = Global.getSector().getImportantPeople().getPerson(snap.activePersonId);
-            if (person == null && !snap.marketId.isEmpty()
-                    && Global.getSector().getEconomy() != null
-                    && Global.getSector().getEconomy().getMarket(snap.marketId) != null
-                    && Global.getSector().getEconomy().getMarket(snap.marketId).getCommDirectory() != null) {
-                com.fs.starfarer.api.campaign.CommDirectoryEntryAPI entry =
-                        Global.getSector().getEconomy().getMarket(snap.marketId)
-                                .getCommDirectory().getEntryForPerson(snap.activePersonId);
-                if (entry != null && entry.getEntryData() instanceof PersonAPI) {
-                    person = (PersonAPI) entry.getEntryData();
+        if (snap.activePersonId.isEmpty() && snap.activePersonPortrait.isEmpty()
+                && snap.activePersonName.isEmpty()) return;
+        if (!SharedScreenSyncProtocol.isSafeDialogPortrait(snap.activePersonPortrait)) {
+            Global.getLogger(RiderMirroredDialogPlugin.class).warn(
+                    "Multiplayer: rejected invalid mirrored dialogue portrait");
+            return;
+        }
+        SectorAPI sector = Global.getSector();
+        PersonAPI local = null;
+        if (sector != null && !snap.activePersonId.isEmpty()) {
+            if (sector.getImportantPeople() != null) {
+                local = sector.getImportantPeople().getPerson(snap.activePersonId);
+            }
+            if (local == null && !snap.marketId.isEmpty() && sector.getEconomy() != null) {
+                MarketAPI market = sector.getEconomy().getMarket(snap.marketId);
+                if (market != null && market.getCommDirectory() != null) {
+                    com.fs.starfarer.api.campaign.CommDirectoryEntryAPI entry =
+                            market.getCommDirectory().getEntryForPerson(snap.activePersonId);
+                    if (entry != null && entry.getEntryData() instanceof PersonAPI) {
+                        local = (PersonAPI) entry.getEntryData();
+                    }
                 }
             }
         }
-        if (person == null && Global.getFactory() != null && !snap.activePersonPortrait.isEmpty()) {
+
+        String factionId = snap.getActivePersonFactionId();
+        if (!factionId.isEmpty() && sector != null && sector.getFaction(factionId) == null) {
+            Global.getLogger(RiderMirroredDialogPlugin.class).warn(
+                    "Multiplayer: mirrored dialogue references an unknown faction");
+            factionId = "";
+        }
+
+        PersonAPI person = null;
+        if (local != null && matchesHostPerson(local, snap, factionId)) {
+            person = local;
+        } else if (Global.getFactory() != null) {
+            // Use a detached display person: the Host controls the mirrored visual,
+            // and a remote snapshot must never rewrite the Rider's campaign characters.
             person = Global.getFactory().createPerson();
-            if (!snap.activePersonName.isEmpty()) {
-                person.getName().setFirst(snap.activePersonName);
-                person.getName().setLast("");
-            }
-            person.setPortraitSprite(snap.activePersonPortrait);
-            if (!snap.getActivePersonRank().isEmpty()) {
-                person.setRankId(snap.getActivePersonRank());
-            }
-            if (!snap.getActivePersonPost().isEmpty()) {
-                person.setPostId(snap.getActivePersonPost());
-            }
-            if (!snap.getActivePersonFactionId().isEmpty()) {
-                person.setFaction(snap.getActivePersonFactionId());
+            if (person != null) {
+                com.fs.starfarer.api.characters.FullName.Gender gender =
+                        local != null && local.getGender() != null ? local.getGender()
+                                : com.fs.starfarer.api.characters.FullName.Gender.ANY;
+                person.setName(new com.fs.starfarer.api.characters.FullName(snap.activePersonName, "", gender));
+                person.setPortraitSprite(snap.activePersonPortrait);
+                person.setRankId(snap.getActivePersonRank().isEmpty() ? null : snap.getActivePersonRank());
+                person.setPostId(snap.getActivePersonPost().isEmpty() ? null : snap.getActivePersonPost());
+                if (!factionId.isEmpty()) {
+                    person.setFaction(factionId);
+                } else if (local != null && local.getFaction() != null && local.getFaction().getId() != null) {
+                    person.setFaction(local.getFaction().getId());
+                }
+                if (local != null && local.getRelToPlayer() != null && person.getRelToPlayer() != null) {
+                    person.getRelToPlayer().setRel(local.getRelToPlayer().getRel());
+                }
             }
         }
         if (person != null) {
             dialog.getVisualPanel().showPersonInfo(person, snap.isPersonMinimalMode(), snap.isPersonWithRelBar());
         }
+    }
+
+    private static String nz(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static boolean matchesHostPerson(PersonAPI local, DialogSnapshot snap, String factionId) {
+        String localFaction = local.getFaction() != null ? nz(local.getFaction().getId()) : "";
+        return nz(local.getNameString()).equals(snap.activePersonName)
+                && nz(HumanPortraitBadgeController.unwrapOriginalPath(local.getPortraitSprite()))
+                        .equals(snap.activePersonPortrait)
+                && nz(local.getRankId()).equals(snap.getActivePersonRank())
+                && nz(local.getPostId()).equals(snap.getActivePersonPost())
+                && (factionId.isEmpty() || localFaction.equals(factionId));
     }
 
     /** Replays scraped inline highlight spans and colors onto a mirrored Rider TextPanelAPI LabelAPI. */
@@ -393,6 +422,12 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
     public boolean openSharedMarketScreen(SectorAPI sector, String marketId, String submarketId) {
         if (dialog == null || dialog.getVisualPanel() == null || sector == null) return false;
         if (LiveCombatGame.isLaunchOrCombatJoinActive()) return false;
+        if (readOnlySpectator || currentSnapshot == null || !currentSnapshot.offersMarketInteraction()
+                || marketId == null || !marketId.equals(currentSnapshot.marketId)) {
+            org.apache.log4j.Logger.getLogger(RiderMirroredDialogPlugin.class).warn(
+                    "Multiplayer [SECURITY]: rejected market open outside an available Host market dialogue");
+            return false;
+        }
 
         SectorEntityToken marketEntity = resolveMarketEntity(sector, marketId);
         if (marketEntity == null) return false;
@@ -439,11 +474,6 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         baseOptionLabels.clear();
 
         updateDialogVisual(snap);
-        if (!snap.activePersonName.isEmpty()) {
-            text.addPara(snap.activePersonName, safeHighlightColor());
-        } else if (!snap.entityName.isEmpty()) {
-            text.addPara(snap.entityName, safeHighlightColor());
-        }
         List<Integer> pColors = snap.getParagraphColors();
         List<List<ParagraphHighlight>> pHighlights = snap.getParagraphHighlights();
         for (int i = 0; i < snap.paragraphs.size(); i++) {
@@ -458,21 +488,14 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
                 applyParagraphHighlights(lbl, para, pHighlights.get(i));
             }
         }
-        if (readOnlySpectator) {
-            text.addPara("Spectating (Read-Only) - watching the Host's conversation. Press Esc to step out.",
-                    safeGrayColor());
-        } else {
-            text.addPara("Click an option below to suggest it to the Host. The Host makes the final choice.",
-                    safeGrayColor());
-        }
+        dialog.setPromptText(snap.prompt);
 
-        String prompt = readOnlySpectator
-                ? "Spectating (Read-Only)"
-                : (snap.prompt.isEmpty() ? "Suggest a response to the Host" : snap.prompt);
-        dialog.setPromptText(prompt);
-
+        int optionIndex = 0;
         for (DialogOption opt : snap.options) {
-            if (opt.id.isEmpty()) continue;
+            if (optionIndex++ >= SharedScreenSyncProtocol.MAX_OPTIONS) break;
+            if (opt == null || opt.id.isEmpty()
+                    || OPTION_CLOSE_TEMPORARILY.equals(opt.id)
+                    || OPTION_OPEN_SHARED_MARKET.equals(opt.id)) continue;
             baseOptionLabels.put(opt.id, opt.baseLabel);
             String tag = activeSuggestionTags.get(opt.id);
             String label = (tag == null || tag.isEmpty()) ? opt.baseLabel : (opt.baseLabel + " [" + tag + "]");
@@ -504,7 +527,7 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         int rendered = baseOptionLabels.size();
         // Keep the mod-added station market entry option clearly tagged at the bottom so Riders
         // can enter the station market before the Host enters it or finishes the dialogue.
-        if (!readOnlySpectator && snap.hasMarket()) {
+        if (!readOnlySpectator && snap.offersMarketInteraction()) {
             opts.addOption("[Multiplayer] Open Station Market", OPTION_OPEN_SHARED_MARKET,
                     safeHighlightColor(),
                     "Opens this station's live shared market screen alongside the Host and other riders.");
@@ -512,15 +535,14 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         }
         // Vanilla stores the Escape callback without rendering an option row.
         dialog.setOptionOnEscape("", OPTION_CLOSE_TEMPORARILY);
-        fitOptionsAboveBottomBar(opts, rendered);
+        syncNativeOptionScrolling(opts, rendered);
     }
 
     /**
-     * Vanilla fixes the option scroller's height when the dialogue is created.
-     * Shorten the centered text panel while keeping its top edge fixed, and give
-     * the freed space to the option scroller so every option stays above the bottom bar.
+     * Vanilla creates a fixed-height option scroller below the text and prompt.
+     * Keep that layout and let the native scroller handle lists longer than its viewport.
      */
-    private void fitOptionsAboveBottomBar(OptionPanelAPI opts, int rendered) {
+    private void syncNativeOptionScrolling(OptionPanelAPI opts, int rendered) {
         if (!(opts instanceof UIComponentAPI)) return;
         UIComponentAPI options = (UIComponentAPI) opts;
         UIPanelAPI parent = options.getParent();
@@ -529,44 +551,21 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
             parent = parent.getParent();
         }
         if (!(parent instanceof ScrollPanelAPI)) return;
-        PositionAPI scroller = parent.getPosition();
-        if (scroller == null) return;
-        if (!layoutCaptured) {
-            originalTextHeight = dialog.getTextHeight();
-            originalYOffset = dialog.getYOffset();
-            originalOptionsHeight = scroller.getHeight();
-            layoutCaptured = true;
+        ScrollPanelAPI scroller = (ScrollPanelAPI) parent;
+        float contentHeight = options.getHeight();
+        if (!(contentHeight > 0f) || Float.isInfinite(contentHeight)) {
+            contentHeight = rendered * 29f;
         }
-        float rowHeight = 29f;
-        float needed = rendered * rowHeight;
-        for (Object child : options instanceof UIPanelAPI
-                ? ((UIPanelAPI) options).getChildrenCopy2() : java.util.Collections.<UIComponentAPI>emptyList()) {
-            if (child instanceof com.fs.starfarer.api.ui.ButtonAPI) {
-                float h = ((UIComponentAPI) child).getHeight();
-                if (h > rowHeight) rowHeight = h;
-            }
+        float contentWidth = options.getWidth();
+        if (!(contentWidth > 0f) || Float.isInfinite(contentWidth)) {
+            contentWidth = 800f;
         }
-        needed = Math.max(needed, rendered * rowHeight);
-        if (options.getHeight() > needed) needed = options.getHeight();
-
-        float extra = Math.max(0f, needed - originalOptionsHeight);
-        float screenHeight = Global.getSettings() != null ? Global.getSettings().getScreenHeight() : 0f;
-        float minTextHeight = screenHeight > 0f ? Math.min(originalTextHeight, Math.max(100f, screenHeight * 0.15f))
-                : Math.min(originalTextHeight, 100f);
-        extra = Math.min(extra, Math.max(0f, originalTextHeight - minTextHeight));
-
-        dialog.setTextHeight(originalTextHeight - extra);
-        dialog.setYOffset(originalYOffset + extra / 2f);
-        scroller.setHeight(originalOptionsHeight + extra);
-        scroller.recompute();
+        scroller.setContentSize(contentWidth, contentHeight);
+        scroller.resetOffset();
     }
 
     private static Color safeHighlightColor() {
         return Global.getSettings() != null ? Misc.getHighlightColor() : new Color(255, 210, 100);
-    }
-
-    private static Color safeGrayColor() {
-        return Global.getSettings() != null ? Misc.getGrayColor() : new Color(170, 175, 185);
     }
 
     public boolean isCommDirectoryOpen() {
@@ -597,6 +596,7 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
             return;
         }
         if (OPTION_OPEN_SHARED_MARKET.equals(optId)) {
+            if (!currentSnapshot.offersMarketInteraction()) return;
             openSharedMarketScreen(Global.getSector(), currentSnapshot.marketId, currentSnapshot.activeSubmarketId);
             return;
         }

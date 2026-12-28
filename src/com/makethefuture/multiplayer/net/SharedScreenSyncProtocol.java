@@ -37,7 +37,94 @@ public final class SharedScreenSyncProtocol {
     public static final int MAX_TX_QTY = 100_000;
     public static final int MAX_LABEL_LEN = 24;
     public static final int MAX_PARAGRAPHS = 40;
-    public static final int MAX_OPTIONS = 24;
+    /** Bounded capacity for native scrollable dialogue options. */
+    public static final int MAX_OPTIONS = 128;
+    public static final int MAX_OPTION_LABEL_CHARS = 2048;
+    public static final int MAX_OPTION_TOOLTIP_CHARS = 16384;
+
+    /** Accepts only relative image assets under the game's graphics directory. */
+    public static boolean isSafeDialogPortrait(String path) {
+        if (path == null || path.isEmpty()) return true;
+        if (path.length() > 256 || !path.startsWith("graphics/") || path.contains("..")
+                || path.contains("//") || !path.equals(path.trim())) return false;
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (Character.isISOControl(c) || c == (char) 92 || c == ':' || c == '%' || c == '?' || c == '#') return false;
+        }
+        for (String part : path.split("/", -1)) {
+            if (part.isEmpty() || ".".equals(part)) return false;
+        }
+        String lower = path.toLowerCase(java.util.Locale.ROOT);
+        return lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp");
+    }
+
+    private static boolean boundedDialogText(String value, int max) {
+        if (value.length() > max) return false;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (Character.isISOControl(c) || Character.getType(c) == Character.FORMAT) return false;
+        }
+        return true;
+    }
+
+    private static boolean validDialogMetadataId(String value) {
+        if (value.length() > 128) return false;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (!Character.isLetterOrDigit(c) && c != '_' && c != '-' && c != '.') return false;
+        }
+        return !value.contains("..");
+    }
+
+    private static boolean validDialogCount(MultiplayerMessage m, String key, int max) {
+        String v = m.get(key);
+        if (v == null) return true;
+        if (v.isEmpty() || v.length() > 4) return false;
+        for (int i = 0; i < v.length(); i++) {
+            if (v.charAt(i) < '0' || v.charAt(i) > '9') return false;
+        }
+        return Integer.parseInt(v) <= max;
+    }
+
+    private static boolean validDialogFlag(MultiplayerMessage m, String key) {
+        String v = m.get(key);
+        return v == null || "0".equals(v) || "1".equals(v);
+    }
+
+    /** Validates untrusted dialogue payloads before allocating or rendering any UI state. */
+    private static boolean isValidDialogPayload(MultiplayerMessage m) {
+        if (!validDialogCount(m, "oCount", MAX_OPTIONS)
+                || !validDialogCount(m, "cdCount", MAX_COMM_DIR_ENTRIES)) return false;
+        int count = m.getInt("oCount", 0);
+        Set<String> ids = new HashSet<String>();
+        for (int i = 0; i < count; i++) {
+            String id = m.get("oi" + i, "").trim();
+            if (!boundedDialogText(id, 256)
+                    || m.get("ol" + i, "").length() > MAX_OPTION_LABEL_CHARS
+                    || m.get("ot" + i, "").length() > MAX_OPTION_TOOLTIP_CHARS) return false;
+            if (id.startsWith("__mp_mirror_")) return false;
+            if (!id.isEmpty() && !ids.add(id)) return false;
+        }
+        int cd = m.getInt("cdCount", 0);
+        for (int i = 0; i < cd; i++) {
+            if (!isSafeDialogPortrait(m.get("cdPt" + i, ""))) return false;
+        }
+        String id = m.get("apId", "");
+        String name = m.get("apName", "");
+        String portrait = m.get("apPort", "");
+        if (!boundedDialogText(id, 256) || !boundedDialogText(name, 256)
+                || !isSafeDialogPortrait(portrait)) return false;
+        for (String key : new String[] {"apRank", "apPost", "apFac"}) {
+            if (!validDialogMetadataId(m.get(key, ""))) return false;
+        }
+        if (!validDialogFlag(m, "apMin") || !validDialogFlag(m, "apRel")) return false;
+        boolean identified = !id.trim().isEmpty() || !name.trim().isEmpty() || !portrait.isEmpty();
+        if (!identified) {
+            if ("person".equals(m.get("vk", "")) || !m.get("apRank", "").isEmpty()
+                    || !m.get("apPost", "").isEmpty() || !m.get("apFac", "").isEmpty()) return false;
+        }
+        return true;
+    }
 
     private SharedScreenSyncProtocol() {}
 
@@ -918,6 +1005,43 @@ public final class SharedScreenSyncProtocol {
         return new VoteHighlightPlan(mask, colorIdx, voters, hasShortcut);
     }
 
+    /**
+     * Pure: computes a shortcut-only highlight plan (leading "1.".. "9." and trailing "[Esc]")
+     * for clearing voter tags without stripping vanilla shortcut color highlights.
+     */
+    public static VoteHighlightPlan computeShortcutOnlyHighlightPlan(String renderedText) {
+        if (renderedText == null || renderedText.isEmpty()) return null;
+        String clean = renderedText.replace("\n", "");
+        boolean[] mask = new boolean[clean.length()];
+        int[] colorIdx = new int[clean.length()];
+        boolean hasShortcut = false;
+
+        int dotIdx = clean.indexOf(". ");
+        if (dotIdx > 0 && dotIdx <= 2) {
+            boolean allDigits = true;
+            for (int i = 0; i < dotIdx; i++) {
+                if (!Character.isDigit(clean.charAt(i))) { allDigits = false; break; }
+            }
+            if (allDigits) {
+                for (int i = 0; i <= dotIdx; i++) {
+                    mask[i] = true;
+                    colorIdx[i] = 0;
+                }
+                hasShortcut = true;
+            }
+        }
+        int escStart = clean.lastIndexOf(" [");
+        int escEnd = escStart >= 0 ? clean.indexOf(']', escStart + 2) : -1;
+        if (escStart >= 0 && escEnd == clean.length() - 1 && escEnd > escStart + 2) {
+            for (int i = escStart + 2; i < escEnd; i++) {
+                mask[i] = true;
+                colorIdx[i] = 0;
+            }
+            hasShortcut = true;
+        }
+        return hasShortcut ? new VoteHighlightPlan(mask, colorIdx, Collections.<VoterEntry>emptyList(), true) : null;
+    }
+
     public static final class CommDirEntrySnapshot {
         public final String personId;
         public final String name;
@@ -1153,6 +1277,47 @@ public final class SharedScreenSyncProtocol {
             return !marketId.isEmpty() && !activeSubmarketId.isEmpty();
         }
 
+        /** True only when the current Host dialogue offers trading or the Host has the market open. */
+        public boolean offersMarketInteraction() {
+            if (!active || !hasMarket()) return false;
+            if (isMarketScreenOpen()) return true;
+            if (commDirOpen || options == null) return false;
+            for (DialogOption o : options) {
+                if (isMarketTradeOption(o)) return true;
+            }
+            return false;
+        }
+
+        public static boolean isMarketTradeOption(DialogOption o) {
+            if (o == null || !o.enabled || o.storyPoint || o.id.isEmpty()) return false;
+            String label = o.baseLabel.trim().replaceFirst("^[0-9]+[.] +", "");
+            String lower = label.toLowerCase(java.util.Locale.ROOT);
+            // Vanilla reuses marketOpenCoreUI when the port refuses trade.
+            if (lower.equals("view colony info")) return false;
+            switch (o.id) {
+                case "marketOpenCoreUI":
+                case "marketOpenCargo":
+                case "marketOpenFleet":
+                case "marketTradeCargo":
+                case "marketTradeShips":
+                case "OPEN_MARKET":
+                    return true;
+                default:
+                    break;
+            }
+            // Modded dialogue plugins can use their own option data for the same vanilla action.
+            return lower.equals("open the market")
+                    || lower.equals("open market")
+                    || lower.equals("open the black market")
+                    || lower.equals("open black market")
+                    || lower.equals("access the market")
+                    || lower.equals("access the black market")
+                    || lower.equals("trade goods or hire crew [i], buy or sell ships [f], or refit [r]")
+                    || lower.equals("trade goods or hire crew, buy or sell ships, or refit")
+                    || lower.equals("trade goods or hire crew")
+                    || lower.equals("transfer goods or ships");
+        }
+
         public MultiplayerMessage toMessage() {
             MultiplayerMessage m = new MultiplayerMessage(DIALOG_MIRROR_STATE);
             m.put("epoch", Integer.toString(epoch));
@@ -1203,6 +1368,7 @@ public final class SharedScreenSyncProtocol {
             m.put("oCount", Integer.toString(oCount));
             for (int i = 0; i < oCount; i++) {
                 DialogOption opt = options.get(i);
+                if (opt == null) continue;
                 m.put("oi" + i, opt.id);
                 m.put("ol" + i, opt.baseLabel);
                 m.put("oe" + i, opt.enabled ? "1" : "0");
@@ -1214,7 +1380,7 @@ public final class SharedScreenSyncProtocol {
         }
 
         public static DialogSnapshot fromMessage(MultiplayerMessage m) {
-            if (m == null) return null;
+            if (m == null || !isValidDialogPayload(m)) return null;
             int epoch = m.getInt("epoch", 0);
             boolean active = m.getInt("active", 0) != 0;
             int pCount = Math.max(0, Math.min(MAX_PARAGRAPHS, m.getInt("pCount", 0)));
@@ -1349,11 +1515,13 @@ public final class SharedScreenSyncProtocol {
             String mId = marketId == null ? "" : marketId.trim();
             String sId = activeSubmarketId == null ? "" : activeSubmarketId.trim();
             if (mId.equals(snapshot.marketId) && sId.equals(snapshot.activeSubmarketId)) return false;
+            DialogSnapshot previousSnapshot = snapshot;
             snapshot = new DialogSnapshot(snapshot.epoch, true, snapshot.entityId, snapshot.entityName,
                     snapshot.prompt, snapshot.npcDialogHold, snapshot.paragraphs, snapshot.options, mId, sId,
                     snapshot.activePersonId, snapshot.activePersonName, snapshot.activePersonPortrait,
                     snapshot.commDirOpen, snapshot.commDirEntries);
             snapshot.dialogSessionId = dialogSessionId;
+            copySnapshotMetadata(previousSnapshot, snapshot);
             return true;
         }
 
@@ -1383,13 +1551,22 @@ public final class SharedScreenSyncProtocol {
                     it.remove();
                 }
             }
+            DialogSnapshot previousSnapshot = snapshot;
             snapshot = new DialogSnapshot(snapshot.epoch, true, snapshot.entityId, snapshot.entityName,
                     snapshot.prompt, snapshot.npcDialogHold, snapshot.paragraphs, snapshot.options,
                     snapshot.marketId, snapshot.activeSubmarketId,
                     snapshot.activePersonId, snapshot.activePersonName, snapshot.activePersonPortrait,
                     commDirOpen, list);
             snapshot.dialogSessionId = dialogSessionId;
+            copySnapshotMetadata(previousSnapshot, snapshot);
             return true;
+        }
+
+        private static void copySnapshotMetadata(DialogSnapshot from, DialogSnapshot to) {
+            to.setVisualMetadata(from.getVisualKind(), from.getParagraphColors());
+            to.setParagraphHighlights(from.getParagraphHighlights());
+            to.setActivePersonMeta(from.getActivePersonRank(), from.getActivePersonPost(), from.getActivePersonFactionId());
+            to.setPersonDisplayFlags(from.isPersonMinimalMode(), from.isPersonWithRelBar());
         }
 
         private static boolean sameCommDirEntries(List<CommDirEntrySnapshot> a, List<CommDirEntrySnapshot> b) {

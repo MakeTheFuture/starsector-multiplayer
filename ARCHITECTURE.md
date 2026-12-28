@@ -261,10 +261,21 @@ combat dialog such as deployment is open) and holds combat speed at 1.0 under th
 
 ## Economy, Colonies and Campaign Progress
 
-- **Market economy (`MarketEconomySyncController`):** a transient `ColonyInteractionListener` captures buys and sells
-  (`MKT_TX`, deduplicated by `TxDedupGuard`) of commodities, weapons, fighter wings, special items and ships, skipping
-  private free-transfer storage. Remote removals are clamped at 0, and stock is generated only if it was never created
-  locally, so restocking is not re-run on top of a remote trade. Personal colony storage stays private per player.
+- **Market economy (`MarketEconomySyncController`, `MarketStockSync`):** the Host owns the stock of shared trade
+  submarkets on markets registered with the economy, including open, black and military markets. When a guest opens
+  a trade, fleet or refit screen, vanilla updates the submarket and the guest restores the last Host snapshot and sends
+  `MKT_STOCK_REQ`. The Host runs vanilla's restock and sends the complete submarket contents in bounded `MKT_STOCK`
+  chunks: commodities, weapons, fighter wings, special items, ships with their fittings, and restock timers. Guests
+  validate the whole snapshot before replacing the submarket, reject stale revisions, and restore the Host's stock if
+  their local game restocks independently.
+- **Market trades:** Own-Fleet guests send buys and sells only to the Host (`MKT_TX`). The Host checks the authenticated
+  sender, sequence, quantities and available stock, then applies the entire trade or rejects it. Ride-Along trades use
+  the Host's atomic trade arbitrator. The Host publishes a new snapshot after trades and checks recently opened markets
+  once per second for other Host-side changes. Spectators cannot trade or request stock.
+- **Storage:** personal storage at NPC markets stays private to each player. Player-owned colony storage is a shared
+  vault synchronized with `MKT_VAULT` and the colony-storage `STOCK_SYNC` / `STOCK_DELTA` messages. The Host sends its
+  storage changes to Ride-Along players through rider-only `MKT_TX` messages. Player-to-player trade markets are temporary
+  and are not part of market stock snapshots.
 - **Colonies (`MKT_COLONY`, `ColonyDiffTracker`):** founding, decivilization, ownership, size, Free Port, immigration
   settings, administrators, stability, market conditions, and full industry lists (building/upgrading/disrupted, AI
   cores, special items, improvements), with echo suppression and last-writer-wins conflict resolution. A newly colonized

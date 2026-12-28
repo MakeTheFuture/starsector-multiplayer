@@ -436,6 +436,69 @@ public final class VanillaScreenRefreshBridge {
         }
     }
 
+    /** The primary speaker actually displayed by vanilla's VisualPanelAPI. */
+    public static final class DisplayedPerson {
+        public final PersonAPI person;
+        public final boolean minimalMode;
+        public final boolean withRelBar;
+
+        DisplayedPerson(PersonAPI person, boolean minimalMode, boolean withRelBar) {
+            this.person = person;
+            this.minimalMode = minimalMode;
+            this.withRelBar = withRelBar;
+        }
+    }
+
+    public static DisplayedPerson scrapeDisplayedPerson(InteractionDialogAPI dialog) {
+        if (dialog == null) return null;
+        Object visual = dialog.getVisualPanel();
+        DisplayedPerson found = findDisplayedPerson(visual != null ? visual : dialog, 0);
+        if (found == null && visual != null && visual != dialog) {
+            found = findDisplayedPerson(dialog, 0);
+        }
+        return found;
+    }
+
+    private static DisplayedPerson findDisplayedPerson(Object node, int depth) {
+        if (node == null || depth > 4) return null;
+        Class<?> cls = node.getClass();
+        if ("com.fs.starfarer.ui.newui.V".equals(cls.getName())) return null;
+        try {
+            MethodHandle min = PUBLIC_LOOKUP.findVirtual(cls, "isMinimalMode", MethodType.methodType(boolean.class));
+            MethodHandle rel = PUBLIC_LOOKUP.findVirtual(cls, "isWithRelBar", MethodType.methodType(boolean.class));
+            Class<?> personType = PersonAPI.class;
+            boolean nativePanel = "com.fs.starfarer.ui.newui.intsuper".equals(cls.getName());
+            if (nativePanel) {
+                personType = loadVanilla(node, "com.fs.starfarer.rpg.Person");
+            }
+            if (personType == null) return null;
+            MethodHandle getPerson = PUBLIC_LOOKUP.findVirtual(cls, "getPerson", MethodType.methodType(personType));
+            if (nativePanel && isDialogFadingOrFadedOut(node)) return null;
+            Object person = getPerson.invoke(node);
+            if (!(person instanceof PersonAPI)) return null;
+            return new DisplayedPerson((PersonAPI) person, (Boolean) min.invoke(node), (Boolean) rel.invoke(node));
+        } catch (NoSuchMethodException | IllegalAccessException ex) {
+            // Not a person panel; inspect its children.
+        } catch (Throwable ex) { // THROWABLE-EXEMPT: MethodHandle.invoke declares Throwable
+            if (ex instanceof Error) throw (Error) ex;
+            log.debug("Multiplayer: displayed person probe skipped: " + ex);
+            return null;
+        }
+        Object children = invokeZeroArg(node, "getChildrenCopy");
+        if (!(children instanceof List<?>) && node instanceof UIPanelAPI) {
+            children = ((UIPanelAPI) node).getChildrenCopy2();
+        }
+        if (children instanceof List<?>) {
+            List<?> list = (List<?>) children;
+            // Vanilla appends the replacement visual after the previous, fading visual.
+            for (int i = list.size() - 1; i >= 0; i--) {
+                DisplayedPerson found = findDisplayedPerson(list.get(i), depth + 1);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
     /** Dynamically probes the dialog's visual panel children for vanilla PersonInfo flags (public MethodHandles only). */
     public static PersonVisualFlags scrapePersonVisualFlags(InteractionDialogAPI dialog) {
         if (dialog == null) return new PersonVisualFlags(false, false, true);
@@ -1261,7 +1324,9 @@ public final class VanillaScreenRefreshBridge {
                 String factionId = p.getFaction() != null && p.getFaction().getId() != null ? p.getFaction().getId() : "";
                 String factionName = p.getFaction() != null && p.getFaction().getDisplayName() != null
                         ? p.getFaction().getDisplayName() : "";
-                String portrait = p.getPortraitSprite() != null ? p.getPortraitSprite() : "";
+                String portrait = p.getPortraitSprite() != null
+                        ? HumanPortraitBadgeController.unwrapOriginalPath(p.getPortraitSprite()) : "";
+                if (portrait == null || !SharedScreenSyncProtocol.isSafeDialogPortrait(portrait)) portrait = "";
                 boolean important = p.getImportance() != null
                         && p.getImportance() != com.fs.starfarer.api.campaign.PersonImportance.VERY_LOW
                         && p.getImportance() != com.fs.starfarer.api.campaign.PersonImportance.LOW;
