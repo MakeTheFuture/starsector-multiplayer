@@ -32,6 +32,8 @@ Browse public games, join a friend's game with a room code, or connect directly 
 - **Mixed lobbies — play your way together:** in the same room, some players can fly their own independent fleets while others ride aboard the Host's fleet as co-pilots.
 - **Fly together:** see every other player's fleet moving in real time, right-click a teammate's fleet in open space to follow them across star systems and hyperspace, and spot them on the sector map. When the lead fleet turns **Sustained Burn** on or off, every following fleet matches it automatically.
 - **Same world:** NPC fleets, derelicts, stations, markets, colonies, surveys, contacts and missions stay in step for everyone.
+- **Storyline:** the Host leads the storyline and Galatia Academy jobs, including Sebestyen's repeatable jobs. When the Host starts one, everyone sees a notice in the campaign feed and multiplayer chat. Players with their own fleets can follow its progress in a read-only Intel card and take their own personal contracts. The Host receives the storyline mission's credit reward.
+- **Shared story unlocks:** when the Host unlocks Gates, scans Gate destinations, or gains storyline abilities such as Transverse Jump, every player gains that access or ability. The Janus Device and unique ships remain single objects and are not copied or lent to other players.
 - **Shared time:** hold Shift to ask for 2x speed, or press Space to ask for a pause. It happens once everyone agrees.
 - **Shared Radar:** your teammates' sensors reveal contacts for you.
 - **Raids and bombardments:** when someone raids a colony or bombards a planet, other players in the same star system see the effect on the campaign map.

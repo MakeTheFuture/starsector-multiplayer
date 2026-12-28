@@ -36,6 +36,10 @@ public final class SharedMissionIntelPlugin extends BaseIntelPlugin {
     public void update(MissionRecord r) { if (r != null) this.record = r; }
     public void markRemoved() { this.removed = true; }
 
+    public boolean isReadOnlyStoryline() {
+        return record != null && record.scope == com.makethefuture.multiplayer.net.SharedMissionProtocol.MissionScope.STORYLINE_GLOBAL;
+    }
+
     @Override public boolean isDone() { return removed; }
     @Override public boolean shouldRemoveIntel() { return removed; }
     @Override public boolean runWhilePaused() { return true; }
@@ -64,7 +68,9 @@ public final class SharedMissionIntelPlugin extends BaseIntelPlugin {
             if (!record.targetName.isEmpty()) {
                 info.addPara("Location: " + record.targetName, Misc.getGrayColor(), 2f);
             }
-            if (record.rewardCredits > 0L) {
+            if (isReadOnlyStoryline()) {
+                info.addPara("Current stage: " + record.stage, Misc.getGrayColor(), 2f);
+            } else if (record.rewardCredits > 0L) {
                 info.addPara("Reward: " + Misc.getDGSCredits(record.rewardCredits), Misc.getHighlightColor(), 2f);
             }
         }
@@ -75,6 +81,22 @@ public final class SharedMissionIntelPlugin extends BaseIntelPlugin {
     public void createSmallDescription(TooltipMakerAPI info, float width, float height) {
         if (record == null) return;
         float opad = 10f;
+        if (isReadOnlyStoryline()) {
+            info.addPara(record.ownerName + " is leading this storyline mission.", Misc.getHighlightColor(), opad);
+            bullet(info);
+            info.addPara("Current stage: " + record.stage, Misc.getTextColor(), 3f);
+            if (!record.targetName.isEmpty()) {
+                info.addPara("Target area: " + record.targetName, Misc.getTextColor(), 3f);
+            }
+            if (record.daysLeft >= 0) {
+                info.addPara("Time remaining: " + record.daysLeft + (record.daysLeft == 1 ? " day" : " days"),
+                        Misc.getGrayColor(), 3f);
+            }
+            unindent(info);
+            info.addPara("This entry is read-only. The Host carries out the mission and receives its rewards.",
+                    Misc.getGrayColor(), opad);
+            return;
+        }
         info.addPara("Active shared " + (record.bounty ? "bounty" : "mission") + " led by " + record.ownerName + ".",
                 Misc.getHighlightColor(), opad);
         if (!record.summary.isEmpty()) {
@@ -122,6 +144,7 @@ public final class SharedMissionIntelPlugin extends BaseIntelPlugin {
         Set<String> tags = new LinkedHashSet<String>();
         tags.add("Accepted");
         tags.add(record != null && record.bounty ? "Bounties" : "Missions");
+        if (isReadOnlyStoryline()) tags.add(com.fs.starfarer.api.impl.campaign.ids.Tags.INTEL_STORY);
         return tags;
     }
 

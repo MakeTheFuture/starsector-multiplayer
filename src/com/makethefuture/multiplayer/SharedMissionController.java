@@ -83,6 +83,11 @@ public final class SharedMissionController {
     private String lastLocalMissionItemsSig = "";
     private boolean dialogWasOpen = false;
 
+    private final StoryUnlockSync unlockSync = new StoryUnlockSync();
+    private final Set<String> announcedStoryMissions = new HashSet<String>();
+    private final Set<String> receivedStoryNotices = new java.util.LinkedHashSet<String>();
+    private final java.util.ArrayDeque<Long> storyNoticeTimes = new java.util.ArrayDeque<Long>();
+
     private long lastPollMs = 0L;
     private boolean wasLinked = false;
     private boolean saving = false;
@@ -101,6 +106,7 @@ public final class SharedMissionController {
         ownedSignatures.clear();
         ownedContactSignatures.clear();
         lastLocalMissionItemsSig = "";
+        unlockSync.requestSnapshot();
         lastPollMs = 0L;
     }
 
@@ -138,6 +144,11 @@ public final class SharedMissionController {
         dialogWasOpen = false;
         lastPollMs = 0L;
         wasLinked = false;
+        unlockSync.reset();
+        announcedStoryMissions.clear();
+        receivedStoryNotices.clear();
+        storyNoticeTimes.clear();
+        StoryMissionGuard.bind(null);
     }
 
     /** Called by MultiplayerSession when a remote peer disconnects so their missions are cleaned up cleanly. */
@@ -172,7 +183,8 @@ public final class SharedMissionController {
         String myId = session.getMyPeerId();
         String myName = MultiplayerSession.localPlayerDisplayName();
         for (MissionRecord r : state.listRemote()) {
-            if (targetLocId.equals(r.targetLocId) && !myId.equals(r.ownerPeerId)) {
+            if (r.scope != SharedMissionProtocol.MissionScope.STORYLINE_GLOBAL
+                    && targetLocId.equals(r.targetLocId) && !myId.equals(r.ownerPeerId)) {
                 session.send(SharedMissionProtocol.completeRequest(
                         r.missionId, r.ownerPeerId, myId, myName, targetLocId, detail));
             }
@@ -182,6 +194,7 @@ public final class SharedMissionController {
     public void advance(SectorAPI sector, MultiplayerSession session) {
         if (sector == null || session == null) return;
         boolean linked = session.isLinked();
+        StoryMissionGuard.bind(linked ? session : null);
         if (!linked) {
             session.drainMissionUpdates();
             if (wasLinked) {
@@ -210,6 +223,13 @@ public final class SharedMissionController {
             lastPollMs = now;
             pollOwnedMissions(sector, session);
             pollLocalMissionItems(sector, session);
+            if (session.isHostSide()) {
+                try {
+                    unlockSync.poll(sector, session);
+                } catch (RuntimeException e) {
+                    log.warn("Multiplayer: error polling story unlocks", e);
+                }
+            }
         }
     }
 
@@ -231,6 +251,27 @@ public final class SharedMissionController {
             log.warn("Multiplayer: rejected mission message without authenticated guest sender");
             return;
         }
+        if (SharedMissionProtocol.isHostOnlyStoryMessage(type)) {
+            if (!senderIsHost) {
+                log.warn("Multiplayer: rejected " + type + " from non-Host sender");
+                return;
+            }
+            if (SharedMissionProtocol.MISSION_UNLOCKS.equals(type)) {
+                StoryUnlockSync.receive(sector, session, m, senderIsHost);
+            } else {
+                String mid = m.get("mid", "");
+                if (receivedStoryNotices.contains(mid)) return;
+                if (receivedStoryNotices.size() >= 1024) {
+                    java.util.Iterator<String> it = receivedStoryNotices.iterator();
+                    it.next();
+                    it.remove();
+                }
+                receivedStoryNotices.add(mid);
+                showStoryStart(sector, m.get("hostName", ""), m.get("title", ""));
+            }
+            return;
+        }
+
         String incomingMid = m.get("mid", "");
         MissionRecord known = registry.getActive(incomingMid);
         if (known == null) known = ownedRecords.get(incomingMid);
@@ -323,7 +364,10 @@ public final class SharedMissionController {
             }
             if (!state.markFinishedOnce(mid)) return; // defense-in-depth single-payout guard
 
-            long approvedReward = auth.approvedPayout;
+            boolean storyline = (known != null && known.scope == SharedMissionProtocol.MissionScope.STORYLINE_GLOBAL)
+                    || (auth.record != null && auth.record.scope == SharedMissionProtocol.MissionScope.STORYLINE_GLOBAL);
+            long approvedReward = storyline ? 0L : auth.approvedPayout;
+            if (storyline) receivedStoryNotices.remove(mid);
             SharedMissionIntelPlugin p = mirroredIntel.remove(mid);
             if (p != null) {
                 p.markRemoved();
@@ -364,7 +408,11 @@ public final class SharedMissionController {
         } else if (SharedMissionProtocol.MISSION_ITEM_SYNC.equals(type)) {
             String peer = m.get("peer", "");
             if (!myId.equals(peer)) {
-                missionItemPool.updatePeer(peer, SharedMissionProtocol.decodeMissionItems(m));
+                List<MissionItemEntry> items = new ArrayList<MissionItemEntry>();
+                for (MissionItemEntry item : SharedMissionProtocol.decodeMissionItems(m)) {
+                    if (!SharedMissionProtocol.isUniqueMissionItem(item.specId)) items.add(item);
+                }
+                missionItemPool.updatePeer(peer, items);
             }
         } else if (SharedMissionProtocol.MISSION_ITEM_CONSUME.equals(type)) {
             handleMissionItemConsume(sector, session, m, myId);
@@ -654,6 +702,7 @@ public final class SharedMissionController {
             // Preserve locked authoritative reward if already accepted
             MissionRecord prevRec = ownedRecords.get(mid);
             long lockedReward = prevRec != null ? prevRec.rewardCredits : rewardCredits;
+            if (scope == SharedMissionProtocol.MissionScope.STORYLINE_GLOBAL) lockedReward = 0L;
 
             MissionRecord rec = new MissionRecord(mid, myId, myName, title, facId, targetLocId,
                     targetName, stage, lockedReward, daysLeft, isBounty, summary)
@@ -677,6 +726,16 @@ public final class SharedMissionController {
 
             ownedRecords.put(mid, rec);
             ownedIntelRefs.put(mid, info);
+
+            if (session.isHostSide() && scope == SharedMissionProtocol.MissionScope.STORYLINE_GLOBAL
+                    && announcedStoryMissions.add(mid)) {
+                String noticeTitle = noticeText(rec.title, "Storyline mission");
+                String hostName = noticeText(myName, "Host");
+                session.send(new MultiplayerMessage(SharedMissionProtocol.MISSION_STORY_START)
+                        .put("mid", mid).put("title", noticeTitle).put("hostName", hostName));
+                showStoryStart(sector, hostName, noticeTitle);
+                log.info("Multiplayer: story-start mid=" + MissionScopeClassifier.clean(mid));
+            }
 
             // Sync spawned Comm Directory contact for this HubMission (deduplicated)
             if (missionContact != null && !contactPersonId.isEmpty() && !contactMarketId.isEmpty()) {
@@ -743,6 +802,7 @@ public final class SharedMissionController {
                 }
             }
 
+            if (old.scope == SharedMissionProtocol.MissionScope.STORYLINE_GLOBAL) payout = 0L;
             ActionResult auth = registry.authorizeCompletion(
                     myId, session.isHosting(), oldId, outcome, payout, myId, myName);
             if (auth.accepted && state.markFinishedOnce(oldId)) {
@@ -805,6 +865,7 @@ public final class SharedMissionController {
                 if (stack == null || !stack.isSpecialStack() || stack.getSize() <= 0f) continue;
                 SpecialItemData sd = stack.getSpecialDataIfSpecial();
                 if (sd == null || sd.getId() == null || sd.getId().isEmpty()) continue;
+                if (SharedMissionProtocol.isUniqueMissionItem(sd.getId())) continue;
                 SpecialItemSpecAPI spec = Global.getSettings().getSpecialItemSpec(sd.getId());
                 if (spec == null || !spec.hasTag("mission_item")) continue;
                 int qty = Math.max(1, Math.round(stack.getSize()));
@@ -841,6 +902,7 @@ public final class SharedMissionController {
         if (openNow && !dialogWasOpen) {
             // Dialog just opened: lend any remote mission_item we don't already carry.
             for (MissionItemEntry entry : missionItemPool.listFromOtherPeers(myId)) {
+                if (SharedMissionProtocol.isUniqueMissionItem(entry.specId)) continue;
                 if (lentMissionItems.containsKey(entry.itemKey())) continue;
                 if (!hasSpecialItem(cargo, entry.specId, entry.data)) {
                     try {
@@ -890,6 +952,10 @@ public final class SharedMissionController {
         String specId = m.get("spec", "");
         String data = m.get("data", "");
         String itemName = m.get("itemName", specId);
+        if (SharedMissionProtocol.isUniqueMissionItem(specId)) {
+            log.warn("Multiplayer: rejected mission-item consumption for the Janus Device");
+            return;
+        }
         boolean isHolder = myId.equals(holderId);
         if (isHolder) {
             CampaignFleetAPI pf = sector.getPlayerFleet();
@@ -932,6 +998,45 @@ public final class SharedMissionController {
                 return;
             }
         }
+    }
+
+    private static String noticeText(String value, String defaultValue) {
+        if (value == null) return defaultValue;
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (Character.isISOControl(ch) || ch == ' ' || ch == ' '
+                    || Character.getType(ch) == Character.FORMAT) {
+                b.append(' ');
+            } else {
+                b.append(ch);
+            }
+        }
+        String s = b.toString().trim();
+        if (s.isEmpty()) return defaultValue;
+        int max = SharedMissionProtocol.MAX_NAME_LEN;
+        if (s.length() > max) {
+            int end = max - 3;
+            if (Character.isHighSurrogate(s.charAt(end - 1))) end--;
+            s = s.substring(0, end) + "...";
+        }
+        return s;
+    }
+
+    private void showStoryStart(SectorAPI sector, String hostName, String title) {
+        long now = System.currentTimeMillis();
+        while (!storyNoticeTimes.isEmpty() && now - storyNoticeTimes.peekFirst().longValue() >= 30000L) {
+            storyNoticeTimes.removeFirst();
+        }
+        if (storyNoticeTimes.size() >= 10) {
+            log.warn("Multiplayer: story-start notice suppressed by rate limit");
+            return;
+        }
+        storyNoticeTimes.addLast(Long.valueOf(now));
+        String line = hostName + " started storyline mission: " + title;
+        MultiplayerChatUI.recordSystemNotice(line);
+        CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
+        if (ui != null) ui.addMessage(line, Misc.getHighlightColor());
     }
 
     private static String safeTitle(IntelInfoPlugin info, boolean isBounty) {

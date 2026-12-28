@@ -95,6 +95,9 @@ final class MissionFlagFilter {
                     if (!allowedFlag(sector, scope, key, host)) {
                         MissionScopeClassifier.reject(key, from);
                         dropped++;
+                    } else if (host && MissionScopeClassifier.isGateUnlock(key)) {
+                        // ENT_MEGA carries effective gate access, including access from carrying the Janus Device.
+                        dropped++;
                     } else {
                         flags.add(join(f, ";,|=\n\r"));
                         kept++;
@@ -132,6 +135,9 @@ final class MissionFlagFilter {
                             || !validValue(f.get(1), f.get(2), true)) return malformed(m, from);
                     if (!allowedFlag(sector, "sector", key, host)) {
                         MissionScopeClassifier.reject(key, from);
+                        dropped++;
+                    } else if (host && MissionScopeClassifier.isGateUnlock(key)) {
+                        // ENT_MEGA carries effective gate access, including access from carrying the Janus Device.
                         dropped++;
                     } else {
                         flags.add(join(f, ";,|:=\n\r"));
@@ -173,6 +179,10 @@ final class MissionFlagFilter {
                     if (entity.isEmpty() || !text(entity, 128) || !text(loc, 128)
                             || !text(key, 96) || key.length() < 2 || !key.startsWith("$")
                             || !text(value, 96)) return malformed(m, from);
+                    if (MissionScopeClassifier.isGateUnlock(key)
+                            && (!"_sector".equals(entity) || (!"0".equals(value) && !"1".equals(value)))) {
+                        return malformed(m, from);
+                    }
                     String low = key.toLowerCase(java.util.Locale.ROOT);
                     if (low.startsWith("$mp") || low.startsWith("$coop") || low.startsWith("$multiplayer")) {
                         return malformed(m, from);

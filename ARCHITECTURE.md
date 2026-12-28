@@ -290,6 +290,15 @@ combat dialog such as deployment is open) and holds combat speed at 1.0 under th
   authoritative vanilla mission script; the **Region Authority** simulates live mission fleets and combat in the target
   system. Intel cards and map markers are mirrored to other players (and removed before saving), battle outcomes are
   reported back to the Mission Owner, and credit/reputation payouts are shared.
+- **Host-led storyline (StoryMissionGuard, StoryMissionCommands, StoryUnlockSync):**
+  the Host owns storyline missions and missions with sector-global references, including Galatia Academy jobs.
+  StoryMissionCommands checks Own-Fleet guests' dialogue rules before they execute and filters Host-only offers
+  from mission hubs; SharedMissionController quarantines any such mission that starts locally on a guest.
+  The Host announces each start in the campaign feed and multiplayer chat. Guests receive read-only Intel cards
+  showing the current stage and no duplicate storyline credit payout. SpaceEntitiesSyncController sends the
+  Host's effective gate activation, player access, and scanning flags, and StoryUnlockSync sends
+  storyline abilities and scanned Gate destinations. Only the Host can publish these updates. The Janus Device is
+  excluded from mission-item synchronization and lending.
 - **Loot split (`MultiplayerLootSplitController`):** conserved co-op bounty and salvage credit splitting in every game.
 - **During combat:** campaign scripts do not run while a battle is on screen, so `CombatLockdownPlugin` also advances
   the shared-world sync controllers during combat.

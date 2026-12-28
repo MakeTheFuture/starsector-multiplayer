@@ -29,7 +29,7 @@ public final class MissionScopeClassifier {
     private static final Logger log = Global.getLogger(MissionScopeClassifier.class);
     private static final int MAX_TRACKED = 4096;
     private static final Set<String> GATES = new LinkedHashSet<String>(java.util.Arrays.asList(
-            "$canUseGates", "$gateHaulerDeployed", "$janusDeviceActive", "$gatesActive", "$playerCanUseGates"));
+            "$canUseGates", "$gateHaulerDeployed", "$janusDeviceActive", "$gatesActive", "$playerCanUseGates", "$canScanGates"));
 
     private static SectorAPI trackedSector;
     private static final Set<String> quarantined = new LinkedHashSet<String>();
@@ -244,6 +244,10 @@ public final class MissionScopeClassifier {
         MemoryAPI sm = sector == null ? null : sector.getMemoryWithoutUpdate();
         Object v = sm == null ? null : sm.get(key);
         return v instanceof IntelInfoPlugin && !isQuarantined(sector, key);
+    }
+
+    static boolean isGateUnlock(String key) {
+        return "$gatesActive".equals(key) || "$playerCanUseGates".equals(key) || "$canScanGates".equals(key);
     }
 
     public static synchronized boolean isKnownStoryMission(String vanillaId) {

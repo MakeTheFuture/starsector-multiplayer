@@ -309,6 +309,9 @@ star system or hyperspace area is its **region authority**. For how these pieces
 | `com.fs.starfarer.api.impl.campaign.intel.BaseIntelPlugin` | `createIntelInfo(...)`, `createSmallDescription(...)`, `getIntelTags(...)`, `getMapLocation(...)`, `getFactionForUIColors()` | `SharedMissionIntelPlugin` | Renders peer-side mirrored Intel cards and map markers for shared missions and bounties (removed before save so they never bake into saves). |
 | `com.fs.starfarer.api.campaign.comm.IntelManagerAPI` | `getIntel()`, `addIntel(IntelInfoPlugin, boolean)`, `hasIntel(IntelInfoPlugin)`, `removeIntel(IntelInfoPlugin)` | `SharedMissionController`, `SharedMissionIntelPlugin` | Scans active missions/bounties generically (no hardcoded vanilla IDs) and manages mirrored peer Intel entries cleanly across save/load/disconnect. |
 
+| com.fs.starfarer.campaign.rules.Rules, Starsector 0.98.5a-RC10 rule and expression classes | Rule list, runScript(...), expression command class | StoryMissionCommands, StoryMissionGuard | Inserts a check before Own-Fleet guest dialogue rules that begin or accept missions, filters mission-hub offers, discovers modded abilities granted by dialogue, and restores the original rule scripts when the session ends. |
+| com.fs.starfarer.api.impl.campaign.GateEntityPlugin | GATES_ACTIVE, PLAYER_CAN_USE_GATES, CAN_SCAN_GATES, GATE_DATA | SpaceEntitiesSyncController, StoryUnlockSync | Shares the Host's Gate access and scanned destinations. |
+
 ### Player trading
 
 | Class | Method / signature | Used in | Why |

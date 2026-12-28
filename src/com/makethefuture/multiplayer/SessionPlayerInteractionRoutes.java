@@ -5,6 +5,7 @@ import com.makethefuture.multiplayer.net.MultiplayerQolProtocol;
 import com.makethefuture.multiplayer.net.RiderProtocol;
 import com.makethefuture.multiplayer.net.SharedLootProtocol;
 import com.makethefuture.multiplayer.net.SharedMissionProtocol;
+import java.util.List;
 import com.makethefuture.multiplayer.net.SharedRadarProtocol;
 import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol;
 
@@ -17,6 +18,16 @@ final class SessionPlayerInteractionRoutes {
         String err = SharedMissionProtocol.validateMessage(m);
         if (err != null) return err;
         if (from == null || from.isEmpty() || MultiplayerSession.HOST_PEER_ID.equals(from)) return "invalid_sender";
+        if (SharedMissionProtocol.isHostOnlyStoryMessage(m.type)) return "host_only_story_message";
+        if (SharedMissionProtocol.MISSION_ITEM_CONSUME.equals(m.type)
+                && SharedMissionProtocol.isUniqueMissionItem(m.get("spec", ""))) return "unique_mission_item";
+        if (SharedMissionProtocol.MISSION_ITEM_SYNC.equals(m.type)) {
+            String peer = m.get("peer", "");
+            if (!from.equals(peer)) return "unauthorized_mission_item_sender";
+            List<SharedMissionProtocol.MissionItemEntry> items = SharedMissionProtocol.decodeMissionItems(m);
+            MultiplayerMessage filtered = SharedMissionProtocol.missionItemsMessage(peer, m.get("peerName", ""), items);
+            m.put("items", filtered.get("items", ""));
+        }
         String mid = m.get("mid", "");
         SharedMissionController controller = SharedMissionController.get();
         SharedMissionProtocol.MissionRecord known = controller.getRegistry().getActive(mid);
@@ -187,6 +198,10 @@ final class SessionPlayerInteractionRoutes {
             String err = SharedMissionProtocol.validateMessage(m);
             if (err == null) {
                 String sender = m.get("senderPeer", "");
+                if (err == null && SharedMissionProtocol.isHostOnlyStoryMessage(type)
+                        && !sender.isEmpty() && !MultiplayerSession.HOST_PEER_ID.equals(sender)) {
+                    err = "host_only_story_message";
+                }
                 SharedMissionProtocol.MissionRecord known = SharedMissionController.get().getRegistry()
                         .getActive(m.get("mid", ""));
                 if (SharedMissionProtocol.MISSION_SYNC.equals(type)) {

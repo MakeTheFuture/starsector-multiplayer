@@ -521,14 +521,20 @@ public final class SpaceEntitiesSyncController {
                     }
                 }
             }
-            // Also sync sector-level Janus / Gate activation flags explicitly
+            // Share effective vanilla gate access without copying the physical Janus Device.
             MemoryAPI sm = sector.getMemoryWithoutUpdate();
-            if (sm != null) {
-                String[] gateKeys = new String[] {"$canUseGates", "$gateHaulerDeployed", "$janusDeviceActive"};
+            if (sm != null && session.isHostSide()) {
+                boolean janus = StoryUnlockSync.hasJanus(sector);
+                String[] gateKeys = new String[] {
+                    com.fs.starfarer.api.impl.campaign.GateEntityPlugin.GATES_ACTIVE,
+                    com.fs.starfarer.api.impl.campaign.GateEntityPlugin.PLAYER_CAN_USE_GATES,
+                    com.fs.starfarer.api.impl.campaign.GateEntityPlugin.CAN_SCAN_GATES};
                 for (String k : gateKeys) {
-                    if (sm.contains(k)) {
-                        String sv = sm.getBoolean(k) ? "1" : "0";
-                        String mapKey = "_sector|" + k;
+                    boolean effective = sm.getBoolean(k)
+                            || (janus && !com.fs.starfarer.api.impl.campaign.GateEntityPlugin.CAN_SCAN_GATES.equals(k));
+                    String mapKey = "_sector|" + k;
+                    if (sm.contains(k) || effective || lastMegaSig.containsKey(mapKey)) {
+                        String sv = effective ? "1" : "0";
                         if (!sv.equals(lastMegaSig.get(mapKey))) {
                             lastMegaSig.put(mapKey, sv);
                             diffs.add(new MegaFlag("_sector", "", k, sv));
@@ -568,6 +574,13 @@ public final class SpaceEntitiesSyncController {
                     if (e != null) mem = e.getMemoryWithoutUpdate();
                 }
                 if (mem == null) continue;
+                if (MissionScopeClassifier.isGateUnlock(f.key)) {
+                    if (!"_sector".equals(f.entityId) || (!"1".equals(f.value) && !"0".equals(f.value))) continue;
+                    boolean value = "1".equals(f.value);
+                    if (mem.getBoolean(f.key) != value || !mem.contains(f.key)) {
+                        log.info("Multiplayer: gate-unlock key=" + f.key + " enabled=" + value);
+                    }
+                }
                 if ("1".equals(f.value)) mem.set(f.key, true);
                 else if ("0".equals(f.value)) mem.set(f.key, false);
                 else mem.set(f.key, f.value);

@@ -31,6 +31,27 @@ public final class SharedMissionProtocol {
     public static final String MISSION_ITEM_SYNC = "MISSION_ITEM_SYNC";
     public static final String MISSION_ITEM_CONSUME = "MISSION_ITEM_CONSUME";
     public static final String MISSION_DIALOG_CHOICE = "MISSION_DIALOG_CHOICE";
+    public static final String MISSION_UNLOCKS = "MISSION_UNLOCKS";
+    public static final String MISSION_STORY_START = "MISSION_STORY_START";
+
+    public static boolean isHostOnlyStoryMessage(String type) {
+        return MISSION_UNLOCKS.equals(type) || MISSION_STORY_START.equals(type);
+    }
+
+    /** The Janus Device is unique and is never copied through mission-item sharing. */
+    public static boolean isUniqueMissionItem(String specId) {
+        return specId != null && com.fs.starfarer.api.impl.campaign.ids.Items.JANUS.equalsIgnoreCase(specId.trim());
+    }
+
+    public static boolean isNoticeText(String s, int max) {
+        if (s == null || s.trim().isEmpty() || s.length() > max) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isISOControl(c) || c == ' ' || c == ' '
+                    || Character.getType(c) == Character.FORMAT) return false;
+        }
+        return true;
+    }
 
     public static final String OUTCOME_COMPLETED = "completed";
     public static final String OUTCOME_FAILED = "failed";
@@ -68,7 +89,8 @@ public final class SharedMissionProtocol {
                 || MISSION_OWNER_LEFT.equals(type)
                 || MISSION_ITEM_SYNC.equals(type)
                 || MISSION_ITEM_CONSUME.equals(type)
-                || MISSION_DIALOG_CHOICE.equals(type);
+                || MISSION_DIALOG_CHOICE.equals(type)
+                || isHostOnlyStoryMessage(type);
     }
 
     // -------------------------------------------------------------------------
@@ -256,6 +278,13 @@ public final class SharedMissionProtocol {
         String err = validateScope(m);
         if (err != null) return err;
         if (!isValidOptionalId(m.get("senderPeer"))) return "invalid_sender_id";
+        if (MISSION_UNLOCKS.equals(m.type)) return com.makethefuture.multiplayer.StoryUnlockSync.validate(m);
+        if (MISSION_STORY_START.equals(m.type)) {
+            if (!isValidId(m.get("mid"))) return "invalid_mission_id";
+            if (!isNoticeText(m.get("title"), MAX_NAME_LEN)) return "invalid_story_title";
+            if (!isNoticeText(m.get("hostName"), MAX_NAME_LEN)) return "invalid_story_host_name";
+            return null;
+        }
         if (MISSION_SYNC.equals(m.type)) return validateSyncMessage(m);
         if (MISSION_STAGE_SYNC.equals(m.type)) return validateStageMessage(m);
         if (MISSION_CONTACT_SYNC.equals(m.type)) return validateContactMessage(m);
@@ -844,6 +873,8 @@ public final class SharedMissionProtocol {
             missionStageSeq.remove(missionId);
             finishedMissions.add(missionId);
             paidOutMissions.add(missionId);
+            // The Host alone runs storyline missions and keeps their vanilla rewards.
+            if (existing.scope == MissionScope.STORYLINE_GLOBAL) return ActionResult.okPayout(0L, existing);
             return ActionResult.okPayout(claimedReward, existing);
         }
 
@@ -995,10 +1026,16 @@ public final class SharedMissionProtocol {
 
         public synchronized void updatePeer(String peerId, List<MissionItemEntry> items) {
             if (peerId == null || peerId.isEmpty()) return;
-            if (items == null || items.isEmpty()) {
+            List<MissionItemEntry> kept = new ArrayList<MissionItemEntry>();
+            if (items != null) {
+                for (MissionItemEntry item : items) {
+                    if (item != null && !isUniqueMissionItem(item.specId)) kept.add(item);
+                }
+            }
+            if (kept.isEmpty()) {
                 byPeer.remove(peerId);
             } else {
-                byPeer.put(peerId, new ArrayList<MissionItemEntry>(items));
+                byPeer.put(peerId, kept);
             }
         }
 
@@ -1037,7 +1074,7 @@ public final class SharedMissionProtocol {
         StringBuilder sb = new StringBuilder();
         if (items != null) {
             for (MissionItemEntry it : items) {
-                if (it == null || it.specId.isEmpty() || it.qty <= 0) continue;
+                if (it == null || it.specId.isEmpty() || it.qty <= 0 || isUniqueMissionItem(it.specId)) continue;
                 if (sb.length() > 0) sb.append(';');
                 sb.append(esc(it.specId)).append(',')
                   .append(esc(it.data)).append(',')
@@ -1062,7 +1099,7 @@ public final class SharedMissionProtocol {
             String[] f = rec.split(",", -1);
             if (f.length < 4) continue;
             String spec = unesc(f[0]);
-            if (spec.isEmpty()) continue;
+            if (spec.isEmpty() || isUniqueMissionItem(spec)) continue;
             int qty = WireCodec.parseInt(f[3].trim(), 0);
             if (qty <= 0) continue;
             out.add(new MissionItemEntry(peer, peerName, spec, unesc(f[1]), unesc(f[2]), qty));
