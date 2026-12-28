@@ -143,13 +143,20 @@ public final class HostDialogMirrorBridge {
         return data != null ? data : wireOptionId;
     }
 
+    /** Multiplayer's own dialogues, including nested and anonymous plugins, remain local to each player. */
+    public static boolean isModInternalDialog(InteractionDialogAPI dialog) {
+        if (dialog == null) return false;
+        com.fs.starfarer.api.campaign.InteractionDialogPlugin plugin = dialog.getPlugin();
+        return plugin != null && plugin.getClass().getName().startsWith("com.makethefuture.multiplayer.");
+    }
+
     /**
      * Scrapes the Host's active InteractionDialogAPI into a clean ScrapedDialog.
      * Automatically recovers clean baseLabels when our own [PlayerName] vote tags are
      * currently rendered on the Host's OptionPanelAPI.
      */
     public synchronized ScrapedDialog scrape(InteractionDialogAPI dialog) {
-        if (dialog == null) return null;
+        if (dialog == null || isModInternalDialog(dialog)) return null;
 
         SectorEntityToken target = dialog.getInteractionTarget();
         String entityId = target != null && target.getId() != null ? target.getId() : "";
@@ -213,7 +220,7 @@ public final class HostDialogMirrorBridge {
      * immediately removes the tag from the previous option and never stacks duplicate tags.
      */
     public synchronized int applyVoteTagsToHostDialog(InteractionDialogAPI dialog, DialogueMirrorState state) {
-        if (dialog == null || state == null || !state.isActive()) return 0;
+        if (dialog == null || isModInternalDialog(dialog) || state == null || !state.isActive()) return 0;
         DialogSnapshot snap = state.getSnapshot();
         if (snap == null) return 0;
 
@@ -251,7 +258,7 @@ public final class HostDialogMirrorBridge {
      * each contact portrait inside the Host's native Comm Directory popup (V).
      */
     public synchronized int applyCommDirBadgesToHostDialog(InteractionDialogAPI dialog, DialogueMirrorState state) {
-        if (dialog == null || state == null || !state.isActive()) return 0;
+        if (dialog == null || isModInternalDialog(dialog) || state == null || !state.isActive()) return 0;
         Object commPopup = VanillaScreenRefreshBridge.findActiveCommDirectoryPopup(dialog);
         if (commPopup == null) {
             trackedCommDirPopup = null;

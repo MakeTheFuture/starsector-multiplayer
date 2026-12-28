@@ -169,6 +169,8 @@ public final class SharedScreenSyncController {
                 String optId = m.get("optionId", "");
                 String playerName = m.get("playerName", peer);
                 boolean clear = m.getInt("clear", 0) != 0;
+                // A rider suggestion can arrive before the next Host poll notices a Multiplayer dialogue.
+                if (HostDialogMirrorBridge.isModInternalDialog(ui.getCurrentInteractionDialog())) continue;
                 SuggestResult sr = dialogueState.recordSuggestion(peer, playerName, epoch, optId, clear, activeRiders);
                 if (sr.accepted) {
                     InteractionDialogAPI hostDialog = ui.getCurrentInteractionDialog();
@@ -214,6 +216,14 @@ public final class SharedScreenSyncController {
 
         // Track Host's active InteractionDialogAPI for Ride-Along dialogue mirroring
         InteractionDialogAPI dlg = ui.getCurrentInteractionDialog();
+        if (HostDialogMirrorBridge.isModInternalDialog(dlg)) {
+            // Treat a Multiplayer dialogue as closed for riders, including its Comm Directory.
+            if (lastHostDialog != null) {
+                log.info("Multiplayer: closed rider dialogue mirror for Host Multiplayer dialog | plugin="
+                        + dlg.getPlugin().getClass().getSimpleName());
+            }
+            dlg = null;
+        }
         if (dlg != null && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
             ScrapedDialog scraped = hostDialogBridge.scrape(dlg);
             boolean dialogChanged = (dlg != lastHostDialog)
