@@ -60,6 +60,18 @@ final class SessionPlayerInteractionRoutes {
             if (known != null && m.get("scope") != null && !known.scope.name().equals(m.get("scope"))) {
                 return "mission_scope_change_forbidden";
             }
+            if (SharedMissionProtocol.MISSION_DONE.equals(m.type)
+                    && SharedMissionProtocol.OUTCOME_COMPLETED.equals(m.get("out", ""))
+                    && known != null) {
+                java.util.Map<String, Long> shares = SharedMissionProtocol.decodePayoutShares(m);
+                if (shares == null) return "invalid_payout_shares";
+                if (!shares.isEmpty()) {
+                    String cons = SharedMissionProtocol.verifyPayoutConservation(
+                            known, controller.getRegistry().getAuthoritativeReward(mid),
+                            m.getLong("rew", 0L), shares);
+                    if (cons != null) return cons;
+                }
+            }
         } else if (SharedMissionProtocol.MISSION_COMPLETE.equals(m.type)) {
             if (known != null && known.scope == SharedMissionProtocol.MissionScope.STORYLINE_GLOBAL) {
                 return "host_only_mission_scope";

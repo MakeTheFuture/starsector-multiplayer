@@ -1,10 +1,12 @@
 package com.makethefuture.multiplayer.net;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -66,6 +68,7 @@ public final class SharedMissionProtocol {
     public static final int MAX_STAGE_STEP = 1;
     public static final int MAX_ACTIVE_MISSIONS = 128;
     public static final int MAX_SYNCED_CONTACTS = 256;
+    public static final int MAX_PARTICIPANTS = 32;
 
     private static final Map<String, Integer> CONTACT_STATE_RANK = new HashMap<String, Integer>();
     static {
@@ -227,7 +230,120 @@ public final class SharedMissionProtocol {
         if (rew < 0L || rew > MAX_REWARD_CREDITS) return "invalid_reward_amount";
         if (!OUTCOME_COMPLETED.equals(out) && rew > 0L) return "nonzero_reward_on_non_completion";
         if (!isValidBoundedText(m.get("byName", ""), MAX_NAME_LEN)) return "oversized_by_name";
+        String sh = m.get("sh");
+        if (sh != null && !sh.isEmpty()) {
+            if (!OUTCOME_COMPLETED.equals(out)) return "nonzero_shares_on_non_completion";
+            if (decodePayoutShares(m) == null) return "invalid_payout_shares";
+        }
         return null;
+    }
+
+    /** Computes the 1x per-fleet reward split (remainders go to the owner first). */
+    public static Map<String, Long> computePayoutShares(String ownerPeerId,
+                                                        Collection<String> participants,
+                                                        long totalReward) {
+        Map<String, Long> shares = new LinkedHashMap<String, Long>();
+        if (totalReward <= 0L || !isValidId(ownerPeerId)) return shares;
+        Set<String> fleets = new LinkedHashSet<String>();
+        fleets.add(ownerPeerId);
+        if (participants != null) {
+            for (String p : participants) {
+                if (fleets.size() >= MAX_PARTICIPANTS) break;
+                if (isValidId(p)) fleets.add(p);
+            }
+        }
+        int n = fleets.size();
+        long base = totalReward / n;
+        long rem = totalReward % n;
+        for (String peer : fleets) {
+            shares.put(peer, ownerPeerId.equals(peer) ? (base + rem) : base);
+        }
+        return shares;
+    }
+
+    /**
+     * Client- and Host-side verifier enforcing 1x reward conservation and even per-fleet splits
+     * against both a malicious guest and a malicious Host. Returns null if valid, or a reject reason.
+     */
+    public static String verifyPayoutConservation(MissionRecord record, long lockedReward,
+                                                  long claimedTotal, Map<String, Long> shares) {
+        if (record == null) return "unknown_mission";
+        if (claimedTotal < 0L || claimedTotal > MAX_REWARD_CREDITS) return "reward_out_of_bounds";
+        if (lockedReward >= 0L && claimedTotal > lockedReward) return "forged_reward_exceeds_authoritative";
+        if (record.scope == MissionScope.STORYLINE_GLOBAL) {
+            if (claimedTotal != 0L || (shares != null && !shares.isEmpty())) return "storyline_payout_forbidden";
+            return null;
+        }
+        if (claimedTotal == 0L) {
+            if (shares != null && !shares.isEmpty()) return "nonzero_shares_for_zero_reward";
+            return null;
+        }
+        if (shares == null || shares.isEmpty()) return "missing_payout_shares";
+        if (shares.size() > MAX_PARTICIPANTS) return "too_many_participants";
+        if (!shares.containsKey(record.ownerPeerId)) return "owner_missing_from_payout";
+        int n = shares.size();
+        long base = claimedTotal / n;
+        long rem = claimedTotal % n;
+        long expectedOwner = base + rem;
+        long sum = 0L;
+        for (Map.Entry<String, Long> e : shares.entrySet()) {
+            String peer = e.getKey();
+            Long amt = e.getValue();
+            if (!isValidId(peer) || amt == null || amt.longValue() < 0L) return "invalid_payout_shares";
+            long v = amt.longValue();
+            if (record.ownerPeerId.equals(peer)) {
+                if (v != expectedOwner) return "invalid_owner_share";
+            } else {
+                if (v != base) return "invalid_participant_share";
+            }
+            sum += v;
+            if (sum > claimedTotal) return "payout_sum_mismatch";
+        }
+        if (sum != claimedTotal) return "payout_sum_mismatch";
+        return null;
+    }
+
+    public static String encodePayoutShares(Map<String, Long> shares) {
+        if (shares == null || shares.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        for (Map.Entry<String, Long> e : shares.entrySet()) {
+            if (count >= MAX_PARTICIPANTS) break;
+            String peer = e.getKey();
+            Long v = e.getValue();
+            if (!isValidId(peer) || v == null || v.longValue() < 0L) continue;
+            if (sb.length() > 0) sb.append(',');
+            sb.append(peer).append(':').append(v.longValue());
+            count++;
+        }
+        return sb.toString();
+    }
+
+    /** Returns empty map if absent, parsed map if valid, or null if malformed/duplicate/negative. */
+    public static Map<String, Long> decodePayoutShares(MultiplayerMessage m) {
+        if (m == null) return Collections.emptyMap();
+        String raw = m.get("sh");
+        if (raw == null || raw.isEmpty()) return Collections.emptyMap();
+        if (raw.length() > 2048) return null;
+        Map<String, Long> out = new LinkedHashMap<String, Long>();
+        String[] parts = raw.split(",", -1);
+        if (parts.length > MAX_PARTICIPANTS) return null;
+        for (String part : parts) {
+            int sep = part.indexOf(':');
+            if (sep <= 0 || sep >= part.length() - 1 || part.indexOf(':', sep + 1) >= 0) return null;
+            String peer = part.substring(0, sep);
+            String num = part.substring(sep + 1);
+            if (!isValidId(peer) || !numeric(num, false) || out.containsKey(peer)) return null;
+            long val;
+            try {
+                val = Long.parseLong(num);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+            if (val < 0L || val > MAX_REWARD_CREDITS) return null;
+            out.put(peer, val);
+        }
+        return out;
     }
 
     /** Returns null if valid, or a non-null rejection reason string. */
@@ -580,12 +696,22 @@ public final class SharedMissionProtocol {
     /** Broadcast by the Mission Owner / Host when a mission finishes, fails, or is abandoned. */
     public static MultiplayerMessage doneMessage(String missionId, String title, String outcome,
                                           long sharedRewardCredits, String completedByName) {
-        return new MultiplayerMessage(MISSION_DONE)
+        return doneMessage(missionId, title, outcome, sharedRewardCredits, completedByName, null);
+    }
+
+    /** Broadcast by the Mission Owner / Host with explicit 1x per-fleet payout shares. */
+    public static MultiplayerMessage doneMessage(String missionId, String title, String outcome,
+                                          long sharedRewardCredits, String completedByName,
+                                          Map<String, Long> payoutShares) {
+        MultiplayerMessage m = new MultiplayerMessage(MISSION_DONE)
                 .put("mid", nz(missionId))
                 .put("title", nz(title))
                 .put("out", nz(outcome))
                 .put("rew", Math.max(0L, sharedRewardCredits))
                 .put("byName", nz(completedByName));
+        String encoded = encodePayoutShares(payoutShares);
+        if (!encoded.isEmpty()) m.put("sh", encoded);
+        return m;
     }
 
     public static MultiplayerMessage ownerLeftMessage(String ownerPeerId, String ownerName) {
@@ -605,30 +731,39 @@ public final class SharedMissionProtocol {
         public final long approvedPayout;
         public final MissionRecord record;
         public final MissionContactRecord contact;
+        public final Map<String, Long> payoutShares;
 
         private ActionResult(boolean accepted, String rejectReason, long approvedPayout,
-                             MissionRecord record, MissionContactRecord contact) {
+                             MissionRecord record, MissionContactRecord contact,
+                             Map<String, Long> payoutShares) {
             this.accepted = accepted;
             this.rejectReason = rejectReason == null ? "" : rejectReason;
             this.approvedPayout = Math.max(0L, approvedPayout);
             this.record = record;
             this.contact = contact;
+            this.payoutShares = payoutShares == null || payoutShares.isEmpty()
+                    ? Collections.<String, Long>emptyMap()
+                    : Collections.unmodifiableMap(new LinkedHashMap<String, Long>(payoutShares));
         }
 
         public static ActionResult ok(MissionRecord record) {
-            return new ActionResult(true, "", 0L, record, null);
+            return new ActionResult(true, "", 0L, record, null, null);
         }
 
         public static ActionResult okPayout(long payout, MissionRecord record) {
-            return new ActionResult(true, "", payout, record, null);
+            return new ActionResult(true, "", payout, record, null, null);
+        }
+
+        public static ActionResult okPayout(long payout, MissionRecord record, Map<String, Long> shares) {
+            return new ActionResult(true, "", payout, record, null, shares);
         }
 
         public static ActionResult okContact(MissionContactRecord contact) {
-            return new ActionResult(true, "", 0L, null, contact);
+            return new ActionResult(true, "", 0L, null, contact, null);
         }
 
         public static ActionResult reject(String reason) {
-            return new ActionResult(false, reason, 0L, null, null);
+            return new ActionResult(false, reason, 0L, null, null, null);
         }
     }
 
@@ -649,6 +784,7 @@ public final class SharedMissionProtocol {
         private final Set<String> finishedMissions = new HashSet<String>();
         private final Set<String> paidOutMissions = new HashSet<String>();
         private final Map<String, MissionContactRecord> spawnedContacts = new LinkedHashMap<String, MissionContactRecord>();
+        private final Map<String, Set<String>> missionParticipants = new HashMap<String, Set<String>>();
 
         public synchronized ActionResult registerAccept(String senderPeerId, boolean senderIsHost, MissionRecord rec) {
             if (rec == null) return ActionResult.reject("null_record");
@@ -729,6 +865,9 @@ public final class SharedMissionProtocol {
             activeMissions.put(rec.missionId, rec);
             missionStageSeq.put(rec.missionId, rec.stageSeq);
             authoritativeRewards.put(rec.missionId, rec.rewardCredits);
+            Set<String> parts = new LinkedHashSet<String>();
+            parts.add(rec.ownerPeerId);
+            missionParticipants.put(rec.missionId, parts);
             return ActionResult.ok(rec);
         }
 
@@ -769,7 +908,57 @@ public final class SharedMissionProtocol {
                     nextStageSeq, nextStageKey, nextStageText, targetLocId, targetName, byPeerId, byName);
             activeMissions.put(missionId, updated);
             missionStageSeq.put(missionId, nextStageSeq);
+            if (isValidId(byPeerId)) {
+                Set<String> parts = missionParticipants.get(missionId);
+                if (parts == null) {
+                    parts = new LinkedHashSet<String>();
+                    parts.add(existing.ownerPeerId);
+                    missionParticipants.put(missionId, parts);
+                }
+                if (parts.size() < MAX_PARTICIPANTS) parts.add(byPeerId);
+            }
             return ActionResult.ok(updated);
+        }
+
+        /**
+         * Records a verified Own-Fleet participant on an active mission.
+         * Only the mission owner (or Host for Host-owned/world missions) may record a participant.
+         * Riders share their Host's fleet and never count as a separate fleet.
+         */
+        public synchronized ActionResult recordParticipant(String senderPeerId, boolean senderIsHost,
+                                                           String missionId, String participantPeerId,
+                                                           boolean participantIsRider) {
+            if (!isValidId(missionId)) return ActionResult.reject("invalid_mission_id");
+            if (!isValidId(participantPeerId)) return ActionResult.reject("invalid_participant_id");
+            if (finishedMissions.contains(missionId)) return ActionResult.reject("already_finished");
+            MissionRecord existing = activeMissions.get(missionId);
+            if (existing == null) return ActionResult.reject("unknown_mission");
+            boolean isOwner = senderPeerId != null && senderPeerId.equals(existing.ownerPeerId);
+            boolean hostAllowed = senderIsHost
+                    && (existing.scope != MissionScope.INDEPENDENT_PERSONAL || "host".equals(existing.ownerPeerId));
+            if (!isOwner && !hostAllowed) {
+                return ActionResult.reject("unauthorized_participant_claim");
+            }
+            if (participantIsRider) {
+                return ActionResult.reject("rider_shares_host_fleet");
+            }
+            Set<String> parts = missionParticipants.get(missionId);
+            if (parts == null) {
+                parts = new LinkedHashSet<String>();
+                parts.add(existing.ownerPeerId);
+                missionParticipants.put(missionId, parts);
+            }
+            if (!parts.contains(participantPeerId)) {
+                if (parts.size() >= MAX_PARTICIPANTS) return ActionResult.reject("max_participants_reached");
+                parts.add(participantPeerId);
+            }
+            return ActionResult.ok(existing);
+        }
+
+        public synchronized List<String> getParticipants(String missionId) {
+            Set<String> parts = missionParticipants.get(missionId);
+            if (parts == null || parts.isEmpty()) return Collections.emptyList();
+            return Collections.unmodifiableList(new ArrayList<String>(parts));
         }
 
         public synchronized ActionResult registerContactSpawn(String senderPeerId, boolean senderIsHost,
@@ -858,6 +1047,7 @@ public final class SharedMissionProtocol {
                 }
                 activeMissions.remove(missionId);
                 missionStageSeq.remove(missionId);
+                missionParticipants.remove(missionId);
                 finishedMissions.add(missionId);
                 paidOutMissions.add(missionId);
                 return ActionResult.okPayout(0L, existing);
@@ -869,13 +1059,15 @@ public final class SharedMissionProtocol {
                 return ActionResult.reject("forged_reward_exceeds_authoritative");
             }
 
+            Set<String> parts = missionParticipants.remove(missionId);
             activeMissions.remove(missionId);
             missionStageSeq.remove(missionId);
             finishedMissions.add(missionId);
             paidOutMissions.add(missionId);
             // The Host alone runs storyline missions and keeps their vanilla rewards.
             if (existing.scope == MissionScope.STORYLINE_GLOBAL) return ActionResult.okPayout(0L, existing);
-            return ActionResult.okPayout(claimedReward, existing);
+            Map<String, Long> shares = computePayoutShares(existing.ownerPeerId, parts, claimedReward);
+            return ActionResult.okPayout(claimedReward, existing, shares);
         }
 
         public synchronized MissionRecord getActive(String missionId) {
@@ -921,6 +1113,7 @@ public final class SharedMissionProtocol {
             for (String k : keys) {
                 activeMissions.remove(k);
                 missionStageSeq.remove(k);
+                missionParticipants.remove(k);
             }
             return removed;
         }
@@ -932,6 +1125,7 @@ public final class SharedMissionProtocol {
             finishedMissions.clear();
             paidOutMissions.clear();
             spawnedContacts.clear();
+            missionParticipants.clear();
         }
     }
 

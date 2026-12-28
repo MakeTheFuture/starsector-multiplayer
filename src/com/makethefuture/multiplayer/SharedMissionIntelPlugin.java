@@ -40,6 +40,10 @@ public final class SharedMissionIntelPlugin extends BaseIntelPlugin {
         return record != null && record.scope == com.makethefuture.multiplayer.net.SharedMissionProtocol.MissionScope.STORYLINE_GLOBAL;
     }
 
+    public boolean isReadOnlyTeammateContract() {
+        return record != null && record.scope == com.makethefuture.multiplayer.net.SharedMissionProtocol.MissionScope.INDEPENDENT_PERSONAL;
+    }
+
     @Override public boolean isDone() { return removed; }
     @Override public boolean shouldRemoveIntel() { return removed; }
     @Override public boolean runWhilePaused() { return true; }
@@ -60,7 +64,10 @@ public final class SharedMissionIntelPlugin extends BaseIntelPlugin {
         info.addPara(getSmallDescriptionTitle(), titleColor, 0f);
         bullet(info);
         if (record != null) {
-            info.addPara("Shared by " + record.ownerName, Misc.getHighlightColor(), 3f);
+            String ownerLabel = isReadOnlyTeammateContract()
+                    ? ("Teammate contract (" + record.ownerName + ")")
+                    : ("Shared by " + record.ownerName);
+            info.addPara(ownerLabel, Misc.getHighlightColor(), 3f);
             String by = record.updatedByDisplayName();
             if (!by.isEmpty() && !by.equals(record.ownerName)) {
                 info.addPara("Last updated by " + by, Misc.getGrayColor(), 2f);
@@ -97,8 +104,13 @@ public final class SharedMissionIntelPlugin extends BaseIntelPlugin {
                     Misc.getGrayColor(), opad);
             return;
         }
-        info.addPara("Active shared " + (record.bounty ? "bounty" : "mission") + " led by " + record.ownerName + ".",
-                Misc.getHighlightColor(), opad);
+        if (isReadOnlyTeammateContract()) {
+            info.addPara(record.ownerName + "'s personal " + (record.bounty ? "bounty" : "contract") + ".",
+                    Misc.getHighlightColor(), opad);
+        } else {
+            info.addPara("Active shared " + (record.bounty ? "bounty" : "mission") + " led by " + record.ownerName + ".",
+                    Misc.getHighlightColor(), opad);
+        }
         if (!record.summary.isEmpty()) {
             info.addPara(record.summary, opad);
         }
@@ -116,8 +128,13 @@ public final class SharedMissionIntelPlugin extends BaseIntelPlugin {
                     Misc.getGrayColor(), 3f);
         }
         unindent(info);
-        info.addPara("Any player can help complete objectives in the target area; rewards are shared once completed.",
-                Misc.getGrayColor(), opad);
+        if (isReadOnlyTeammateContract()) {
+            info.addPara("This entry is read-only. You can help complete objectives in the target area; the single reward is split evenly among participating fleets.",
+                    Misc.getGrayColor(), opad);
+        } else {
+            info.addPara("Any player can help complete objectives in the target area; the single reward is split evenly among participating fleets.",
+                    Misc.getGrayColor(), opad);
+        }
     }
 
     @Override

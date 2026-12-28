@@ -21,6 +21,7 @@ final class MultiplayerInSessionView {
     static final String BTN_COPY_CODE = "session_copy_code";
     static final String BTN_PING_LOCATION = "ping_waypoint";
     static final String BTN_DISTRESS_BEACON = "ping_distress";
+    static final String BTN_SHOW_TEAMMATE_CONTRACTS = "show_teammate_contracts";
     static final String BTN_DEBUG_BUNDLE = "debug_bundle";
     static final String BTN_LEAVE_ASK = "session_leave_ask";
     static final String BTN_LEAVE_CONFIRM = "session_leave_confirm";
@@ -243,6 +244,12 @@ final class MultiplayerInSessionView {
         MultiplayerMenuShared.addHover(rt, distressBtn, distressActive
                 ? "Turn off your active Distress Beacon."
                 : "Broadcast a Distress Beacon to all teammates on the map.");
+        boolean showTeammateContracts = MultiplayerConfig.get().isShowTeammateContracts();
+        ButtonAPI teammateContractsCb = MultiplayerMenuShared.checkboxBtn(rt,
+                "Show teammate contracts in Intel", BTN_SHOW_TEAMMATE_CONTRACTS,
+                rw - 4f, 24f, 10f, showTeammateContracts);
+        MultiplayerMenuShared.addHover(rt, teammateContractsCb,
+                "Show other Own-Fleet players' personal bar and contact contracts as read-only cards in your Intel screen. Host storyline missions and shared world events are always shown.");
 
         rt.setParaFont(Fonts.ORBITRON_16);
         rt.addPara("Troubleshooting", MpUiPrimitives.safeBrightPlayerColor(), 18f);

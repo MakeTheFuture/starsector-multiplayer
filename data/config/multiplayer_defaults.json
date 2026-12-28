@@ -37,5 +37,7 @@
   # Write extra diagnostic details to starsector.log when troubleshooting bug reports (default false).
   "verboseLogging": false,
   # Show fleet strength bars and the balance-of-forces slider during Real PvP and Simulated PvP battles (true/false).
-  "showPvpFleetStrength": true
+  "showPvpFleetStrength": true,
+  # Show other Own-Fleet players' personal bar/contact contracts as read-only cards in Intel (default false).
+  "showTeammateContracts": false
 }

@@ -339,12 +339,16 @@ public final class SharedMissionController {
         } else if (SharedMissionProtocol.MISSION_COMPLETE.equals(type)) {
             if (SharedMissionProtocol.validateCompleteRequest(m) != null) return;
             String mid = m.get("mid", "");
+            String byPeer = senderPeer.isEmpty() ? m.get("by", "") : senderPeer;
             String byName = m.get("byName", "A partner");
             MissionRecord owned = ownedRecords.get(mid);
             if (owned == null || state.isFinished(mid) || registry.isFinished(mid)) return;
             if (owned.scope == SharedMissionProtocol.MissionScope.STORYLINE_GLOBAL && !senderIsHost) {
                 log.warn("Multiplayer: rejected guest completion request for storyline mission");
                 return;
+            }
+            if (!byPeer.isEmpty() && !myId.equals(byPeer)) {
+                registry.recordParticipant(myId, session.isHosting(), mid, byPeer, isPeerRider(session, byPeer));
             }
             completeOwnedMissionFromRemote(sector, session, owned, byName);
         } else if (SharedMissionProtocol.MISSION_DONE.equals(type)) {
@@ -354,6 +358,22 @@ public final class SharedMissionController {
             String outcome = m.get("out", SharedMissionProtocol.OUTCOME_COMPLETED);
             long claimedReward = m.getLong("rew", 0L);
             String byName = m.get("byName", "");
+            Map<String, Long> wireShares = SharedMissionProtocol.decodePayoutShares(m);
+            if (wireShares == null) {
+                log.warn("Multiplayer: rejected MISSION_DONE mid=" + mid + " reason=invalid_payout_shares");
+                return;
+            }
+
+            long lockedReward = registry.getAuthoritativeReward(mid);
+            MissionRecord activeRec = registry.getActive(mid);
+            if (SharedMissionProtocol.OUTCOME_COMPLETED.equals(outcome) && !wireShares.isEmpty() && activeRec != null) {
+                String consErr = SharedMissionProtocol.verifyPayoutConservation(
+                        activeRec, lockedReward, claimedReward, wireShares);
+                if (consErr != null) {
+                    log.warn("Multiplayer: rejected MISSION_DONE mid=" + mid + " reason=" + consErr);
+                    return;
+                }
+            }
 
             // Host-authoritative single-payout & reward conservation check
             ActionResult auth = registry.authorizeCompletion(
@@ -366,6 +386,8 @@ public final class SharedMissionController {
 
             boolean storyline = (known != null && known.scope == SharedMissionProtocol.MissionScope.STORYLINE_GLOBAL)
                     || (auth.record != null && auth.record.scope == SharedMissionProtocol.MissionScope.STORYLINE_GLOBAL);
+            boolean personalContract = (known != null && known.scope == SharedMissionProtocol.MissionScope.INDEPENDENT_PERSONAL)
+                    || (auth.record != null && auth.record.scope == SharedMissionProtocol.MissionScope.INDEPENDENT_PERSONAL);
             long approvedReward = storyline ? 0L : auth.approvedPayout;
             if (storyline) receivedStoryNotices.remove(mid);
             SharedMissionIntelPlugin p = mirroredIntel.remove(mid);
@@ -374,21 +396,32 @@ public final class SharedMissionController {
                 if (sector.getIntelManager() != null) sector.getIntelManager().removeIntel(p);
             }
 
-            // Award shared credit payout on completion (reputation is already synced by FactionRepSyncController)
+            // 1x per-fleet reward conservation: only verified participating Own-Fleet peers receive their share.
+            // Riders share their Host's fleet and never receive a separate payout.
+            Map<String, Long> effectiveShares = !wireShares.isEmpty() ? wireShares : auth.payoutShares;
+            long myShare = 0L;
             if (SharedMissionProtocol.OUTCOME_COMPLETED.equals(outcome)
-                    && approvedReward > 0L && !ownedRecords.containsKey(mid)) {
-                try {
-                    CampaignFleetAPI pf = sector.getPlayerFleet();
-                    if (pf != null && pf.getCargo() != null && pf.getCargo().getCredits() != null) {
-                        pf.getCargo().getCredits().add(approvedReward);
+                    && approvedReward > 0L && !ownedRecords.containsKey(mid)
+                    && !RiderFleetController.get().isLocalRider()) {
+                Long s = effectiveShares.get(myId);
+                if (s != null && s.longValue() > 0L) {
+                    myShare = s.longValue();
+                    try {
+                        CampaignFleetAPI pf = sector.getPlayerFleet();
+                        if (pf != null && pf.getCargo() != null && pf.getCargo().getCredits() != null) {
+                            pf.getCargo().getCredits().add(myShare);
+                        }
+                    } catch (RuntimeException e) {
+                        log.warn("Multiplayer: failed to apply mission share credits for mid=" + mid + ": " + e.getMessage());
                     }
-                } catch (RuntimeException ignored) {}
+                }
             }
 
             CampaignUIAPI ui = sector.getCampaignUI();
-            if (ui != null) {
+            boolean showNotice = !personalContract || myShare > 0L || MultiplayerConfig.get().isShowTeammateContracts();
+            if (ui != null && showNotice) {
                 if (SharedMissionProtocol.OUTCOME_COMPLETED.equals(outcome)) {
-                    String extra = approvedReward > 0L ? " (+" + Misc.getDGSCredits(approvedReward) + ")" : "";
+                    String extra = myShare > 0L ? " (+" + Misc.getDGSCredits(myShare) + " share)" : "";
                     String who = byName.isEmpty() ? "" : " by " + byName;
                     MultiplayerChatUI.recordSystemNotice("Shared mission completed" + who + ": " + title + extra);
                     ui.addMessage("Multiplayer: Shared mission completed" + who + ": " + title + extra,
@@ -532,11 +565,28 @@ public final class SharedMissionController {
         }
     }
 
+    /** Pure visibility rule: Host storyline & shared world events always show; teammate personal contracts require opt-in. */
+    public static boolean shouldShowMirroredCard(MissionRecord r, boolean showTeammateContracts) {
+        if (r == null) return false;
+        if (r.scope == SharedMissionProtocol.MissionScope.INDEPENDENT_PERSONAL) {
+            return showTeammateContracts;
+        }
+        return true;
+    }
+
+    /** Immediately refreshes mirrored Intel cards after the user toggles the teammate contracts preference. */
+    public void refreshMirroredIntelCards(SectorAPI sector) {
+        if (sector == null || saving) return;
+        syncMirroredIntelCards(sector);
+    }
+
     private void syncMirroredIntelCards(SectorAPI sector) {
         IntelManagerAPI im = sector.getIntelManager();
         if (im == null) return;
+        boolean showTeammateContracts = MultiplayerConfig.get().isShowTeammateContracts();
         Set<String> activeIds = new HashSet<String>();
         for (MissionRecord r : state.listRemote()) {
+            if (!shouldShowMirroredCard(r, showTeammateContracts)) continue;
             activeIds.add(r.missionId);
             SharedMissionIntelPlugin existing = mirroredIntel.get(r.missionId);
             if (existing == null || !im.hasIntel(existing)) {
@@ -806,8 +856,26 @@ public final class SharedMissionController {
             ActionResult auth = registry.authorizeCompletion(
                     myId, session.isHosting(), oldId, outcome, payout, myId, myName);
             if (auth.accepted && state.markFinishedOnce(oldId)) {
+                if (SharedMissionProtocol.OUTCOME_COMPLETED.equals(outcome)
+                        && old.scope != SharedMissionProtocol.MissionScope.STORYLINE_GLOBAL
+                        && auth.approvedPayout > 0L && auth.payoutShares.size() > 1) {
+                    Long ownerShareObj = auth.payoutShares.get(myId);
+                    long ownerShare = ownerShareObj != null ? ownerShareObj.longValue() : auth.approvedPayout;
+                    long deduct = auth.approvedPayout - ownerShare;
+                    if (deduct > 0L) {
+                        try {
+                            CampaignFleetAPI pf = sector.getPlayerFleet();
+                            if (pf != null && pf.getCargo() != null && pf.getCargo().getCredits() != null) {
+                                float cur = pf.getCargo().getCredits().get();
+                                pf.getCargo().getCredits().subtract(Math.min((float) deduct, Math.max(0f, cur)));
+                            }
+                        } catch (RuntimeException e) {
+                            log.warn("Multiplayer: failed to adjust owner 1x credit share for mid=" + oldId + ": " + e.getMessage());
+                        }
+                    }
+                }
                 session.send(SharedMissionProtocol.doneMessage(
-                        oldId, old.title, outcome, auth.approvedPayout, myName));
+                        oldId, old.title, outcome, auth.approvedPayout, myName, auth.payoutShares));
             }
         }
     }
@@ -917,6 +985,15 @@ public final class SharedMissionController {
                 MissionItemEntry it = e.getValue();
                 if (!hasSpecialItem(cargo, it.specId, it.data)) {
                     lentMissionItems.remove(e.getKey());
+                    if (it.peerId != null && !it.peerId.isEmpty() && !myId.equals(it.peerId)) {
+                        boolean lenderIsRider = isPeerRider(session, it.peerId);
+                        for (MissionRecord ownedRec : ownedRecords.values()) {
+                            if (ownedRec.scope == SharedMissionProtocol.MissionScope.INDEPENDENT_PERSONAL) {
+                                registry.recordParticipant(myId, session.isHosting(),
+                                        ownedRec.missionId, it.peerId, lenderIsRider);
+                            }
+                        }
+                    }
                     session.send(SharedMissionProtocol.missionItemConsumeMessage(
                             myId, myName, it.peerId, it.peerName, it.specId, it.data, it.displayName, ""));
                     String line = SharedMissionProtocol.formatMissionItemUsedMessage(myName, it.displayName, it.peerName, false);
@@ -1045,6 +1122,16 @@ public final class SharedMissionController {
             if (t != null && !t.trim().isEmpty()) return t.trim();
         } catch (RuntimeException ignored) {}
         return isBounty ? "Shared Bounty" : "Shared Mission";
+    }
+
+    private static boolean isPeerRider(MultiplayerSession session, String peerId) {
+        if (session == null || peerId == null || peerId.isEmpty()) return false;
+        for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
+            if (rp != null && peerId.equals(rp.id)) {
+                return com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(rp.riderOf);
+            }
+        }
+        return false;
     }
 
     private static String stableMissionId(String ownerPeerId, IntelInfoPlugin info, String title) {

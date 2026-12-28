@@ -9,3 +9,4 @@ mp_chatHotkey,In-Game Chat Key,String,ENTER,,"Key to open Multiplayer Chat durin
 mp_colorCodePlayers,Color-Code Players,Boolean,true,,"Gives each player their own colour in the Players panel and in chat, so it is easy to tell at a glance who said or did what.",,,
 mp_verboseLogging,Verbose Diagnostic Logging,Boolean,false,,"Writes extra Multiplayer sync details to starsector.log for troubleshooting bug reports. Leave off for normal play.",,,
 mp_showPvpFleetStrength,Show PvP Fleet Strength Bars,Boolean,true,,"Shows each player's deployed fleet strength and the balance of forces during Real PvP and Simulated PvP battles. Turn this off to hide them.",,,
+mp_showTeammateContracts,Show Teammate Contracts in Intel,Boolean,false,,"Shows other Own-Fleet players' personal bar and contact contracts as read-only cards in your Intel screen. Host storyline missions and shared world events are always shown.",,,

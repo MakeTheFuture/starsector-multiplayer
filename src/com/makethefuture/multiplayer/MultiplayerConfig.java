@@ -71,6 +71,9 @@ public final class MultiplayerConfig {
     /** 1.1.0: PvP fleet strength bars and balance-of-forces slider (default on). */
     public boolean showPvpFleetStrength = true;
     private Boolean showPvpFleetStrengthOverride = null;
+    /** 1.1.0: Opt-in toggle to show teammates' personal contracts as read-only Intel cards (default off). */
+    public boolean showTeammateContracts = false;
+    private Boolean showTeammateContractsOverride = null;
     /**
      * Optional room password (0.1.6). On the Host, a non-empty password means only Guests who
      * enter the same password can join. On the Guest, this is the password sent to the Host.
@@ -372,6 +375,7 @@ public final class MultiplayerConfig {
         colorCodePlayers = o.optBoolean("colorCodePlayers", colorCodePlayers);
         verboseLogging = o.optBoolean("verboseLogging", verboseLogging);
         showPvpFleetStrength = o.optBoolean("showPvpFleetStrength", showPvpFleetStrength);
+        showTeammateContracts = o.optBoolean("showTeammateContracts", showTeammateContracts);
         hostSharedRadar = o.optBoolean("hostSharedRadar", hostSharedRadar);
         // Retired game-rule keys in older settings files are ignored; those rules are always enabled.
         showStatusBanner = o.optBoolean("showStatusBanner", showStatusBanner);
@@ -711,6 +715,35 @@ public final class MultiplayerConfig {
     /** Test/runtime override for the PvP fleet strength overlay (null = use settings). */
     public void setShowPvpFleetStrengthOverride(Boolean on) {
         showPvpFleetStrengthOverride = on;
+    }
+
+    /** Opt-in toggle to show teammates' personal contracts as read-only Intel cards (default off). */
+    public boolean isShowTeammateContracts() {
+        Boolean o = showTeammateContractsOverride;
+        if (o != null) return o.booleanValue();
+        return lunaBool("mp_showTeammateContracts", showTeammateContracts);
+    }
+
+    /** Test/runtime override for the teammate contracts Intel toggle (null = use settings). */
+    public void setShowTeammateContractsOverride(Boolean on) {
+        showTeammateContractsOverride = on;
+    }
+
+    /** Updates and persists the local teammate contracts Intel preference. */
+    public static synchronized void setShowTeammateContracts(boolean show) {
+        MultiplayerConfig cur = get();
+        cur.showTeammateContracts = show;
+        cur.showTeammateContractsOverride = Boolean.valueOf(show);
+        try {
+            String target = saveTargetFile();
+            JSONObject existing = readCommon(target);
+            if (existing == null) existing = new JSONObject();
+            existing.put("showTeammateContracts", show);
+            String text = buildSavedSettings(existing, cur.role, cur.hostAddress, cur.port, cur.roomPassword, cur);
+            Global.getSettings().writeTextFileToCommon(target, text);
+        } catch (Exception e) {
+            log.debug("Multiplayer: could not persist showTeammateContracts preference: " + e.getMessage());
+        }
     }
 
     /** Flips the live partner-visibility setting and returns the new value. */

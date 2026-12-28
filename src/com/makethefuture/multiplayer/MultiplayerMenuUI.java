@@ -1290,6 +1290,13 @@ public final class MultiplayerMenuUI {
             buildOverlayContents();
             return;
         }
+        if (MultiplayerInSessionView.BTN_SHOW_TEAMMATE_CONTRACTS.equals(id)) {
+            boolean next = !MultiplayerConfig.get().isShowTeammateContracts();
+            MultiplayerConfig.setShowTeammateContracts(next);
+            SharedMissionController.get().refreshMirroredIntelCards(Global.getSector());
+            buildOverlayContents();
+            return;
+        }
         if (MultiplayerInSessionView.BTN_DEBUG_BUNDLE.equals(id)) {
             saveDebugBundleFromMenu();
             buildOverlayContents();
