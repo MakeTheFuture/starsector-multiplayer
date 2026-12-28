@@ -6,7 +6,9 @@ import java.util.List;
 import java.util.Map;
 
 import com.fs.starfarer.api.Global;
+import com.fs.starfarer.api.campaign.CampaignFleetAPI;
 import com.fs.starfarer.api.campaign.CampaignUIAPI;
+import com.fs.starfarer.api.campaign.PlanetAPI;
 import com.fs.starfarer.api.campaign.CoreInteractionListener;
 import com.fs.starfarer.api.campaign.CoreUITabId;
 import com.fs.starfarer.api.campaign.InteractionDialogAPI;
@@ -171,6 +173,45 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         }
     }
 
+    private void updateDialogVisual(DialogSnapshot snap) {
+        if (dialog == null || dialog.getVisualPanel() == null || snap == null) return;
+        try {
+            if ("fleet".equals(snap.getVisualKind()) && Global.getSector() != null) {
+                SectorAPI sector = Global.getSector();
+                CampaignFleetAPI pf = sector.getPlayerFleet();
+                CampaignFleetAPI enemy = null;
+                if (!snap.entityId.isEmpty()) {
+                    enemy = NpcMirrorController.get().findMirror(snap.entityId);
+                    if (enemy == null) {
+                        SectorEntityToken raw = sector.getEntityById(snap.entityId);
+                        if (raw instanceof CampaignFleetAPI && raw.isAlive() && !raw.isExpired()
+                                && raw.getContainingLocation() == sector.getCurrentLocation()
+                                && !((CampaignFleetAPI) raw).isHidden()) {
+                            enemy = (CampaignFleetAPI) raw;
+                        }
+                    }
+                }
+                if (pf != null && enemy != null) {
+                    String enemyTitle = !snap.entityName.isEmpty() ? snap.entityName : enemy.getNameWithFaction();
+                    dialog.getVisualPanel().showFleetInfo("Your forces", pf, enemyTitle, enemy, null);
+                    return;
+                }
+            } else if ("planet".equals(snap.getVisualKind()) && Global.getSector() != null && !snap.entityId.isEmpty()) {
+                SectorEntityToken ent = Global.getSector().getEntityById(snap.entityId);
+                if (ent instanceof PlanetAPI) {
+                    dialog.getVisualPanel().showPlanetInfo((PlanetAPI) ent);
+                    if (!snap.activePersonId.isEmpty() || !snap.activePersonPortrait.isEmpty()) {
+                        updateActivePersonVisual(snap);
+                    }
+                    return;
+                }
+            }
+        } catch (RuntimeException e) {
+            MpTestMode.onCaughtError("rider-dialog-visual", e);
+        }
+        updateActivePersonVisual(snap);
+    }
+
     private void updateActivePersonVisual(DialogSnapshot snap) {
         if (dialog == null || dialog.getVisualPanel() == null || snap == null) return;
         if (snap.activePersonId.isEmpty() && snap.activePersonPortrait.isEmpty()) return;
@@ -307,14 +348,21 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         opts.clearOptions();
         baseOptionLabels.clear();
 
-        updateActivePersonVisual(snap);
+        updateDialogVisual(snap);
         if (!snap.activePersonName.isEmpty()) {
             text.addPara(snap.activePersonName, safeHighlightColor());
         } else if (!snap.entityName.isEmpty()) {
             text.addPara(snap.entityName, safeHighlightColor());
         }
-        for (String para : snap.paragraphs) {
-            if (para != null && !para.isEmpty()) {
+        List<Integer> pColors = snap.getParagraphColors();
+        for (int i = 0; i < snap.paragraphs.size(); i++) {
+            String para = snap.paragraphs.get(i);
+            if (para == null || para.isEmpty()) continue;
+            int rgb = (pColors != null && i < pColors.size() && pColors.get(i) != null)
+                    ? pColors.get(i).intValue() : 0;
+            if (rgb != 0) {
+                text.addPara(para, new Color(rgb));
+            } else {
                 text.addPara(para);
             }
         }
@@ -329,7 +377,15 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
             baseOptionLabels.put(opt.id, opt.baseLabel);
             String tag = activeSuggestionTags.get(opt.id);
             String label = (tag == null || tag.isEmpty()) ? opt.baseLabel : (opt.baseLabel + " [" + tag + "]");
-            if (opt.tooltip != null && !opt.tooltip.isEmpty()) {
+            Color optColor = null;
+            if (opt.colorRgb != 0) {
+                optColor = new Color(opt.colorRgb);
+            } else if (opt.storyPoint) {
+                try { optColor = Misc.getStoryOptionColor(); } catch (RuntimeException e) { optColor = safeHighlightColor(); }
+            }
+            if (optColor != null) {
+                opts.addOption(label, opt.id, optColor, (opt.tooltip != null && !opt.tooltip.isEmpty()) ? opt.tooltip : null);
+            } else if (opt.tooltip != null && !opt.tooltip.isEmpty()) {
                 opts.addOption(label, opt.id, opt.tooltip);
             } else {
                 opts.addOption(label, opt.id);
@@ -343,10 +399,10 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
             }
         }
         int rendered = baseOptionLabels.size();
-        // Long vanilla dialogues (such as Jangala) already offer trading, and riders
-        // enter the market automatically when the Host opens it.
-        if (snap.hasMarket() && rendered < 6) {
-            opts.addOption("Open Shared Market Trade", OPTION_OPEN_SHARED_MARKET,
+        // Keep the mod-added station market entry option clearly tagged at the bottom so Riders
+        // can enter the station market before the Host enters it or finishes the dialogue.
+        if (snap.hasMarket()) {
+            opts.addOption("[Multiplayer] Open Station Market", OPTION_OPEN_SHARED_MARKET,
                     safeHighlightColor(),
                     "Opens this station's live shared market screen alongside the Host and other riders.");
             rendered++;

@@ -409,12 +409,14 @@ public final class HumanPortraitBadgeController {
 
         public synchronized void create(String key, String original, Role role) throws Throwable {
             if (!onRenderThread()) throw new IllegalStateException("Portrait texture creation requires the render thread");
-            init();
-            if (cache.containsKey(key)) throw new IllegalStateException("Portrait texture key already in use");
-            int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-            int[] store = savePixelStore();
+            int previous = 0;
+            int[] store = null;
             int id = 0;
             try {
+                init();
+                if (cache.containsKey(key)) throw new IllegalStateException("Portrait texture key already in use");
+                previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+                store = savePixelStore();
                 resetPixelStore();
                 Pixels src = read(original);
                 if (role == Role.HOST && star == null) {
@@ -446,11 +448,14 @@ public final class HumanPortraitBadgeController {
                 id = 0;
             } catch (Throwable t) {
                 log.warn("Multiplayer: could not create portrait badge for " + original, t);
+                MpTestMode.onCaughtError("portrait-badge", t);
                 throw t;
             } finally {
                 if (id != 0) GL11.glDeleteTextures(id);
-                restorePixelStore(store);
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, previous);
+                if (store != null) {
+                    restorePixelStore(store);
+                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, previous);
+                }
             }
         }
 

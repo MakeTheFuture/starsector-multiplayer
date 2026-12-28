@@ -250,7 +250,32 @@ public final class FleetWarningPopupController {
         return linked && !hostSide && localRider;
     }
 
-    /** True while a fleet warning pop-up is open locally and nothing else blocks the UI. */
+    /**
+     * Preemptively dismisses an open local Rider warning pop-up (e.g. Low Supplies) so a newly
+     * arriving mirrored Host dialogue can open immediately without colliding.
+     */
+    public synchronized boolean dismissActiveLocalPopup(CampaignUIAPI ui) {
+        if (ui == null) return false;
+        InteractionDialogAPI cur = ui.getCurrentInteractionDialog();
+        boolean isWarning = riderDialogOpen
+                || (cur != null && cur.getPlugin() != null
+                    && cur.getPlugin().getClass().getName().startsWith("com.makethefuture.multiplayer.FleetWarningPopupController"));
+        if (!isWarning) return false;
+        riderDialogOpen = false;
+        riderDialogKind = "";
+        popupPauseVote = false;
+        if (cur != null) {
+            try {
+                cur.dismiss();
+            } catch (RuntimeException e) {
+                MpTestMode.onCaughtError("warning-popup-preempt", e);
+            }
+        }
+        log.info("Multiplayer: preempted local Rider warning popup for incoming Host dialogue");
+        return true;
+    }
+
+        /** True while a fleet warning pop-up is open locally and nothing else blocks the UI. */
     public synchronized boolean isWarningPopupOpenOnly(SectorAPI sector) {
         boolean open = riderDialogOpen || hostHelpShowing() || accidentDialogShowing();
         if (!open) return false;

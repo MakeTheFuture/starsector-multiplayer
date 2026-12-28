@@ -415,6 +415,40 @@ public final class LiveCombatGame {
      * and transmit CB_ENEMY even when Starsector transitions straight from FleetInteractionDialog into
      * COMBAT without another campaign tick.
      */
+    /** Pure gate: hold co-op battle announcement until Host confirms initial ship deployment. */
+    public static boolean isInitialDeploymentConfirmed(boolean showingDeploymentDialog, int deployedFriendlyShips) {
+        return !showingDeploymentDialog && deployedFriendlyShips > 0;
+    }
+
+    /** Returns true once the Host has closed the initial deployment picker and deployed >= 1 friendly ship. */
+    public static boolean isInitialDeploymentConfirmed(com.fs.starfarer.api.combat.CombatEngineAPI engine) {
+        if (engine == null) return false;
+        boolean showingDialog = false;
+        try {
+            if (engine.getCombatUI() != null) {
+                showingDialog = engine.getCombatUI().isShowingDeploymentDialog();
+            }
+        } catch (RuntimeException e) { log.debug("Multiplayer: deployment dialog probe skipped: " + e.getMessage()); }
+        int deployedFriendly = 0;
+        try {
+            com.fs.starfarer.api.combat.CombatFleetManagerAPI fm =
+                    engine.getFleetManager(com.fs.starfarer.api.mission.FleetSide.PLAYER);
+            if (fm != null && fm.getDeployedCopy() != null) {
+                deployedFriendly = fm.getDeployedCopy().size();
+            }
+        } catch (RuntimeException e) { log.debug("Multiplayer: deployed fleet count skipped: " + e.getMessage()); }
+        if (deployedFriendly == 0) {
+            try {
+                for (com.fs.starfarer.api.combat.ShipAPI s : engine.getShips()) {
+                    if (s != null && s.getOwner() == 0 && !s.isFighter() && !s.isShuttlePod() && !s.isHulk()) {
+                        deployedFriendly++;
+                    }
+                }
+            } catch (RuntimeException e) { log.debug("Multiplayer: deployed ship scan skipped: " + e.getMessage()); }
+        }
+        return isInitialDeploymentConfirmed(showingDialog, deployedFriendly);
+    }
+
     static void ensureCoopBattleAnnouncedInCombat(MultiplayerSession session, LiveCombatController c,
                                                   com.fs.starfarer.api.combat.CombatEngineAPI engine) {
         if (session == null || !session.isLinked() || c == null || engine == null) return;
@@ -424,6 +458,9 @@ public final class LiveCombatGame {
             if (me == null) return;
             BattleAPI battle = me.getBattle();
             if (c.getPhase() == LiveCombatController.Phase.IDLE && battle != null && !battleInvolvesPartner(battle)) {
+                if (!isInitialDeploymentConfirmed(engine)) {
+                    return;
+                }
                 // Flush any faction hostility change (e.g. Engage Star Fortress) immediately so peers don't get stale warnings.
                 FactionRepSyncController.get().pollNow();
                 String enemy = enemyName(battle, me);
@@ -589,7 +626,8 @@ public final class LiveCombatGame {
         // Gate on !announcedLiveCombat (not !wasInBattle) so spending time in a pre-battle encounter dialog
         // (e.g. Hegemony Battle Station) never suppresses CB_INVITE when live combat starts.
         if (inCombat && fighting && !announcedLiveCombat && session.isLinked() && c.getPhase() == LiveCombatController.Phase.IDLE
-                && !battleInvolvesPartner(battle)) {
+                && !battleInvolvesPartner(battle)
+                && isInitialDeploymentConfirmed(Global.getCombatEngine())) {
             FactionRepSyncController.get().pollNow();
             String enemy = enemyName(battle, me);
             activeEnemyFleetId = enemyId(battle, me);

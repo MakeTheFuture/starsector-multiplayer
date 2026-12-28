@@ -111,6 +111,7 @@ public final class VanillaScreenRefreshBridge {
             }
         } catch (Throwable t) {
             log.debug("Multiplayer: screen refresh bridge skipped for " + surface + ": " + t.getMessage());
+            MpTestMode.onCaughtError("screen-refresh", t);
         }
         return false;
     }
@@ -234,20 +235,59 @@ public final class VanillaScreenRefreshBridge {
      * Preserves the most recent maxParagraphs entries when long dialogues exceed the wire cap.
      */
     public static List<String> scrapeTextPanelParagraphs(TextPanelAPI textPanel, int maxParagraphs) {
+        return scrapeTextPanelParagraphs(textPanel, maxParagraphs, null);
+    }
+
+    /**
+     * Scrapes live dialogue paragraphs and optional per-paragraph RGB base colors from vanilla
+     * TextPanelAPI via public MethodHandles and LabelAPI.getColor().
+     */
+    public static List<String> scrapeTextPanelParagraphs(TextPanelAPI textPanel, int maxParagraphs,
+            List<Integer> outColorRgbs) {
         List<String> all = new ArrayList<String>();
+        List<Integer> colors = outColorRgbs != null ? new ArrayList<Integer>() : null;
         if (textPanel == null || maxParagraphs <= 0) return all;
         try {
             Object scroller = invokeZeroArg(textPanel, "getScroller");
             Object root = scroller != null ? invokeZeroArg(scroller, "getContentContainer") : null;
             if (root == null) root = scroller != null ? scroller : textPanel;
-            collectLabelText(root, all, 0);
+            collectLabelTextAndColors(root, all, colors, 0);
         } catch (Throwable e) {
             log.debug("Multiplayer: TextPanelAPI scrape skipped: " + e.getMessage());
+            MpTestMode.onCaughtError("text-panel-scrape", e);
         }
         if (all.size() > maxParagraphs) {
-            return new ArrayList<String>(all.subList(all.size() - maxParagraphs, all.size()));
+            int start = all.size() - maxParagraphs;
+            if (outColorRgbs != null && colors != null && colors.size() >= all.size()) {
+                outColorRgbs.addAll(colors.subList(start, all.size()));
+            }
+            return new ArrayList<String>(all.subList(start, all.size()));
         }
+        if (outColorRgbs != null && colors != null) outColorRgbs.addAll(colors);
         return all;
+    }
+
+    private static void collectLabelTextAndColors(Object node, List<String> out, List<Integer> colors, int depth) {
+        if (node == null || depth > 4) return;
+        if (node instanceof LabelAPI) {
+            LabelAPI lbl = (LabelAPI) node;
+            String t = lbl.getText();
+            if (t != null && !t.trim().isEmpty()) {
+                out.add(t);
+                if (colors != null) {
+                    Color c = null;
+                    try { c = lbl.getColor(); } catch (RuntimeException ignored) {}
+                    colors.add(Integer.valueOf(c != null ? (c.getRGB() & 0xFFFFFF) : 0));
+                }
+            }
+            return;
+        }
+        Object children = invokeZeroArg(node, "getChildrenCopy");
+        if (children instanceof List<?>) {
+            for (Object child : (List<?>) children) {
+                collectLabelTextAndColors(child, out, colors, depth + 1);
+            }
+        }
     }
 
     private static void collectLabelText(Object node, List<String> out, int depth) {
@@ -498,6 +538,7 @@ public final class VanillaScreenRefreshBridge {
                     // only notifies CoreUIV2.dialogDismissed(). Call that public callback directly
                     // to bypass Refit prompts and close the current tab exactly once.
                     Class<?> coreClass = loadVanilla(core, "com.fs.starfarer.ui.newui.oOOo");
+                    if (coreClass == null) coreClass = core.getClass();
                     MethodHandle dismissed = PUBLIC_LOOKUP.findVirtual(coreClass, "dialogDismissed",
                             MethodType.methodType(void.class, base, int.class));
                     com.fs.starfarer.api.campaign.CoreInteractionListener listener =
@@ -525,6 +566,7 @@ public final class VanillaScreenRefreshBridge {
             return true;
         } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandles.invoke() declares throws Throwable
             log.warn("Multiplayer: could not close native CoreUI screen: " + t);
+            MpTestMode.onCaughtError("screen-refresh-close", t);
             return false;
         }
     }
@@ -541,8 +583,10 @@ public final class VanillaScreenRefreshBridge {
         Class<?> buttonsClass;
         if (coreClass != null && coreClass.isInstance(core)) {
             Class<?> panelClass = loadVanilla(core, "com.fs.starfarer.ui.z");
-            Object current = PUBLIC_LOOKUP.findVirtual(coreClass, "getCurrentTab",
-                    MethodType.methodType(panelClass)).invoke(core);
+            Object current = panelClass != null
+                    ? PUBLIC_LOOKUP.findVirtual(coreClass, "getCurrentTab",
+                            MethodType.methodType(panelClass)).invoke(core)
+                    : optionalGetter(core, "getCurrentTab", "com.fs.starfarer.ui.z");
             if (current != null) return;
             buttonsClass = loadVanilla(core, "com.fs.starfarer.ui.newui.X");
             buttonClass = loadVanilla(core, "com.fs.starfarer.ui.n");
@@ -749,10 +793,12 @@ public final class VanillaScreenRefreshBridge {
         if (buttonMap == null || buttonMap.isEmpty()) return false;
 
         Object targetBtn = null;
+        String optStr = String.valueOf(optionId);
         for (Map.Entry<?, ?> e : buttonMap.entrySet()) {
             Object item = e.getValue();
             Object data = HostDialogMirrorBridge.extractOptionData(item);
-            if (optionId.equals(data) || optionId.equals(item)) {
+            if (optionId.equals(data) || optionId.equals(item)
+                    || (data != null && optStr.equals(String.valueOf(data)))) {
                 targetBtn = e.getKey();
                 break;
             }
@@ -799,7 +845,8 @@ public final class VanillaScreenRefreshBridge {
                     MethodType.methodType(void.class, float.class, boolean.class)).invoke(textRenderer, 1f, true);
             return true;
         } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandles.invoke() declares throws Throwable
-            log.debug("Multiplayer: applyOptionVoteHighlights skipped: " + t.getMessage());
+            log.warn("Multiplayer: applyOptionVoteHighlights failed: " + t);
+            MpTestMode.onCaughtError("vote-highlight", t);
             return false;
         }
     }

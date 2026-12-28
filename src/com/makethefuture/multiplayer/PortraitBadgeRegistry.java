@@ -130,9 +130,10 @@ public final class PortraitBadgeRegistry {
                 if (people.isEmpty()) backend.flushRetired();
                 backend.create(key, original, role);
                 textures.put(key, Integer.valueOf(0));
-            } catch (Throwable t) {
+            } catch (Throwable t) { // THROWABLE-EXEMPT: Backend.create declares throws Throwable for MethodHandles.invoke()
                 if (existing != null) remove(person);
                 person.setPortraitSprite(original);
+                MpTestMode.onCaughtError("portrait-badge-registry", t);
                 return false;
             }
         }

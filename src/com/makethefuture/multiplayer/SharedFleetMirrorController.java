@@ -13,6 +13,7 @@ import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.campaign.CampaignFleetAPI;
 import com.fs.starfarer.api.campaign.CampaignUIAPI;
 import com.fs.starfarer.api.campaign.CargoAPI;
+import com.fs.starfarer.api.campaign.econ.SubmarketAPI;
 import com.fs.starfarer.api.campaign.CargoAPI.CargoItemType;
 import com.fs.starfarer.api.campaign.CargoStackAPI;
 import com.fs.starfarer.api.campaign.CoreUITabId;
@@ -33,6 +34,7 @@ import com.fs.starfarer.api.util.Misc;
 import com.makethefuture.multiplayer.net.MultiplayerMessage;
 import com.makethefuture.multiplayer.net.RiderProtocol;
 import com.makethefuture.multiplayer.net.SharedFleetProtocol;
+import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol;
 import com.makethefuture.multiplayer.net.SharedFleetProtocol.EditLock;
 import com.makethefuture.multiplayer.net.SharedFleetProtocol.OfficerRec;
 import com.makethefuture.multiplayer.net.SharedFleetProtocol.ShipRec;
@@ -88,6 +90,13 @@ public final class SharedFleetMirrorController {
     private boolean riderPendingPodBaseline = false;
     private LocationAPI riderPodGuardLocation = null;
     private boolean riderSharedMarketView = false;
+    private Snapshot riderConcurrentBaseline = null;
+    private final Map<String, Integer> riderMarketBaseline = new LinkedHashMap<String, Integer>();
+    private long riderMarketBaselineCredits = 0L;
+    private boolean riderMarketBaselineValid = false;
+    private final Set<String> pendingMarketTxIds = new LinkedHashSet<String>();
+    private long pendingMarketTxUntilMs = 0L;
+    private long marketTxSeq = 0L;
     private String lastNotice = "";
     private long lastPinLogMs = 0L;
     private int pinCorrections = 0;
@@ -204,6 +213,12 @@ public final class SharedFleetMirrorController {
         riderPendingPodBaseline = false;
         riderPodGuardLocation = null;
         riderSharedMarketView = false;
+        riderConcurrentBaseline = null;
+        riderMarketBaseline.clear();
+        riderMarketBaselineCredits = 0L;
+        riderMarketBaselineValid = false;
+        pendingMarketTxIds.clear();
+        pendingMarketTxUntilMs = 0L;
         tradeLockWanted = false;
         tradeLockDenied = false;
         tradeLockPending = false;
@@ -1310,37 +1325,202 @@ public final class SharedFleetMirrorController {
         if (pf == null) return;
         manageLocalEditor(sector, session, false, true);
         boolean open = managedTabOpen(sector);
+        boolean market = open && isRiderSharedMarket(sector);
         boolean holds;
         boolean tradeWants;
-        synchronized (this) { holds = localHoldsLock; tradeWants = tradeLockWanted; }
-        if (SharedFleetProtocol.shouldPinRiderResources(open, tradeWants, holds)) pinRiderResources(pf);
-        // Live-stream confirmed Fleet/Cargo edits while the Rider holds the lock and the tab stays open.
-        if (open && holds) {
-            maybeStreamRiderLiveEdit(sector, session, pf);
+        boolean hasPendingMarketTx;
+        long now = System.currentTimeMillis();
+        synchronized (this) {
+            if (!pendingMarketTxIds.isEmpty() && now > pendingMarketTxUntilMs) {
+                pendingMarketTxIds.clear();
+            }
+            holds = localHoldsLock;
+            tradeWants = tradeLockWanted;
+            hasPendingMarketTx = !pendingMarketTxIds.isEmpty();
         }
-        // Denied editor: actively close the denied screen, purge any unauthorized cargo pods, and revert.
         boolean denied;
         synchronized (this) { denied = deniedWhileOpen; }
         purgeRiderDeniedPods(sector);
-        if (open && denied) {
-            if (!knownPodIdsCaptured) snapshotKnownPods(pf);
-            boolean market = isRiderSharedMarket(sector);
+        if (open && denied && !market) {
             closeDeniedCoreTab(sector);
             purgeUnauthorizedCargoPods(pf);
-            Snapshot snap;
-            synchronized (this) { snap = riderMirror; }
-            if (snap != null) {
-                if (!market) {
-                    apply(pf, snap, true);
-                } else {
-                    // The shared Market stays open; only undo direct edits that bypass Host-arbitrated trades.
-                    Snapshot current = capture(pf, 0L, true);
-                    if (!normalizedBody(current).equals(normalizedBody(snap))) apply(pf, snap, true);
-                }
-            }
-        } else if (!denied && knownPodIdsCaptured && !riderDeniedPodGuard && !riderPendingPodBaseline) {
+            return;
+        }
+        if (market) {
+            // Live Market Trade: stream confirmed buy/sell/storage deltas through Host's AtomicMarketTradeArbitrator.
+            if (!denied) pollRiderLiveMarketTrade(sector, session, pf);
+            return;
+        }
+        if (!hasPendingMarketTx && SharedFleetProtocol.shouldPinRiderResources(open, tradeWants, holds)) {
+            pinRiderResources(pf);
+        }
+        // Live-stream concurrent Fleet/Refit/Cargo/Officers edits while the tab stays open.
+        if (open && holds) {
+            maybeStreamRiderLiveEdit(sector, session, pf);
+        }
+        purgeRiderDeniedPods(sector);
+        if (knownPodIdsCaptured && !riderDeniedPodGuard && !riderPendingPodBaseline) {
             knownPodIdsBeforeDenied.clear();
             knownPodIdsCaptured = false;
+        }
+    }
+
+    private static Map<String, Integer> captureMarketCargoMap(CampaignFleetAPI pf) {
+        Map<String, Integer> out = new LinkedHashMap<String, Integer>();
+        if (pf == null || pf.getCargo() == null) return out;
+        CargoAPI c = pf.getCargo();
+        for (CargoStackAPI st : c.getStacksCopy()) {
+            if (st == null || st.getSize() <= 0f) continue;
+            if (st.isCommodityStack() && st.getCommodityId() != null && !st.getCommodityId().isEmpty()) {
+                String id = st.getCommodityId();
+                int q = Math.round(st.getSize());
+                out.put(id, (out.containsKey(id) ? out.get(id) : 0) + q);
+            }
+        }
+        return out;
+    }
+
+    private synchronized void resetRiderMarketBaseline(CampaignFleetAPI pf) {
+        riderMarketBaseline.clear();
+        riderMarketBaseline.putAll(captureMarketCargoMap(pf));
+        riderMarketBaselineCredits = (pf != null && pf.getCargo() != null && pf.getCargo().getCredits() != null)
+                ? (long) pf.getCargo().getCredits().get() : 0L;
+        riderMarketBaselineValid = pf != null;
+    }
+
+    /**
+     * Detects live Rider buy/sell/storage transactions on the real Starsector Market Trade screen
+     * and submits them through {@link SharedScreenSyncController#submitRiderMarketTrade}.
+     */
+    private void pollRiderLiveMarketTrade(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI pf) {
+        if (sector == null || session == null || pf == null || pf.getCargo() == null) return;
+        if (isLiveEditBlockedByModal(sector)) return;
+        synchronized (this) {
+            if (!riderMarketBaselineValid) {
+                resetRiderMarketBaseline(pf);
+                return;
+            }
+        }
+        Map<String, Integer> nowMap = captureMarketCargoMap(pf);
+        long nowCredits = pf.getCargo().getCredits() != null ? (long) pf.getCargo().getCredits().get() : 0L;
+        Map<String, Integer> baseMap;
+        long baseCredits;
+        synchronized (this) {
+            baseMap = new LinkedHashMap<String, Integer>(riderMarketBaseline);
+            baseCredits = riderMarketBaselineCredits;
+        }
+
+        Set<String> allIds = new LinkedHashSet<String>();
+        allIds.addAll(baseMap.keySet());
+        allIds.addAll(nowMap.keySet());
+        Map<String, Integer> deltas = new LinkedHashMap<String, Integer>();
+        for (String id : allIds) {
+            int b = baseMap.containsKey(id) ? baseMap.get(id) : 0;
+            int n = nowMap.containsKey(id) ? nowMap.get(id) : 0;
+            if (n != b) deltas.put(id, n - b);
+        }
+        if (deltas.isEmpty()) return;
+
+        CampaignUIAPI ui = sector.getCampaignUI();
+        SubmarketAPI activeSub = VanillaScreenRefreshBridge.getActiveSubmarket(ui);
+        String marketId = (activeSub != null && activeSub.getMarket() != null && activeSub.getMarket().getId() != null)
+                ? activeSub.getMarket().getId()
+                : SharedScreenSyncController.get().getScreenGuard().getHostMarketId();
+        String submarketId = (activeSub != null && activeSub.getSpecId() != null)
+                ? activeSub.getSpecId()
+                : SharedScreenSyncController.get().getScreenGuard().getHostSubmarketId();
+        if ((marketId == null || marketId.isEmpty()) && ui != null && ui.getCurrentInteractionDialog() != null
+                && ui.getCurrentInteractionDialog().getPlugin() instanceof RiderMirroredDialogPlugin) {
+            SharedScreenSyncProtocol.DialogSnapshot ds =
+                    ((RiderMirroredDialogPlugin) ui.getCurrentInteractionDialog().getPlugin()).getCurrentSnapshot();
+            if (ds != null && ds.hasMarket()) {
+                marketId = ds.marketId;
+                if (submarketId == null || submarketId.isEmpty()) {
+                    submarketId = !ds.activeSubmarketId.isEmpty() ? ds.activeSubmarketId : "open_market";
+                }
+            }
+        }
+        if (marketId == null || marketId.isEmpty()) return;
+        if (submarketId == null || submarketId.isEmpty()) submarketId = "open_market";
+
+        boolean isStorage = "storage".equalsIgnoreCase(submarketId);
+        long creditDelta = nowCredits - baseCredits;
+        int totalAbsUnits = 0;
+        for (int d : deltas.values()) totalAbsUnits += Math.abs(d);
+        long fallbackUnitPrice = (totalAbsUnits > 0 && !isStorage) ? Math.abs(creditDelta) / totalAbsUnits : 0L;
+
+        long nowMs = System.currentTimeMillis();
+        for (Map.Entry<String, Integer> en : deltas.entrySet()) {
+            String itemId = en.getKey();
+            int delta = en.getValue();
+            int qty = Math.abs(delta);
+            SharedScreenSyncProtocol.TradeOp op;
+            if (isStorage) {
+                op = delta > 0 ? SharedScreenSyncProtocol.TradeOp.STORAGE_OUT
+                        : SharedScreenSyncProtocol.TradeOp.STORAGE_IN;
+            } else {
+                op = delta > 0 ? SharedScreenSyncProtocol.TradeOp.BUY
+                        : SharedScreenSyncProtocol.TradeOp.SELL;
+            }
+            long unitPrice = 0L;
+            if (!isStorage) {
+                unitPrice = computeLiveUnitPrice(activeSub, itemId, op == SharedScreenSyncProtocol.TradeOp.BUY, fallbackUnitPrice);
+            }
+            String txId;
+            synchronized (this) {
+                txId = "mtx_" + session.getMyPeerId() + "_" + (++marketTxSeq);
+                pendingMarketTxIds.add(txId);
+                pendingMarketTxUntilMs = nowMs + 3000L;
+            }
+            int clampedUnitPrice = (int) Math.max(0L, Math.min(Integer.MAX_VALUE, unitPrice));
+            SharedScreenSyncProtocol.MarketTradeTxReq req = new SharedScreenSyncProtocol.MarketTradeTxReq(
+                    txId, marketId, submarketId, op, itemId, qty, clampedUnitPrice, true);
+            SharedScreenSyncController.get().submitRiderMarketTrade(session, req);
+            log.info("Multiplayer: rider live market trade submitted | txId=" + txId + " op=" + op
+                    + " item=" + itemId + " qty=" + qty + " unitPrice=" + unitPrice
+                    + " market=" + marketId + "/" + submarketId);
+        }
+        resetRiderMarketBaseline(pf);
+    }
+
+    private static long computeLiveUnitPrice(SubmarketAPI sub, String itemId, boolean buying, long fallback) {
+        if (sub != null && sub.getMarket() != null && itemId != null && !itemId.isEmpty()) {
+            try {
+                float tariff = Math.max(0f, sub.getTariff());
+                if (buying) {
+                    float base = sub.getMarket().getSupplyPrice(itemId, 1, true);
+                    if (base > 0f) return Math.max(1L, Math.round(base * (1f + tariff)));
+                } else {
+                    float base = sub.getMarket().getDemandPrice(itemId, 1, true);
+                    if (base > 0f) return Math.max(1L, Math.round(base * Math.max(0f, 1f - tariff)));
+                }
+            } catch (RuntimeException e) { log.debug("Multiplayer: live market unit price fallback: " + e.getMessage()); }
+        }
+        return Math.max(0L, fallback);
+    }
+
+    /** Called by SharedScreenSyncController when the Host ACKs or rejects a Rider market trade. */
+    void onRiderMarketTradeAck(SectorAPI sector, SharedScreenSyncProtocol.MarketTradeTxResult res) {
+        if (res == null) return;
+        synchronized (this) {
+            pendingMarketTxIds.remove(res.txId);
+        }
+        CampaignFleetAPI pf = sector == null ? null : sector.getPlayerFleet();
+        if (res.accepted) {
+            if (pf != null) resetRiderMarketBaseline(pf);
+            log.info("Multiplayer: rider live market trade accepted | txId=" + res.txId
+                    + " qty=" + res.appliedQty + " credits=" + res.newCredits);
+        } else {
+            Snapshot snap;
+            synchronized (this) { snap = riderMirror; }
+            if (pf != null && snap != null) {
+                apply(pf, snap, true);
+                resetRiderMarketBaseline(pf);
+            }
+            if (sector != null && res.reason != null && !res.reason.isEmpty()) {
+                notice(sector, res.reason);
+            }
+            log.info("Multiplayer: rider live market trade rejected | txId=" + res.txId + " reason=" + res.reason);
         }
     }
 
@@ -1397,14 +1577,24 @@ public final class SharedFleetMirrorController {
         Snapshot baseSnap;
         long lastPush;
         synchronized (this) {
-            if (lastLivePushedBody.isEmpty() && riderMirror != null) {
-                lastLivePushedBody = normalizedBody(riderMirror);
+            if (riderConcurrentBaseline == null && riderMirror != null) {
+                riderConcurrentBaseline = riderMirror;
+            }
+            if (lastLivePushedBody.isEmpty() && riderConcurrentBaseline != null) {
+                lastLivePushedBody = normalizedBody(riderConcurrentBaseline);
             }
             prevBody = lastLivePushedBody;
-            baseSnap = riderMirror;
+            baseSnap = riderConcurrentBaseline != null ? riderConcurrentBaseline : riderMirror;
             lastPush = lastLivePushMs;
         }
         boolean changed = !normBody.isEmpty() && !normBody.equals(prevBody);
+        if (!changed && baseSnap != null) {
+            // Also detect direct Cargo supply/fuel/crew/marine ejects while on the paused Cargo screen.
+            changed = Math.abs(edited.supplies - baseSnap.supplies) >= 0.5f
+                    || Math.abs(edited.fuel - baseSnap.fuel) >= 0.5f
+                    || edited.crew != baseSnap.crew
+                    || edited.marines != baseSnap.marines;
+        }
         if (!SharedFleetProtocol.shouldStreamLiveEdit(true, true, modalOpen, now, lastPush, LIVE_PUSH_INTERVAL_MS, changed)) {
             return;
         }
@@ -1418,16 +1608,22 @@ public final class SharedFleetMirrorController {
             bSeq = localLockBaseSeq;
             eSeq = ++localEditSeq;
             lastLivePushedBody = normalizedBody(edited);
+            riderConcurrentBaseline = edited;
             lastLivePushMs = now;
         }
-        session.send(new MultiplayerMessage(SharedFleetProtocol.SHARED_FLEET_EDIT_PUSH)
+        MultiplayerMessage push = new MultiplayerMessage(SharedFleetProtocol.SHARED_FLEET_EDIT_PUSH)
                 .put("to", SharedFleetProtocol.HOST_PEER_ID)
                 .put("peer", me)
                 .put("live", true)
+                .put("concurrent", true)
                 .put("token", tok)
                 .put("editSeq", eSeq)
                 .put("baseSeq", bSeq)
-                .put("snap", SharedFleetProtocol.encodeSnapshot(edited)));
+                .put("snap", SharedFleetProtocol.encodeSnapshot(edited));
+        if (baseSnap != null) {
+            push.put("baseSnap", SharedFleetProtocol.encodeSnapshot(baseSnap));
+        }
+        session.send(push);
         // Flush any newly confirmed ejected cargo pods immediately so they spawn on the Host right away.
         SpaceEntitiesSyncController.get().pollContainersNow(sector, session);
         log.info("Multiplayer: shared fleet live edit streamed | peer=" + me + " editSeq=" + eSeq);
@@ -1524,40 +1720,40 @@ public final class SharedFleetMirrorController {
             managedTabWasOpen = true;
             if (!active) return;
             if (host) {
-                if (lock.request(me, session.myDisplayName(), seq)) {
-                    synchronized (this) { localHoldsLock = true; deniedWhileOpen = false; }
-                    log.info("Multiplayer: shared fleet lock acquired | holder=host");
-                } else {
-                    synchronized (this) { localHoldsLock = false; deniedWhileOpen = true; }
-                    notice(sector, SharedFleetProtocol.lockedByNotice(lock.holderName()));
-                    closeDeniedCoreTab(sector);
-                    log.info("Multiplayer: shared fleet lock denied | requester=host holder=" + lock.holderPeerId());
-                }
+                synchronized (this) { localHoldsLock = true; deniedWhileOpen = false; }
+                log.info("Multiplayer: shared fleet concurrent editor opened | holder=host");
             } else {
-                boolean alreadyHolds;
-                synchronized (this) { alreadyHolds = localHoldsLock; }
-                if (!alreadyHolds) {
-                    CampaignFleetAPI pf = sector.getPlayerFleet();
-                    purgeRiderDeniedPods(sector);
-                    if (pf != null && !riderDeniedPodGuard) {
-                        // Capture before the Host answers so pods created while the request is pending are purged too.
-                        snapshotKnownPods(pf);
-                        riderPodGuardLocation = pf.getContainingLocation();
-                        riderPendingPodBaseline = true;
+                CampaignFleetAPI pf = sector.getPlayerFleet();
+                purgeRiderDeniedPods(sector);
+                if (pf != null && !riderDeniedPodGuard && !knownPodIdsCaptured) {
+                    snapshotKnownPods(pf);
+                    riderPodGuardLocation = pf.getContainingLocation();
+                    riderPendingPodBaseline = true;
+                }
+                if (isRiderSharedMarket(sector)) {
+                    synchronized (this) {
+                        localHoldsLock = false;
+                        lockRequested = false;
+                        deniedWhileOpen = false;
                     }
-                    if (isRiderSharedMarket(sector)) {
-                        // Every rider may view the Host's Market; trades go through the Host's market arbitrator.
-                        synchronized (this) { localHoldsLock = false; lockRequested = false; deniedWhileOpen = true; }
-                        riderSharedMarketView = true;
-                        riderDeniedPodGuard = true;
-                        riderPendingPodBaseline = false;
-                    } else {
-                        synchronized (this) { localHoldsLock = false; lockRequested = true; deniedWhileOpen = false; }
-                        riderSharedMarketView = false;
-                        session.send(new MultiplayerMessage(SharedFleetProtocol.FLEET_EDIT_LOCK_REQ)
-                                .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me));
-                        log.info("Multiplayer: shared fleet lock requested | peer=" + me);
+                    riderSharedMarketView = true;
+                    riderDeniedPodGuard = false;
+                    riderPendingPodBaseline = false;
+                    resetRiderMarketBaseline(pf);
+                    log.info("Multiplayer: rider live shared market opened | peer=" + me);
+                } else {
+                    Snapshot base = pf != null ? capture(pf, 0L, true) : riderMirror;
+                    synchronized (this) {
+                        localHoldsLock = true;
+                        lockRequested = false;
+                        deniedWhileOpen = false;
+                        riderConcurrentBaseline = base;
+                        lastLivePushedBody = normalizedBody(base);
+                        lastLivePushMs = 0L;
                     }
+                    riderSharedMarketView = false;
+                    riderDeniedPodGuard = false;
+                    log.info("Multiplayer: shared fleet concurrent editor opened | peer=" + me);
                 }
             }
         } else if (!open && managedTabWasOpen) {
@@ -1570,50 +1766,54 @@ public final class SharedFleetMirrorController {
             synchronized (this) { tradeWants = tradeLockWanted; }
             if (tradeWants) return; // partner menu / trade still uses the lock; endTradeLock releases it
             if (host) {
-                if (holds && lock.release(me)) {
-                    synchronized (this) { localHoldsLock = false; }
-                    log.info("Multiplayer: shared fleet lock released | holder=host");
-                    broadcastSnapshot(sector, session, true);
-                }
                 synchronized (this) { localHoldsLock = false; }
+                broadcastSnapshot(sector, session, true);
+            } else if (riderSharedMarketView) {
+                pollRiderLiveMarketTrade(sector, session, sector.getPlayerFleet());
+                riderSharedMarketView = false;
+                synchronized (this) { riderMarketBaselineValid = false; }
             } else if (holds) {
-                Snapshot edited = capture(sector.getPlayerFleet(), 0L, true);
+                CampaignFleetAPI pf = sector.getPlayerFleet();
+                Snapshot edited = capture(pf, 0L, true);
                 Snapshot baseSnap;
                 long tok;
                 long bSeq;
                 long eSeq;
                 synchronized (this) {
-                    baseSnap = riderMirror;
+                    baseSnap = riderConcurrentBaseline != null ? riderConcurrentBaseline : riderMirror;
                     tok = localLockToken;
                     bSeq = localLockBaseSeq;
                     eSeq = ++localEditSeq;
                 }
-                enforceRiderHumanShipGuardrails(sector, session, sector.getPlayerFleet(), edited, baseSnap, false, me);
-                session.send(new MultiplayerMessage(SharedFleetProtocol.SHARED_FLEET_EDIT_PUSH)
-                        .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me)
-                        .put("live", false)
-                        .put("token", tok)
-                        .put("editSeq", eSeq)
-                        .put("baseSeq", bSeq)
-                        .put("snap", SharedFleetProtocol.encodeSnapshot(edited)));
-                session.send(new MultiplayerMessage(SharedFleetProtocol.FLEET_EDIT_LOCK_RELEASE)
-                        .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me));
-                // Flush any cargo pods dropped while in Inventory immediately so they spawn on the Host.
-                SpaceEntitiesSyncController.get().pollContainersNow(sector, session);
+                boolean changed = baseSnap == null || !normalizedBody(edited).equals(normalizedBody(baseSnap))
+                        || Math.abs(edited.supplies - baseSnap.supplies) >= 0.5f
+                        || Math.abs(edited.fuel - baseSnap.fuel) >= 0.5f
+                        || edited.crew != baseSnap.crew || edited.marines != baseSnap.marines;
+                if (changed) {
+                    enforceRiderHumanShipGuardrails(sector, session, pf, edited, baseSnap, false, me);
+                    MultiplayerMessage push = new MultiplayerMessage(SharedFleetProtocol.SHARED_FLEET_EDIT_PUSH)
+                            .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me)
+                            .put("live", false)
+                            .put("concurrent", true)
+                            .put("token", tok)
+                            .put("editSeq", eSeq)
+                            .put("baseSeq", bSeq)
+                            .put("snap", SharedFleetProtocol.encodeSnapshot(edited));
+                    if (baseSnap != null) push.put("baseSnap", SharedFleetProtocol.encodeSnapshot(baseSnap));
+                    session.send(push);
+                    SpaceEntitiesSyncController.get().pollContainersNow(sector, session);
+                }
                 synchronized (this) {
                     localHoldsLock = false;
+                    riderConcurrentBaseline = null;
                     localLockToken = 0L;
                     localLockBaseSeq = 0L;
                     localEditSeq = 0L;
                     lastLivePushedBody = "";
                     lastLivePushMs = 0L;
                 }
-                log.info("Multiplayer: shared fleet edit pushed and lock released | peer=" + me
+                log.info("Multiplayer: shared fleet concurrent editor closed | peer=" + me
                         + " ships=" + edited.shipCount());
-            } else if (!denied) {
-                // Closed before the grant arrived: release anyway so the Host never keeps a stale lock.
-                session.send(new MultiplayerMessage(SharedFleetProtocol.FLEET_EDIT_LOCK_RELEASE)
-                        .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me));
             }
         }
         if (host && open) {
@@ -1672,6 +1872,40 @@ public final class SharedFleetMirrorController {
                     log.info("Multiplayer: shared fleet lock released | holder=" + from);
                 }
             } else if (SharedFleetProtocol.SHARED_FLEET_EDIT_PUSH.equals(type)) {
+                boolean concurrentPush = m.getBool("concurrent", false);
+                if (concurrentPush) {
+                    boolean authorizedRider = false;
+                    for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
+                        if (rp != null && from.equals(rp.id) && RiderProtocol.isRiderPeer(rp.riderOf)) {
+                            authorizedRider = true;
+                            break;
+                        }
+                    }
+                    if (!authorizedRider) {
+                        log.warn("Multiplayer: rejected concurrent shared fleet edit from unauthorized peer=" + from);
+                        return;
+                    }
+                    Snapshot edited = SharedFleetProtocol.decodeSnapshot(m.get("snap", ""));
+                    String baseEnc = m.get("baseSnap", "");
+                    Snapshot baseSnap = !baseEnc.isEmpty() ? SharedFleetProtocol.decodeSnapshot(baseEnc) : lastHostSnapshot;
+                    CampaignFleetAPI pf = sector.getPlayerFleet();
+                    if (pf == null) return;
+                    Snapshot hostNow = capture(pf, seq, false);
+                    Snapshot merged = SharedFleetProtocol.mergeConcurrentEdit(hostNow, baseSnap, edited, false);
+                    String switchShipId = enforceRiderHumanShipGuardrails(sector, session, pf, merged, hostNow, true, from);
+                    apply(pf, merged, false);
+                    if (!switchShipId.isEmpty()) {
+                        if (RiderFleetController.get().reassignRiderShipOnHost(sector, session, pf, from, switchShipId)) {
+                            RiderOfficerController.get().syncHostRiderOfficerNow(session, pf, from, switchShipId);
+                        }
+                    }
+                    RiderFleetController.get().protectShelvedShipsOnHost(pf);
+                    refreshOpenCoreTab(sector);
+                    log.info("Multiplayer: concurrent shared fleet delta merged on Host | from=" + from
+                            + " ships=" + merged.shipCount() + " credits=" + merged.credits);
+                    broadcastSnapshot(sector, session, true);
+                    return;
+                }
                 long pushToken = m.getLong("token", 0L);
                 long pushEditSeq = m.getLong("editSeq", 0L);
                 long pushBaseSeq = m.getLong("baseSeq", -1L);
@@ -1738,13 +1972,38 @@ public final class SharedFleetMirrorController {
             }
         } else if (rider) {
             if (SharedFleetProtocol.SHARED_FLEET_SYNC.equals(type)) {
-                boolean holdsOrPending;
-                synchronized (this) { holdsOrPending = localHoldsLock || lockRequested; }
                 Snapshot s = SharedFleetProtocol.decodeSnapshot(m.get("snap", ""));
-                synchronized (this) { riderMirror = s; }
-                if (holdsOrPending) return; // never overwrite the editor's in-progress changes
-                apply(sector.getPlayerFleet(), s, true);
+                boolean hasPendingMarket;
+                boolean holds;
+                boolean tradeWants;
+                Snapshot prevBase;
+                synchronized (this) {
+                    riderMirror = s;
+                    hasPendingMarket = !pendingMarketTxIds.isEmpty() && System.currentTimeMillis() < pendingMarketTxUntilMs;
+                    holds = localHoldsLock;
+                    tradeWants = tradeLockWanted;
+                    prevBase = riderConcurrentBaseline;
+                }
+                if (tradeWants || hasPendingMarket) return;
+                CampaignFleetAPI pf = sector.getPlayerFleet();
+                if (pf == null) return;
+                Snapshot toApply = s;
+                if (holds && managedTabOpen(sector) && !isRiderSharedMarket(sector)) {
+                    Snapshot localNow = capture(pf, 0L, true);
+                    if (prevBase != null && !normalizedBody(localNow).equals(normalizedBody(prevBase))) {
+                        toApply = SharedFleetProtocol.mergeConcurrentEdit(s, prevBase, localNow, false);
+                    }
+                    synchronized (this) {
+                        riderConcurrentBaseline = s;
+                        lastLivePushedBody = normalizedBody(toApply);
+                    }
+                }
+                apply(pf, toApply, true);
+                if (isRiderSharedMarket(sector)) {
+                    resetRiderMarketBaseline(pf);
+                }
                 RiderFleetController.get().reapplyRiderModifiers();
+                refreshOpenCoreTab(sector);
                 log.info("Multiplayer: rider mirror applied | seq=" + s.seq + " ships=" + s.shipCount()
                         + " officers=" + s.officers.size() + " credits=" + s.credits);
             } else if (SharedFleetProtocol.FLEET_EDIT_LOCK_GRANT.equals(type)) {
@@ -1813,6 +2072,23 @@ public final class SharedFleetMirrorController {
                 }
                 log.info("Multiplayer: shared fleet lock denied to local rider | holder=" + m.get("holder", ""));
             }
+        }
+    }
+
+    private static void refreshOpenCoreTab(SectorAPI sector) {
+        if (sector == null || sector.getCampaignUI() == null) return;
+        CampaignUIAPI ui = sector.getCampaignUI();
+        CoreUITabId tab = ui.getCurrentCoreTab();
+        if (tab == null) return;
+        if (tab == CoreUITabId.FLEET) {
+            VanillaScreenRefreshBridge.refreshOpenSurface(ui, SharedScreenSyncProtocol.Surface.FLEET);
+        } else if (tab == CoreUITabId.REFIT) {
+            VanillaScreenRefreshBridge.refreshOpenSurface(ui, SharedScreenSyncProtocol.Surface.REFIT);
+        } else if (tab == CoreUITabId.CARGO) {
+            SharedScreenSyncProtocol.Surface surf = VanillaScreenRefreshBridge.getActiveSubmarket(ui) != null
+                    ? SharedScreenSyncProtocol.Surface.MARKET_TRADE
+                    : SharedScreenSyncProtocol.Surface.CARGO;
+            VanillaScreenRefreshBridge.refreshOpenSurface(ui, surf);
         }
     }
 }

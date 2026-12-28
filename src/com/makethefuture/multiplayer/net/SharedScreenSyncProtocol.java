@@ -888,12 +888,23 @@ public final class SharedScreenSyncProtocol {
         public final String baseLabel;
         public final boolean enabled;
         public final String tooltip;
+        /** Optional ARGB/RGB color (0 = default vanilla option color). */
+        public final int colorRgb;
+        /** True when this option is a Story Point action. */
+        public final boolean storyPoint;
 
         public DialogOption(String id, String baseLabel, boolean enabled, String tooltip) {
+            this(id, baseLabel, enabled, tooltip, 0, false);
+        }
+
+        public DialogOption(String id, String baseLabel, boolean enabled, String tooltip,
+                int colorRgb, boolean storyPoint) {
             this.id = id == null ? "" : id.trim();
             this.baseLabel = baseLabel == null ? "" : baseLabel;
             this.enabled = enabled;
             this.tooltip = tooltip == null ? "" : tooltip;
+            this.colorRgb = colorRgb;
+            this.storyPoint = storyPoint;
         }
     }
 
@@ -915,9 +926,27 @@ public final class SharedScreenSyncProtocol {
         public final List<CommDirEntrySnapshot> commDirEntries;
         /** Stable for the lifetime of one Host interaction dialogue; 0 when no session is supplied. */
         private int dialogSessionId = 0;
+        /** VisualPanel hint: "fleet", "planet", "entity", or "". */
+        private String visualKind = "";
+        /** Parallel optional base RGB colors per paragraph (0 = default). */
+        private List<Integer> paragraphColors = Collections.emptyList();
 
         public int getDialogSessionId() {
             return dialogSessionId;
+        }
+
+        public String getVisualKind() {
+            return visualKind;
+        }
+
+        public List<Integer> getParagraphColors() {
+            return paragraphColors;
+        }
+
+        public void setVisualMetadata(String visualKind, List<Integer> paragraphColors) {
+            this.visualKind = visualKind == null ? "" : visualKind.trim();
+            this.paragraphColors = paragraphColors == null ? Collections.<Integer>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<Integer>(paragraphColors));
         }
 
         public DialogSnapshot(int epoch, boolean active, String entityId, String entityName,
@@ -993,10 +1022,15 @@ public final class SharedScreenSyncProtocol {
                 if (!c.portraitSprite.isEmpty()) m.put("cdPt" + i, c.portraitSprite);
                 if (c.important) m.put("cdImp" + i, "1");
             }
+            if (!visualKind.isEmpty()) m.put("vk", visualKind);
             int pCount = Math.min(paragraphs.size(), MAX_PARAGRAPHS);
             m.put("pCount", Integer.toString(pCount));
             for (int i = 0; i < pCount; i++) {
                 m.put("p" + i, paragraphs.get(i));
+                if (i < paragraphColors.size()) {
+                    Integer pc = paragraphColors.get(i);
+                    if (pc != null && pc.intValue() != 0) m.put("pc" + i, Integer.toString(pc.intValue()));
+                }
             }
             int oCount = Math.min(options.size(), MAX_OPTIONS);
             m.put("oCount", Integer.toString(oCount));
@@ -1006,6 +1040,8 @@ public final class SharedScreenSyncProtocol {
                 m.put("ol" + i, opt.baseLabel);
                 m.put("oe" + i, opt.enabled ? "1" : "0");
                 if (!opt.tooltip.isEmpty()) m.put("ot" + i, opt.tooltip);
+                if (opt.colorRgb != 0) m.put("oc" + i, Integer.toString(opt.colorRgb));
+                if (opt.storyPoint) m.put("osp" + i, "1");
             }
             return m;
         }
@@ -1016,8 +1052,10 @@ public final class SharedScreenSyncProtocol {
             boolean active = m.getInt("active", 0) != 0;
             int pCount = Math.max(0, Math.min(MAX_PARAGRAPHS, m.getInt("pCount", 0)));
             List<String> paras = new ArrayList<String>(pCount);
+            List<Integer> pColors = new ArrayList<Integer>(pCount);
             for (int i = 0; i < pCount; i++) {
                 paras.add(m.get("p" + i, ""));
+                pColors.add(Integer.valueOf(m.getInt("pc" + i, 0)));
             }
             int oCount = Math.max(0, Math.min(MAX_OPTIONS, m.getInt("oCount", 0)));
             List<DialogOption> opts = new ArrayList<DialogOption>(oCount);
@@ -1026,7 +1064,9 @@ public final class SharedScreenSyncProtocol {
                         m.get("oi" + i, ""),
                         m.get("ol" + i, ""),
                         m.getInt("oe" + i, 1) != 0,
-                        m.get("ot" + i, "")));
+                        m.get("ot" + i, ""),
+                        m.getInt("oc" + i, 0),
+                        m.getInt("osp" + i, 0) != 0));
             }
             boolean cdOpen = m.getInt("cdOpen", 0) != 0;
             int cdCount = cdOpen ? Math.max(0, Math.min(MAX_COMM_DIR_ENTRIES, m.getInt("cdCount", 0))) : 0;
@@ -1050,6 +1090,7 @@ public final class SharedScreenSyncProtocol {
                     m.get("apId", ""), m.get("apName", ""), m.get("apPort", ""),
                     cdOpen, cdEntries);
             decoded.dialogSessionId = Math.max(0, m.getInt("dialogSessionId", 0));
+            decoded.setVisualMetadata(m.get("vk", ""), pColors);
             return decoded;
         }
     }

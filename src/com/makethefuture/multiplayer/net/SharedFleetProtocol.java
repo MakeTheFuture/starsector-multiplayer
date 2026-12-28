@@ -486,6 +486,218 @@ public final class SharedFleetProtocol {
 
     // ------------------------------------------------------------------ snapshot
 
+    private static boolean shipRecEquals(ShipRec a, ShipRec b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        return safeStr(a.shipId).equals(safeStr(b.shipId))
+                && safeStr(a.hullId).equals(safeStr(b.hullId))
+                && safeStr(a.name).equals(safeStr(b.name))
+                && safeStr(a.fit).equals(safeStr(b.fit))
+                && safeStr(a.captainId).equals(safeStr(b.captainId))
+                && safeStr(a.ownerTag).equals(safeStr(b.ownerTag));
+    }
+
+    private static ShipRec copyShipRec(ShipRec s) {
+        ShipRec c = new ShipRec();
+        c.shipId = safeStr(s.shipId);
+        c.hullId = safeStr(s.hullId);
+        c.name = safeStr(s.name);
+        c.fit = safeStr(s.fit);
+        c.captainId = safeStr(s.captainId);
+        c.flagship = s.flagship;
+        c.ownerTag = safeStr(s.ownerTag);
+        return c;
+    }
+
+    private static boolean officerRecEquals(OfficerRec a, OfficerRec b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        return safeStr(a.id).equals(safeStr(b.id))
+                && safeStr(a.first).equals(safeStr(b.first))
+                && safeStr(a.last).equals(safeStr(b.last))
+                && safeStr(a.gender).equals(safeStr(b.gender))
+                && safeStr(a.portrait).equals(safeStr(b.portrait))
+                && safeStr(a.personality).equals(safeStr(b.personality))
+                && safeStr(a.rankId).equals(safeStr(b.rankId))
+                && safeStr(a.postId).equals(safeStr(b.postId))
+                && safeStr(a.aiCoreId).equals(safeStr(b.aiCoreId))
+                && a.level == b.level
+                && a.xp == b.xp
+                && a.skills.equals(b.skills);
+    }
+
+    private static OfficerRec copyOfficerRec(OfficerRec o) {
+        OfficerRec c = new OfficerRec();
+        c.id = safeStr(o.id);
+        c.first = safeStr(o.first);
+        c.last = safeStr(o.last);
+        c.gender = safeStr(o.gender);
+        c.portrait = safeStr(o.portrait);
+        c.personality = safeStr(o.personality);
+        c.rankId = safeStr(o.rankId);
+        c.postId = safeStr(o.postId);
+        c.aiCoreId = safeStr(o.aiCoreId);
+        c.level = o.level;
+        c.xp = o.xp;
+        c.skills.addAll(o.skills);
+        return c;
+    }
+
+    private static String safeStr(String s) { return s == null ? "" : s; }
+
+    /**
+     * Pure 3-way Host-arbitrated delta merge for simultaneous Fleet/Refit/Cargo/Officers editing.
+     * Merges only the changes between {@code riderBase} and {@code riderEdited} onto the live
+     * {@code hostNow} snapshot. On same-ship or same-officer conflict (both Host and Rider modified
+     * the exact same record since {@code riderBase}), first-in-wins (Host's live state wins).
+     * Resources and cargo items use additive deltas clamped to >= 0, and non-market edits can
+     * never mint credits ({@code allowPositiveCredits == false}) or Story Points.
+     */
+    public static Snapshot mergeConcurrentEdit(Snapshot hostNow, Snapshot riderBase, Snapshot riderEdited,
+                                               boolean allowPositiveCredits) {
+        if (hostNow == null) return riderEdited;
+        if (riderEdited == null) return hostNow;
+        Snapshot base = riderBase != null ? riderBase : hostNow;
+
+        Snapshot out = new Snapshot();
+        out.seq = hostNow.seq;
+        out.storyPoints = hostNow.storyPoints;
+        out.bonusXp = hostNow.bonusXp;
+        out.flagshipId = safeStr(hostNow.flagshipId);
+        out.requestedRiderShipId = safeStr(riderEdited.requestedRiderShipId);
+
+        long dCredits = riderEdited.credits - base.credits;
+        if (!allowPositiveCredits && dCredits > 0L) dCredits = 0L;
+        out.credits = Math.max(0L, hostNow.credits + dCredits);
+
+        out.supplies = Math.max(0f, hostNow.supplies + (riderEdited.supplies - base.supplies));
+        out.fuel = Math.max(0f, hostNow.fuel + (riderEdited.fuel - base.fuel));
+        out.crew = Math.max(0, hostNow.crew + (riderEdited.crew - base.crew));
+        out.marines = Math.max(0, hostNow.marines + (riderEdited.marines - base.marines));
+
+        // 3-way merge ships by shipId (first-in-wins on same-ship conflict; zero duplication)
+        java.util.Map<String, ShipRec> baseShips = new java.util.LinkedHashMap<String, ShipRec>();
+        for (ShipRec s : base.ships) if (s != null && !safeStr(s.shipId).isEmpty()) baseShips.put(s.shipId, s);
+        java.util.Map<String, ShipRec> editShips = new java.util.LinkedHashMap<String, ShipRec>();
+        for (ShipRec s : riderEdited.ships) if (s != null && !safeStr(s.shipId).isEmpty()) editShips.put(s.shipId, s);
+        java.util.Set<String> seenShips = new java.util.LinkedHashSet<String>();
+        for (ShipRec hs : hostNow.ships) {
+            if (hs == null || safeStr(hs.shipId).isEmpty() || !seenShips.add(hs.shipId)) continue;
+            ShipRec bs = baseShips.get(hs.shipId);
+            ShipRec es = editShips.get(hs.shipId);
+            if (bs != null && es == null) {
+                // Rider removed this ship: only remove if Host didn't modify it concurrently.
+                if (shipRecEquals(hs, bs)) continue;
+                out.ships.add(copyShipRec(hs));
+            } else if (bs != null && es != null && !shipRecEquals(es, bs)) {
+                // Rider modified this ship: apply only if Host didn't modify the same ship concurrently.
+                if (shipRecEquals(hs, bs)) {
+                    ShipRec mergedShip = copyShipRec(es);
+                    mergedShip.flagship = hs.flagship;
+                    out.ships.add(mergedShip);
+                } else {
+                    out.ships.add(copyShipRec(hs));
+                }
+            } else {
+                out.ships.add(copyShipRec(hs));
+            }
+        }
+        // Preserve any mothballed ships from hostNow (apply rider removals only if unmodified)
+        java.util.Map<String, ShipRec> baseMoth = new java.util.LinkedHashMap<String, ShipRec>();
+        for (ShipRec s : base.mothballed) if (s != null && !safeStr(s.shipId).isEmpty()) baseMoth.put(s.shipId, s);
+        java.util.Map<String, ShipRec> editMoth = new java.util.LinkedHashMap<String, ShipRec>();
+        for (ShipRec s : riderEdited.mothballed) if (s != null && !safeStr(s.shipId).isEmpty()) editMoth.put(s.shipId, s);
+        for (ShipRec hm : hostNow.mothballed) {
+            if (hm == null || safeStr(hm.shipId).isEmpty()) continue;
+            ShipRec bm = baseMoth.get(hm.shipId);
+            ShipRec em = editMoth.get(hm.shipId);
+            if (bm != null && em == null && shipRecEquals(hm, bm)) continue;
+            out.mothballed.add(copyShipRec(hm));
+        }
+
+        // 3-way merge officers by id (first-in-wins on same-officer conflict; zero duplication)
+        java.util.Map<String, OfficerRec> baseOff = new java.util.LinkedHashMap<String, OfficerRec>();
+        for (OfficerRec o : base.officers) if (o != null && !safeStr(o.id).isEmpty()) baseOff.put(o.id, o);
+        java.util.Map<String, OfficerRec> editOff = new java.util.LinkedHashMap<String, OfficerRec>();
+        for (OfficerRec o : riderEdited.officers) if (o != null && !safeStr(o.id).isEmpty()) editOff.put(o.id, o);
+        java.util.Set<String> seenOff = new java.util.LinkedHashSet<String>();
+        for (OfficerRec ho : hostNow.officers) {
+            if (ho == null || safeStr(ho.id).isEmpty() || !seenOff.add(ho.id)) continue;
+            OfficerRec bo = baseOff.get(ho.id);
+            OfficerRec eo = editOff.get(ho.id);
+            if (bo != null && eo == null) {
+                if (officerRecEquals(ho, bo)) continue;
+                out.officers.add(copyOfficerRec(ho));
+            } else if (bo != null && eo != null && !officerRecEquals(eo, bo)) {
+                out.officers.add(officerRecEquals(ho, bo) ? copyOfficerRec(eo) : copyOfficerRec(ho));
+            } else {
+                out.officers.add(copyOfficerRec(ho));
+            }
+        }
+        for (OfficerRec eo : riderEdited.officers) {
+            if (eo == null || safeStr(eo.id).isEmpty()) continue;
+            if (!baseOff.containsKey(eo.id) && seenOff.add(eo.id)) {
+                out.officers.add(copyOfficerRec(eo));
+            }
+        }
+
+        // 3-way merge cargo items (additive per-item delta on TradeProtocol.Bundle)
+        String hItems = safeStr(hostNow.items);
+        String bItems = safeStr(base.items);
+        String eItems = safeStr(riderEdited.items);
+        if (eItems.equals(bItems)) {
+            out.items = hItems;
+        } else {
+            TradeProtocol.Bundle hb = TradeProtocol.decodeBundle(hItems);
+            TradeProtocol.Bundle bb = TradeProtocol.decodeBundle(bItems);
+            TradeProtocol.Bundle eb = TradeProtocol.decodeBundle(eItems);
+            java.util.Map<String, TradeProtocol.Entry> mergedMap = new java.util.LinkedHashMap<String, TradeProtocol.Entry>();
+            for (TradeProtocol.Entry en : hb.entries) {
+                String k = en.canonicalKey();
+                TradeProtocol.Entry ex = mergedMap.get(k);
+                if (ex == null) mergedMap.put(k, new TradeProtocol.Entry(en.kind, en.type, en.id, en.data, en.count));
+                else mergedMap.put(k, new TradeProtocol.Entry(ex.kind, ex.type, ex.id, ex.data, ex.count + en.count));
+            }
+            java.util.Map<String, Double> baseQty = new java.util.LinkedHashMap<String, Double>();
+            for (TradeProtocol.Entry en : bb.entries) {
+                String k = en.canonicalKey();
+                baseQty.put(k, (baseQty.containsKey(k) ? baseQty.get(k) : 0.0) + en.count);
+            }
+            java.util.Map<String, TradeProtocol.Entry> editMap = new java.util.LinkedHashMap<String, TradeProtocol.Entry>();
+            for (TradeProtocol.Entry en : eb.entries) {
+                String k = en.canonicalKey();
+                TradeProtocol.Entry ex = editMap.get(k);
+                if (ex == null) editMap.put(k, new TradeProtocol.Entry(en.kind, en.type, en.id, en.data, en.count));
+                else editMap.put(k, new TradeProtocol.Entry(ex.kind, ex.type, ex.id, ex.data, ex.count + en.count));
+            }
+            java.util.Set<String> allKeys = new java.util.LinkedHashSet<String>();
+            allKeys.addAll(baseQty.keySet());
+            allKeys.addAll(editMap.keySet());
+            for (String k : allKeys) {
+                double bq = baseQty.containsKey(k) ? baseQty.get(k) : 0.0;
+                TradeProtocol.Entry ee = editMap.get(k);
+                double eq = ee != null ? ee.count : 0.0;
+                double delta = eq - bq;
+                if (Math.abs(delta) < 1e-6) continue;
+                TradeProtocol.Entry he = mergedMap.get(k);
+                double hq = he != null ? he.count : 0.0;
+                double next = Math.max(0.0, hq + delta);
+                if (next <= 1e-6) {
+                    mergedMap.remove(k);
+                } else {
+                    TradeProtocol.Entry tmpl = he != null ? he : ee;
+                    if (tmpl != null) {
+                        mergedMap.put(k, new TradeProtocol.Entry(tmpl.kind, tmpl.type, tmpl.id, tmpl.data, next));
+                    }
+                }
+            }
+            TradeProtocol.Bundle resBundle = new TradeProtocol.Bundle();
+            resBundle.entries.addAll(mergedMap.values());
+            out.items = TradeProtocol.encodeBundle(resBundle);
+        }
+        return out;
+    }
+
     public static final class ShipRec {
         public String shipId = "";
         public String hullId = "";

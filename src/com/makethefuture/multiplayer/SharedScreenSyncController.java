@@ -51,6 +51,7 @@ public final class SharedScreenSyncController {
 
     private RiderMirroredDialogPlugin activeRiderDialogPlugin = null;
     private DialogSnapshot latestRiderSnapshot = null;
+    private boolean pendingRiderDialogRetry = false;
     private boolean riderOptedOutOfCurrentDialogue = false;
     private int optedOutDialogSessionId = 0;
     private CoreUITabId lastObservedRiderTab = null;
@@ -101,8 +102,10 @@ public final class SharedScreenSyncController {
         if (!(d.getPlugin() instanceof RiderMirroredDialogPlugin)) return false;
         RiderMirroredDialogPlugin plugin = (RiderMirroredDialogPlugin) d.getPlugin();
         DialogSnapshot snap = plugin.getCurrentSnapshot();
-        return plugin.isSharedMarketCoreOpen() && snap != null && snap.active
-                && screenGuard.getHostTargetKind() == SharedScreenSyncProtocol.HostReturnTargetKind.MARKET;
+        SharedScreenSyncProtocol.HostReturnTargetKind kind = screenGuard.getHostTargetKind();
+        return plugin.isSharedMarketCoreOpen() && snap != null && snap.active && snap.hasMarket()
+                && (kind == SharedScreenSyncProtocol.HostReturnTargetKind.MARKET
+                    || kind == SharedScreenSyncProtocol.HostReturnTargetKind.DIALOGUE);
     }
     public HostDialogMirrorBridge getHostDialogBridge() { return hostDialogBridge; }
 
@@ -154,11 +157,19 @@ public final class SharedScreenSyncController {
             if (SharedScreenSyncProtocol.MARKET_TRADE_TX_REQ.equals(m.type)) {
                 MarketTradeTxReq req = MarketTradeTxReq.fromMessage(m);
                 if (req == null) continue;
-                syncHostMarketStateIntoArbitrator(sector, req);
-                MarketTradeTxResult res = marketArbitrator.processTransaction(req, peer);
+                MarketTradeTxReq validatedReq = validateLiveMarketPriceOnHost(sector, req);
+                if (validatedReq == null) {
+                    MarketTradeTxResult rej = new MarketTradeTxResult(req.txId, false, 0,
+                            "Rejected forged or mismatched market price.",
+                            marketArbitrator.getCredits(), 0, 0);
+                    session.sendTo(peer, rej.toMessage());
+                    continue;
+                }
+                syncHostMarketStateIntoArbitrator(sector, validatedReq);
+                MarketTradeTxResult res = marketArbitrator.processTransaction(validatedReq, peer);
                 session.sendTo(peer, res.toMessage());
                 if (res.accepted) {
-                    applyArbitratedMarketResultToHost(sector, req, res);
+                    applyArbitratedMarketResultToHost(sector, validatedReq, res);
                     SharedFleetMirrorController.get().syncSharedFleetAfterMarketTrade(sector, session);
                     broadcastSurfaceDelta(session, Surface.MARKET_TRADE, req.marketId, req.submarketId);
                     broadcastSurfaceDelta(session, Surface.CARGO, "", "");
@@ -254,6 +265,7 @@ public final class SharedScreenSyncController {
                 hostDialogBridge.applyVoteTagsToHostDialog(dlg, dialogueState);
                 DialogSnapshot snap = dialogueState.getSnapshot();
                 if (snap != null) {
+                    snap.setVisualMetadata(scraped.visualKind, scraped.paragraphColors);
                     if (snap.commDirOpen) {
                         log.info("Multiplayer: Host Comm Directory mirrored | epoch=" + snap.epoch
                                 + " contacts=" + snap.commDirEntries.size());
@@ -357,6 +369,41 @@ public final class SharedScreenSyncController {
         return out;
     }
 
+    /**
+     * Authoritative Host price check for live Market Trade requests: prevents a malicious Rider
+     * from forging unitPrice=0 on BUY or inflated unitPrice on SELL.
+     */
+    private static MarketTradeTxReq validateLiveMarketPriceOnHost(SectorAPI sector, MarketTradeTxReq req) {
+        if (req == null) return null;
+        if (req.op != TradeOp.BUY && req.op != TradeOp.SELL) return req;
+        if (sector == null || sector.getEconomy() == null || req.marketId.isEmpty() || req.submarketId.isEmpty()) {
+            return req;
+        }
+        MarketAPI market = sector.getEconomy().getMarket(req.marketId);
+        SubmarketAPI sub = market != null ? market.getSubmarket(req.submarketId) : null;
+        if (market == null || sub == null) return req;
+        try {
+            float tariff = Math.max(0f, sub.getTariff());
+            float base = (req.op == TradeOp.BUY)
+                    ? market.getSupplyPrice(req.itemId, 1, true)
+                    : market.getDemandPrice(req.itemId, 1, true);
+            if (base > 0f) {
+                long hostPrice = (req.op == TradeOp.BUY)
+                        ? Math.max(1L, Math.round(base * (1f + tariff)))
+                        : Math.max(1L, Math.round(base * Math.max(0f, 1f - tariff)));
+                // Reject obviously forged prices (e.g. <50% on BUY or >150% on SELL)
+                if (req.op == TradeOp.BUY && req.unitPrice < hostPrice / 2L) return null;
+                if (req.op == TradeOp.SELL && req.unitPrice > Math.max(hostPrice * 2L, hostPrice + 10L)) return null;
+                int clampedHostPrice = (int) Math.max(0L, Math.min(Integer.MAX_VALUE, hostPrice));
+                return new MarketTradeTxReq(req.txId, req.marketId, req.submarketId, req.op,
+                        req.itemId, req.qty, clampedHostPrice, req.allowClamp);
+            }
+        } catch (RuntimeException e) {
+            MpTestMode.onCaughtError("market-price-validate", e);
+        }
+        return req;
+    }
+
     private void syncHostMarketStateIntoArbitrator(SectorAPI sector, MarketTradeTxReq req) {
         CampaignFleetAPI pf = sector.getPlayerFleet();
         if (pf != null && pf.getCargo() != null) {
@@ -427,11 +474,14 @@ public final class SharedScreenSyncController {
                 }
             } else if (SharedScreenSyncProtocol.MARKET_TRADE_TX_ACK.equals(m.type)) {
                 MarketTradeTxResult res = MarketTradeTxResult.fromMessage(m);
-                if (res != null && res.accepted) {
-                    CampaignFleetAPI pf = sector.getPlayerFleet();
-                    if (pf != null && pf.getCargo() != null && pf.getCargo().getCredits() != null) {
-                        pf.getCargo().getCredits().set((float) res.newCredits);
+                if (res != null) {
+                    if (res.accepted) {
+                        CampaignFleetAPI pf = sector.getPlayerFleet();
+                        if (pf != null && pf.getCargo() != null && pf.getCargo().getCredits() != null) {
+                            pf.getCargo().getCredits().set((float) res.newCredits);
+                        }
                     }
+                    SharedFleetMirrorController.get().onRiderMarketTradeAck(sector, res);
                     VanillaScreenRefreshBridge.refreshOpenSurface(ui, Surface.MARKET_TRADE);
                     VanillaScreenRefreshBridge.refreshOpenSurface(ui, Surface.CARGO);
                 }
@@ -464,14 +514,37 @@ public final class SharedScreenSyncController {
                     } else {
                         screenGuard.setHostInDialogue(snap.epoch, snap.entityId);
                     }
-                    if (activeRiderDialogPlugin == null || ui.getCurrentInteractionDialog() == null) {
+                    InteractionDialogAPI curDlg = ui.getCurrentInteractionDialog();
+                    boolean foreignLocalPopup = curDlg != null
+                            && curDlg.getPlugin() != activeRiderDialogPlugin
+                            && !HostDialogMirrorBridge.isModInternalDialog(curDlg);
+                    if (foreignLocalPopup) {
+                        if (!FleetWarningPopupController.get().dismissActiveLocalPopup(ui)) {
+                            try { curDlg.dismiss(); } catch (RuntimeException e) { MpTestMode.onCaughtError("rider-popup-preempt", e); }
+                            log.info("Multiplayer: preempted local Rider popup for incoming Host dialogue | entity=" + snap.entityId);
+                        }
+                        curDlg = ui.getCurrentInteractionDialog();
+                    }
+                    if (activeRiderDialogPlugin == null || curDlg == null || foreignLocalPopup) {
                         if (ui.getCurrentCoreTab() == null) {
                             activeRiderDialogPlugin = new RiderMirroredDialogPlugin(snap);
-                            ui.showInteractionDialog(activeRiderDialogPlugin, resolveDialogTarget(sector, snap));
-                            screenGuard.setInMirroredDialogue(true);
+                            SectorEntityToken target = resolveDialogTarget(sector, snap);
+                            boolean shown = ui.showInteractionDialog(activeRiderDialogPlugin, target);
+                            if (shown) {
+                                pendingRiderDialogRetry = false;
+                                screenGuard.setInMirroredDialogue(true);
+                                log.info("Multiplayer: opened Rider mirrored dialogue | epoch=" + snap.epoch
+                                        + " entity=" + snap.entityId + " visual=" + snap.getVisualKind());
+                            } else {
+                                pendingRiderDialogRetry = true;
+                                screenGuard.setInMirroredDialogue(false);
+                                log.warn("Multiplayer: showInteractionDialog returned false; scheduling retry | epoch="
+                                        + snap.epoch + " entity=" + snap.entityId);
+                            }
                         } else {
                             // Rider currently has a CoreUITab open; store plugin so closing the tab restores it
                             activeRiderDialogPlugin = new RiderMirroredDialogPlugin(snap);
+                            pendingRiderDialogRetry = false;
                         }
                     } else {
                         activeRiderDialogPlugin.applySnapshot(snap);
@@ -480,6 +553,7 @@ public final class SharedScreenSyncController {
                     boolean wasSteppedOut = riderOptedOutOfCurrentDialogue;
                     clearRiderDialogueOptOut();
                     latestRiderSnapshot = null;
+                    pendingRiderDialogRetry = false;
                     screenGuard.setHostInCampaignMap();
                     screenGuard.setInMirroredDialogue(false);
                     if (activeRiderDialogPlugin != null) {
@@ -500,12 +574,40 @@ public final class SharedScreenSyncController {
     }
 
     private static SectorEntityToken resolveDialogTarget(SectorAPI sector, DialogSnapshot snap) {
-        SectorEntityToken target = snap.entityId.isEmpty() ? null : sector.getEntityById(snap.entityId);
-        if (target == null && snap.hasMarket() && sector.getEconomy() != null) {
+        if (sector == null) return null;
+        SectorEntityToken target = null;
+        if (snap != null && !snap.entityId.isEmpty()) {
+            CampaignFleetAPI mirrored = NpcMirrorController.get().findMirror(snap.entityId);
+            if (mirrored != null && mirrored.isAlive() && !mirrored.isExpired()
+                    && mirrored.getContainingLocation() == sector.getCurrentLocation()
+                    && !mirrored.isHidden()) {
+                target = mirrored;
+            }
+            if (target == null) {
+                SectorEntityToken direct = sector.getEntityById(snap.entityId);
+                if (isSafeDialogTarget(sector, direct)) {
+                    target = direct;
+                }
+            }
+        }
+        if (target == null && snap != null && snap.hasMarket() && sector.getEconomy() != null) {
             MarketAPI mkt = sector.getEconomy().getMarket(snap.marketId);
-            if (mkt != null) target = mkt.getPrimaryEntity();
+            if (mkt != null && isSafeDialogTarget(sector, mkt.getPrimaryEntity())) {
+                target = mkt.getPrimaryEntity();
+            }
         }
         return target == null ? sector.getPlayerFleet() : target;
+    }
+
+    private static boolean isSafeDialogTarget(SectorAPI sector, SectorEntityToken ent) {
+        if (ent == null || !ent.isAlive() || ent.isExpired()) return false;
+        if (sector.getCurrentLocation() != null && ent.getContainingLocation() != sector.getCurrentLocation()) {
+            return false;
+        }
+        if (ent instanceof CampaignFleetAPI && ((CampaignFleetAPI) ent).isHidden()) {
+            return false;
+        }
+        return true;
     }
 
     synchronized void onRiderStepOut(RiderMirroredDialogPlugin plugin) {
@@ -600,6 +702,16 @@ public final class SharedScreenSyncController {
     private void tickRiderScreenGuard(SectorAPI sector, CampaignUIAPI ui) {
         if (riderOptedOutOfCurrentDialogue && LiveCombatGame.isLaunchOrCombatJoinActive()) {
             clearRiderMirroredDialogForCombat();
+        }
+        if (pendingRiderDialogRetry && latestRiderSnapshot != null && latestRiderSnapshot.active
+                && !riderOptedOutOfCurrentDialogue && ui.getCurrentCoreTab() == null
+                && ui.getCurrentInteractionDialog() == null && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
+            activeRiderDialogPlugin = new RiderMirroredDialogPlugin(latestRiderSnapshot);
+            if (ui.showInteractionDialog(activeRiderDialogPlugin, resolveDialogTarget(sector, latestRiderSnapshot))) {
+                pendingRiderDialogRetry = false;
+                screenGuard.setInMirroredDialogue(true);
+                log.info("Multiplayer: Rider mirrored dialogue retry succeeded | epoch=" + latestRiderSnapshot.epoch);
+            }
         }
         CoreUITabId nowTab = ui.getCurrentCoreTab();
         if (nowTab != lastObservedRiderTab) {

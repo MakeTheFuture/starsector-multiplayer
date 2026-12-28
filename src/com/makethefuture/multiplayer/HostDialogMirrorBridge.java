@@ -3,6 +3,7 @@ package com.makethefuture.multiplayer;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.awt.Color;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -13,7 +14,11 @@ import java.util.Set;
 
 import org.apache.log4j.Logger;
 
+import com.fs.starfarer.api.campaign.CampaignFleetAPI;
 import com.fs.starfarer.api.campaign.InteractionDialogAPI;
+import com.fs.starfarer.api.campaign.PlanetAPI;
+import com.fs.starfarer.api.campaign.StoryPointActionDelegate;
+import com.fs.starfarer.api.util.Misc;
 import com.fs.starfarer.api.campaign.OptionPanelAPI;
 import com.fs.starfarer.api.campaign.SectorEntityToken;
 import com.fs.starfarer.api.characters.PersonAPI;
@@ -44,19 +49,30 @@ public final class HostDialogMirrorBridge {
         public final String id;
         public final Object optionData;
         public final String baseLabel;
+        public final String wireLabel;
         public final boolean enabled;
         public final String baseTooltip;
+        public final int colorRgb;
+        public final boolean storyPoint;
 
         public ScrapedOption(String id, Object optionData, String baseLabel, boolean enabled, String baseTooltip) {
+            this(id, optionData, baseLabel, baseLabel, enabled, baseTooltip, 0, false);
+        }
+
+        public ScrapedOption(String id, Object optionData, String baseLabel, String wireLabel,
+                boolean enabled, String baseTooltip, int colorRgb, boolean storyPoint) {
             this.id = id == null ? "" : id;
             this.optionData = optionData;
             this.baseLabel = baseLabel == null ? "" : baseLabel;
+            this.wireLabel = (wireLabel == null || wireLabel.isEmpty()) ? this.baseLabel : wireLabel;
             this.enabled = enabled;
             this.baseTooltip = baseTooltip == null ? "" : baseTooltip;
+            this.colorRgb = colorRgb;
+            this.storyPoint = storyPoint;
         }
 
         public DialogOption toProtocolOption() {
-            return new DialogOption(id, baseLabel, enabled, baseTooltip);
+            return new DialogOption(id, wireLabel, enabled, baseTooltip, colorRgb, storyPoint);
         }
     }
 
@@ -73,6 +89,8 @@ public final class HostDialogMirrorBridge {
         public final List<String> paragraphs;
         public final List<ScrapedOption> options;
         public final String fingerprint;
+        public final String visualKind;
+        public final List<Integer> paragraphColors;
 
         public ScrapedDialog(String entityId, String entityName, String prompt, String marketId,
                 List<String> paragraphs, List<ScrapedOption> options, String fingerprint) {
@@ -84,6 +102,15 @@ public final class HostDialogMirrorBridge {
                 String activePersonId, String activePersonName, String activePersonPortrait,
                 boolean commDirOpen, List<CommDirEntrySnapshot> commDirEntries,
                 List<String> paragraphs, List<ScrapedOption> options, String fingerprint) {
+            this(entityId, entityName, prompt, marketId, activePersonId, activePersonName, activePersonPortrait,
+                    commDirOpen, commDirEntries, paragraphs, options, fingerprint, "", Collections.<Integer>emptyList());
+        }
+
+        public ScrapedDialog(String entityId, String entityName, String prompt, String marketId,
+                String activePersonId, String activePersonName, String activePersonPortrait,
+                boolean commDirOpen, List<CommDirEntrySnapshot> commDirEntries,
+                List<String> paragraphs, List<ScrapedOption> options, String fingerprint,
+                String visualKind, List<Integer> paragraphColors) {
             this.entityId = entityId == null ? "" : entityId;
             this.entityName = entityName == null ? "" : entityName;
             this.prompt = prompt == null ? "" : prompt;
@@ -99,6 +126,9 @@ public final class HostDialogMirrorBridge {
             this.options = options == null ? Collections.<ScrapedOption>emptyList()
                     : Collections.unmodifiableList(new ArrayList<ScrapedOption>(options));
             this.fingerprint = fingerprint == null ? "" : fingerprint;
+            this.visualKind = visualKind == null ? "" : visualKind;
+            this.paragraphColors = paragraphColors == null ? Collections.<Integer>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<Integer>(paragraphColors));
         }
 
         public List<DialogOption> toProtocolOptions() {
@@ -143,6 +173,25 @@ public final class HostDialogMirrorBridge {
         return data != null ? data : wireOptionId;
     }
 
+    private synchronized Object resolveOptionData(OptionPanelAPI opts, String wireOptionId) {
+        if (wireOptionId == null) return null;
+        Object o = optionDataById.get(wireOptionId);
+        if (o != null && (opts == null || opts.hasOption(o))) return o;
+        if (opts != null) {
+            Map<?, ?> buttonMap = VanillaScreenRefreshBridge.getOptionButtonMap(opts);
+            if (buttonMap != null) {
+                for (Object item : buttonMap.values()) {
+                    Object data = extractOptionData(item);
+                    if (data != null && wireOptionId.equals(String.valueOf(data))) {
+                        optionDataById.put(wireOptionId, data);
+                        return data;
+                    }
+                }
+            }
+        }
+        return o != null ? o : wireOptionId;
+    }
+
     /** Multiplayer's own dialogues, including nested and anonymous plugins, remain local to each player. */
     public static boolean isModInternalDialog(InteractionDialogAPI dialog) {
         if (dialog == null) return false;
@@ -165,10 +214,17 @@ public final class HostDialogMirrorBridge {
                 ? target.getMarket().getId() : "";
         String prompt = dialog.getPromptText() != null ? dialog.getPromptText() : "";
 
+        String visualKind = "";
+        if (target instanceof CampaignFleetAPI) visualKind = "fleet";
+        else if (target instanceof PlanetAPI) visualKind = "planet";
+        else if (target != null) visualKind = "entity";
+
+        List<Integer> paragraphColors = new ArrayList<Integer>();
         List<String> paragraphs = VanillaScreenRefreshBridge.scrapeTextPanelParagraphs(
-                dialog.getTextPanel(), SharedScreenSyncProtocol.MAX_PARAGRAPHS);
+                dialog.getTextPanel(), SharedScreenSyncProtocol.MAX_PARAGRAPHS, paragraphColors);
         if (paragraphs.isEmpty()) {
             paragraphs = Collections.singletonList("Host is speaking with " + entityName + ".");
+            paragraphColors.clear();
         }
 
         PersonAPI activePerson = target != null ? target.getActivePerson() : null;
@@ -190,7 +246,8 @@ public final class HostDialogMirrorBridge {
                 activePersonId, paragraphs, scrapedOptions);
         return new ScrapedDialog(entityId, entityName, prompt, marketId,
                 activePersonId, activePersonName, activePersonPortrait,
-                commDirOpen, commDirEntries, paragraphs, scrapedOptions, fingerprint);
+                commDirOpen, commDirEntries, paragraphs, scrapedOptions, fingerprint,
+                visualKind, paragraphColors);
     }
 
     /**
@@ -227,8 +284,15 @@ public final class HostDialogMirrorBridge {
         int updated = 0;
         for (DialogOption opt : snap.options) {
             if (opt == null || opt.id.isEmpty()) continue;
-            Object realData = resolveOptionData(opt.id);
+            Object realData = resolveOptionData(dialog.getOptionPanel(), opt.id);
             String formatted = state.formatAnnotatedOptionLabel(opt.id);
+            if (realData != null && baseLabelByOptionData.containsKey(realData)) {
+                String hostBase = baseLabelByOptionData.get(realData);
+                List<String> sug = state.getSuggestersForOption(opt.id);
+                if (hostBase != null && !hostBase.isEmpty()) {
+                    formatted = sug.isEmpty() ? hostBase : (hostBase + " [" + String.join(", ", sug) + "]");
+                }
+            }
             if (formatted == null || formatted.isEmpty()) formatted = opt.baseLabel;
 
             List<String> suggesters = state.getSuggestersForOption(opt.id);
@@ -339,7 +403,20 @@ public final class HostDialogMirrorBridge {
 
                 String baseLabel = recoverBaseLabel(optionData, rawLabel);
                 String wireId = deriveUniqueWireId(optionData, idx, usedWireIds);
-                result.add(new ScrapedOption(wireId, optionData, baseLabel, enabled, tooltip));
+                int colorRgb = extractOptionColorRgb(itemObj);
+                StoryPointActionDelegate spDel = extractStoryPointDelegate(itemObj);
+                boolean isSp = spDel != null;
+                String wireLabel = baseLabel;
+                if (isSp) {
+                    if (colorRgb == 0) {
+                        try {
+                            Color spCol = Misc.getStoryOptionColor();
+                            if (spCol != null) colorRgb = spCol.getRGB() & 0xFFFFFF;
+                        } catch (RuntimeException e) { log.debug("Multiplayer: story option color unavailable: " + e.getMessage()); }
+                    }
+                    wireLabel = formatStoryPointWireLabel(baseLabel, spDel);
+                }
+                result.add(new ScrapedOption(wireId, optionData, baseLabel, wireLabel, enabled, tooltip, colorRgb, isSp));
                 idx++;
             }
             return result;
@@ -502,5 +579,41 @@ public final class HostDialogMirrorBridge {
             }
         }
         return sb.toString();
+    }
+
+    private static int extractOptionColorRgb(Object item) {
+        if (item == null || item instanceof DialogOption) return 0;
+        try {
+            MethodHandle gh = PUBLIC_LOOKUP.findGetter(item.getClass(), "\u00D400000", Color.class);
+            Color c = (Color) gh.invoke(item);
+            return c != null ? (c.getRGB() & 0xFFFFFF) : 0;
+        } catch (Throwable t) { // THROWABLE-EXEMPT: optional O$Oo.Ô00000 probe
+            return 0;
+        }
+    }
+
+    private static StoryPointActionDelegate extractStoryPointDelegate(Object item) {
+        if (item == null || item instanceof DialogOption) return null;
+        try {
+            MethodHandle gh = PUBLIC_LOOKUP.findGetter(item.getClass(), "new", StoryPointActionDelegate.class);
+            return (StoryPointActionDelegate) gh.invoke(item);
+        } catch (Throwable t) { // THROWABLE-EXEMPT: optional O$Oo.new probe
+            return null;
+        }
+    }
+
+    private static String formatStoryPointWireLabel(String baseLabel, StoryPointActionDelegate del) {
+        if (baseLabel == null) return "";
+        if (del == null || baseLabel.contains(" SP")) return baseLabel;
+        try {
+            int sp = Math.max(1, del.getRequiredStoryPoints());
+            int xpPct = (int) Math.floor(del.getBonusXPFraction() * 100.0 + 0.5);
+            if (xpPct > 0) {
+                return baseLabel + " (" + sp + " SP, " + xpPct + "% XP)";
+            }
+            return baseLabel + " (" + sp + " SP)";
+        } catch (RuntimeException e) {
+            return baseLabel;
+        }
     }
 }
