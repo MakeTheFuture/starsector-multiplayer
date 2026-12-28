@@ -232,7 +232,6 @@ public final class MultiplayerMenuUI {
     private String roomName = "";
     private String hostPassword = "";
     private boolean hostRequirePassword = false;
-    private boolean hostPvp = true;
     private int hostMaxPlayers = 4;
     private boolean showMoreHostSettings = false;
     private String selectedSave = NEW_GAME;
@@ -842,7 +841,7 @@ public final class MultiplayerMenuUI {
             MultiplayerHostView.HostFields hf = MultiplayerHostView.build(
                     body, bodyW, bodyH, on, hostingNow, code, copyNote, copyNoteError,
                     saves, selectedSave, roomName, hostRequirePassword, hostPassword,
-                    showMoreHostSettings, hostPvp, hostMaxPlayers, hostNote, hostNoteError);
+                    showMoreHostSettings, hostMaxPlayers, hostNote, hostNoteError);
             roomNameField = hf.roomNameField;
             hostPasswordField = hf.passwordField;
         } else {
@@ -1217,14 +1216,6 @@ public final class MultiplayerMenuUI {
             return;
         }
         if (MultiplayerHostView.BTN_MORE_SETTINGS.equals(id)) { showMoreHostSettings = !showMoreHostSettings; buildOverlayContents(); return; }
-        if (MultiplayerHostView.BTN_PVP_MODE.equals(id)) {
-            hostPvp = !hostPvp;
-            MultiplayerConfig c = MultiplayerConfig.get();
-            c.hostSharedSurveys = com.makethefuture.multiplayer.net.MultiplayerQolProtocol.defaultSharedSurveysForMode(hostPvp);
-            c.hostLootSplit = com.makethefuture.multiplayer.net.MultiplayerQolProtocol.defaultLootSplitForMode(hostPvp);
-            buildOverlayContents();
-            return;
-        }
         if (MultiplayerHostView.BTN_MAX_PLAYERS.equals(id)) {
             hostMaxPlayers = hostMaxPlayers >= 8 ? 2 : (hostMaxPlayers + 1);
             buildOverlayContents();
@@ -1233,18 +1224,6 @@ public final class MultiplayerMenuUI {
         if (MultiplayerHostView.BTN_SHARED_RADAR.equals(id)) {
             MultiplayerConfig c = MultiplayerConfig.get();
             c.hostSharedRadar = !c.hostSharedRadar;
-            buildOverlayContents();
-            return;
-        }
-        if (MultiplayerHostView.BTN_SHARED_SURVEYS.equals(id)) {
-            MultiplayerConfig c = MultiplayerConfig.get();
-            c.hostSharedSurveys = !c.hostSharedSurveys;
-            buildOverlayContents();
-            return;
-        }
-        if (MultiplayerHostView.BTN_LOOT_SPLIT.equals(id)) {
-            MultiplayerConfig c = MultiplayerConfig.get();
-            c.hostLootSplit = !c.hostLootSplit;
             buildOverlayContents();
             return;
         }
@@ -1456,7 +1435,7 @@ public final class MultiplayerMenuUI {
             MultiplayerHelperClient.Lobby sel = findSelectedLobby(helper.snapshot());
             String rName = sel != null ? lobbyDisplayName(sel) : code;
             if (sel != null) {
-                MultiplayerConfig.pinLobbyMeta(sel.pvpEnabled, rName);
+                MultiplayerConfig.pinLobbyMeta(rName);
             }
             // Remember room code & room name locally — NEVER passwords!
             MultiplayerMenuStorage.rememberLastRoom(code, rName);
@@ -1491,16 +1470,15 @@ public final class MultiplayerMenuUI {
             if (hostName.isEmpty()) hostName = "Player";
             String version = "";
             try { version = clean(Global.getSettings().getGameVersion()); } catch (RuntimeException e) { version = ""; }
-            MultiplayerConfig.pinLobbyMeta(hostPvp, name);
+            MultiplayerConfig.pinLobbyMeta(name);
             MultiplayerConfig.pinMaxPlayers(hostMaxPlayers);
-            LiveCombatController.get().setPvpAllowed(hostPvp);
             hostNote = "Starting your game...";
             MultiplayerConfig hcfg = MultiplayerConfig.get();
             boolean newGame = NEW_GAME.equals(selectedSave);
             pendingHostNewGame = newGame;
             pendingHostSaveName = newGame ? "" : clean(selectedSave).trim();
             String pw = hostRequirePassword ? clean(hostPassword) : "";
-            helper.hostStart(name, hostName, selectedSave, true, pw, version, hostPvp, hostMaxPlayers,
+            helper.hostStart(name, hostName, selectedSave, true, pw, version, MultiplayerConfig.DUELS_ALLOWED, hostMaxPlayers,
                     hcfg.hostSharedRadar, hcfg.hostSharedSurveys, hcfg.hostLootSplit, newGame);
         }
         buildOverlayContents();
@@ -2037,14 +2015,6 @@ public final class MultiplayerMenuUI {
         return "Shared radar: " + (on ? "On" : "Off");
     }
 
-    public static String hostSharedSurveysLabel(boolean on) {
-        return "Shared surveys: " + (on ? "On" : "Off");
-    }
-
-    public static String hostLootSplitLabel(boolean shared) {
-        return "Co-op loot: " + (shared ? "Shared" : "Finder's Keepers");
-    }
-
     static long parseUtcSaveDate(String s) {
         if (s == null || s.trim().isEmpty()) return 0L;
         String v = s.trim();
@@ -2098,8 +2068,7 @@ public final class MultiplayerMenuUI {
 
     public static String lobbyRowLabel(MultiplayerHelperClient.Lobby l, float buttonW) {
         String host = l.hostName == null ? "" : l.hostName.trim();
-        String mode = l.pvpEnabled ? "PvP" : "PvE";
-        String tail = "  -  " + l.playerCount + "/" + Math.max(l.maxPlayers, l.playerCount) + "  [" + mode + "]" + (l.hasPassword ? "  [Password]" : "");
+        String tail = "  -  " + l.playerCount + "/" + Math.max(l.maxPlayers, l.playerCount) + (l.hasPassword ? "  [Password]" : "");
         String mid = host.isEmpty() ? "" : "  -  " + host;
         int budget = charsFor(buttonW) - tail.length();
         String name = lobbyDisplayName(l);

@@ -123,12 +123,13 @@ All mod classes live under `com.makethefuture.multiplayer` (protocol classes in 
   broadcasting it.
 - **`ROSTER` message (Host broadcast):** lists every player with id, name, status, ping, credits, ships, colonies and
   location, plus `"you"` (the recipient's peer id) and `"auth"` (the current world authority), and the Host's Shared
-  Radar, shared surveys and loot split settings. Guests use it for the full Player List.
+  Radar setting, plus the fixed shared surveys and shared loot rules. Guests use it for the full Player List.
 - **One stand-in fleet per peer:** `PartnerFleetRegistry` keeps one `PartnerFleetController` per peer id, so every
   other player's fleet is drawn on the campaign map with the same sprite, scaling and system handling. Mirrored
   locations for NPC, entity and hyperspace sync cover the union of all connected peers' locations.
-- **Lobby mode:** PvE or PvP, broadcast in the lobby listing and in `HELLO`/`HELLO_ACK`. PvE lobbies hide PvP challenge
-  actions and auto-decline incoming PvP invites.
+- **Fixed game rules:** every game allows consent-based duels, splits co-op bounty and salvage credits, and shares surveys.
+  The lobby listing, `HELLO`/`HELLO_ACK`, and `ROSTER` retain these wire fields and send them as enabled; receivers always
+  apply the fixed rules.
 - **Reconnect:** a returning peer replaces its stale peer slot, and partner fleets left by the old connection are
   removed so exactly one peer and one partner fleet remain.
 - **Host kick and rejoin block:** host-only removal with confirmation, `KICK` notice to the removed player, system chat
@@ -238,7 +239,7 @@ field and the Player List note show who currently holds it.
     `updateLocation()`, or `setCircularOrbitAngle`). Entities without a resolvable orbit or with a zero period are
     skipped; mobile fleets are skipped because fleet state syncs them. This keeps stations such as Warion orbital
     stations in the same place for every player.
-- **Shared Radar (`SharedRadarController`):** enabled by default for PvE and PvP (host-configurable on **Host Game**,
+- **Shared Radar (`SharedRadarController`):** enabled by default in every game (host-configurable on **Host Game**,
   synced through `ROSTER`), with a saved personal opt-out in the Multiplayer window footer. It mirrors teammate sensor
   strength, nearby contacts and derelict/anomaly discoveries. A contact starts being shared only when a teammate sees it
   better than the local player; once shared it stays shared while any teammate still reports it
@@ -289,7 +290,7 @@ combat dialog such as deployment is open) and holds combat speed at 1.0 under th
   authoritative vanilla mission script; the **Region Authority** simulates live mission fleets and combat in the target
   system. Intel cards and map markers are mirrored to other players (and removed before saving), battle outcomes are
   reported back to the Mission Owner, and credit/reputation payouts are shared.
-- **Loot split (`MultiplayerLootSplitController`):** conserved co-op bounty and salvage credit splitting (host toggle).
+- **Loot split (`MultiplayerLootSplitController`):** conserved co-op bounty and salvage credit splitting in every game.
 - **During combat:** campaign scripts do not run while a battle is on screen, so `CombatLockdownPlugin` also advances
   the shared-world sync controllers during combat.
 

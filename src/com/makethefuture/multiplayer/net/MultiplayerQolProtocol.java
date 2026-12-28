@@ -13,8 +13,8 @@ import java.util.Set;
 /**
  * Pure-Java wire protocol, trackers, and helpers for Co-op Quality-of-Life features:
  *  1. Shared Map Pings & Waypoints (MAP_PING)
- *  2. Shared Exploration & Planet Surveys (SYS_DISC + host toggle KEY_SHARED_SURVEYS)
- *  3. Automatic Co-op Bounty & Salvage Splitting (LOOT_SPLIT + host toggle KEY_LOOT_SPLIT)
+ *  2. Shared Exploration & Planet Surveys (SYS_DISC + KEY_SHARED_SURVEYS)
+ *  3. Automatic Co-op Bounty & Salvage Splitting (LOOT_SPLIT + KEY_LOOT_SPLIT)
  *  4. Teammate Low-Fuel / Low-Supply / Distress HUD Indicators
  *  5. Click-to-Navigate target resolution
  *
@@ -79,16 +79,6 @@ public final class MultiplayerQolProtocol {
                 .put("cid", commodityId == null ? "" : commodityId)
                 .put("qty", shareQty)
                 .put("n", participants);
-    }
-
-    /** Default Shared Surveys setting for a game mode: On in PvE, Off in PvP. */
-    public static boolean defaultSharedSurveysForMode(boolean pvpEnabled) {
-        return !pvpEnabled;
-    }
-
-    /** Default Loot Split setting for a game mode: Shared (true) in PvE, Finder's Keepers (false) in PvP. */
-    public static boolean defaultLootSplitForMode(boolean pvpEnabled) {
-        return !pvpEnabled;
     }
 
     // ------------------------------------------------------------------ 1. Shared Map Pings & Waypoints

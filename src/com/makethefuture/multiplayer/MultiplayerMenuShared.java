@@ -343,8 +343,8 @@ public final class MultiplayerMenuShared {
     public static final String TOOLTIP_MOD_MATCH = "Your enabled mods match the host's.";
     public static final String TOOLTIP_MOD_MISMATCH =
             "Your mods differ from the host's. Select this game and click Compare Mods in the Selected Game Details panel to see the differences.";
-    public static final String TOOLTIP_MOD_UNKNOWN = "The host did not share its mod list. Your mods will be checked when you join.";
-    static final String HOST_MODS_UNAVAILABLE = "The host did not share its mod list, so you can't compare mods before joining.";
+    public static final String TOOLTIP_MOD_UNKNOWN = "Could not load the mod list for this lobby. Your mods will be checked when you join.";
+    static final String HOST_MODS_UNAVAILABLE = "Could not load the mod list for this lobby, so you can't compare mods before joining.";
     static final String LOCAL_MODS_UNAVAILABLE = "Your enabled mods could not be read, so the mod lists can't be compared right now.";
     static final String MOD_VERSIONS_UNKNOWN = "Some mod versions are unavailable, so the mod lists can't be fully compared before joining.";
 
@@ -536,7 +536,7 @@ public final class MultiplayerMenuShared {
     static String rulesSummary(MultiplayerHelperClient.Lobby l) {
         if (l == null) return "";
         StringBuilder sb = new StringBuilder();
-        sb.append(l.pvpEnabled ? "Co-op & duels" : "Co-op");
+        sb.append("Co-op & duels");
         if (l.sharedRadar) sb.append(" - Shared radar");
         if (l.sharedSurveys) sb.append(" - Shared surveys");
         if (l.lootSplit) sb.append(" - Split loot");
@@ -544,9 +544,4 @@ public final class MultiplayerMenuShared {
         return sb.toString();
     }
 
-    /** Short rule tag for the lobby list row. */
-    static String rulesTag(MultiplayerHelperClient.Lobby l) {
-        if (l == null) return "Co-op";
-        return l.pvpEnabled ? "Co-op & duels" : "Co-op";
-    }
 }

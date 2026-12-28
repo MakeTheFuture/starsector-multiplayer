@@ -215,12 +215,11 @@ final class MultiplayerJoinView {
                 CustomPanelAPI rowBox = MultiplayerMenuShared.createInnerPane(row, 0f, 0f, rowW, rowH, isSel);
                 MultiplayerMenuShared.addRowHitArea(rowBox, LOBBY_PREFIX + i, rowW, rowH, isSel);
 
-                // Room column: portrait + room name + rules tag
+                // Room column: portrait + room name
                 MultiplayerMenuShared.addPortraitOrEmblem(rowBox, lb.hostPortrait, 8f, 8f, 32f);
                 TooltipMakerAPI cRoom = rowBox.createUIElement(Math.max(80f, colRoomW - 44f), 40f, false);
                 cRoom.addPara(name, isSel ? MpUiPrimitives.safeBrightPlayerColor() : Misc.getTextColor(), 2f);
-                cRoom.addPara(MultiplayerMenuShared.rulesTag(lb), MultiplayerMenuShared.SUB_TEXT, 2f);
-                rowBox.addUIElement(cRoom).inTL(46f, 4f);
+                rowBox.addUIElement(cRoom).inTL(46f, 12f);
 
                 // Host column
                 TooltipMakerAPI cHost = rowBox.createUIElement(colHostW, 32f, false);

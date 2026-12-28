@@ -42,7 +42,7 @@ This document describes Multiplayer `1.0.0` throughout. The main body is rewritt
 
 ### Live combat
 - **Live co-op battles:** join a teammate's battle as a human ally, including late, or after leaving, by clicking the teammate's fleet, the enemy fleet or the contested colony station.
-- **PvP:** Real PvP battles with permanent results (within 900 units) and Simulated PvP battles that restore everything afterwards; on-screen Concede button; PvE lobbies block PvP challenges.
+- **PvP:** Real PvP battles with permanent results (within 900 units) and Simulated PvP battles that restore everything afterwards; on-screen Concede button; every game allows duels, and the challenged player must accept.
 - **Fair deployment:** every player uses Starsector's own deployment picker showing only their own fleet, and mirrored teammate ships cost 0 DP.
 - **Same battlefield:** every participant gets the same map size and Battle Objectives.
 - **Battle sync:** ship position, hull, armor, flux, shields and facing, overloads, venting, ship systems, weapon fire, fighters, missiles and retreats are mirrored, and destroyed, disabled or retreated ships disappear for everyone at the same time.
@@ -197,7 +197,7 @@ How to read the columns:
 | 13 | PvP opponent ships mirrored with correct facing; no phantom reserve ships | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
 | 14 | Shield facing, overload, ship systems, weapon-group fire and retreat mirrored | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
 | 15 | Real PvP challenge only within 900 units | No | No | No | No | No | No | No | Yes | Yes | Yes | Yes |
-| 16 | PvE lobbies block PvP challenges | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes | Yes |
+| 16 | PvE lobbies block PvP challenges (removed in 1.1.0) | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes | Yes |
 | 17 | Every player uses the vanilla deployment picker with only their own fleet | No | No | No | No | No | No | No | No | Yes | Yes | Yes |
 | 18 | Same battlefield size and Battle Objectives for every participant | No | No | No | No | No | No | No | No | Yes | Yes | Yes |
 | 19 | Mirrored teammate and opponent ships deploy combat-ready with working AI | No | No | No | No | Partial | Partial | Partial | Partial | Yes | Yes | Yes |
@@ -255,7 +255,7 @@ How to read the columns:
 | 10 | Strict mod, game and Multiplayer version parity with mismatch window | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
 | 11 | More than 2 players (default 4, configurable up to 8) | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes | Yes |
 | 12 | Unified sync and relay for every Guest | No | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes |
-| 13 | PvE / PvP lobby mode | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes | Yes |
+| 13 | PvE / PvP lobby mode (removed in 1.1.0) | No | No | No | No | No | Yes | Yes | Yes | Yes | Yes | Yes |
 | 14 | Starting fleet choice (Fresh / Import / Clone) and fleet persistence | No | No | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | 15 | Exact save-game fleet import (vents, capacitors, hull mods, S-mods, D-mods) | No | No | No | Partial | Partial | Partial | Yes | Yes | Yes | Yes | Yes |
 | 16 | Partner interaction menu (hail / chat, follow, trade) | No | No | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |

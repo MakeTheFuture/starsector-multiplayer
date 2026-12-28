@@ -19,11 +19,8 @@ final class MultiplayerHostView {
     static final String SAVE_PREFIX = "save:";
     static final String BTN_REQUIRE_PW = "host_require_pw";
     static final String BTN_MORE_SETTINGS = "host_more_settings";
-    static final String BTN_PVP_MODE = "pvp_mode";
     static final String BTN_MAX_PLAYERS = "max_players";
     static final String BTN_SHARED_RADAR = "host_shared_radar";
-    static final String BTN_SHARED_SURVEYS = "host_shared_surveys";
-    static final String BTN_LOOT_SPLIT = "host_loot_split";
     static final String BTN_COPY_CODE = "copy_code";
 
     static final class HostFields {
@@ -45,7 +42,6 @@ final class MultiplayerHostView {
                             boolean requirePassword,
                             String hostPassword,
                             boolean showMoreSettings,
-                            boolean hostPvp,
                             int hostMaxPlayers,
                             String hostNote,
                             boolean hostNoteError) {
@@ -150,9 +146,8 @@ final class MultiplayerHostView {
 
         // Framed Game Rules summary card + expandable More Game Settings
         MultiplayerConfig cfg = MultiplayerConfig.get();
-        String summary = "Up to " + hostMaxPlayers + " players - " + (hostPvp ? "Co-op & duels" : "Co-op only")
-                + " - " + (cfg.hostLootSplit ? "Shared loot" : "Host keeps loot");
-        float rulesCardH = showMoreSettings ? 268f : 122f;
+        String summary = "Up to " + hostMaxPlayers + " players - Co-op & duels - Shared loot";
+        float rulesCardH = showMoreSettings ? 181f : 122f;
         CustomPanelAPI rulesWrap = MultiplayerMenuShared.createForwardingCustom(rw - 4f, rulesCardH);
         CustomPanelAPI rulesBox = MultiplayerMenuShared.createInnerPane(rulesWrap, 0f, 0f, rw - 4f, rulesCardH - 4f, false);
         float innerRw = rw - 28f;
@@ -164,14 +159,8 @@ final class MultiplayerHostView {
 
         if (showMoreSettings) {
             MultiplayerMenuShared.vanillaBtn(rgt, "Max players: " + hostMaxPlayers, BTN_MAX_PLAYERS, innerRw, 24f, 6f, CutStyle.ALL, false, false);
-            MultiplayerMenuShared.vanillaBtn(rgt, hostPvp ? "Duels: Allowed (Co-op & duels)" : "Duels: Off (Co-op only)",
-                    BTN_PVP_MODE, innerRw, 24f, 5f, CutStyle.ALL, false, false);
             MultiplayerMenuShared.vanillaBtn(rgt, MultiplayerMenuUI.hostSharedRadarLabel(cfg.hostSharedRadar),
                     BTN_SHARED_RADAR, innerRw, 24f, 5f, CutStyle.ALL, false, false);
-            MultiplayerMenuShared.vanillaBtn(rgt, MultiplayerMenuUI.hostSharedSurveysLabel(cfg.hostSharedSurveys),
-                    BTN_SHARED_SURVEYS, innerRw, 24f, 5f, CutStyle.ALL, false, false);
-            MultiplayerMenuShared.vanillaBtn(rgt, MultiplayerMenuUI.hostLootSplitLabel(cfg.hostLootSplit),
-                    BTN_LOOT_SPLIT, innerRw, 24f, 5f, CutStyle.ALL, false, false);
         } else {
             rgt.addPara("Joining players can choose Ride-Along or Own Fleet.", Misc.getGrayColor(), 6f);
         }

@@ -172,13 +172,8 @@ public final class MultiplayerSession {
     private long lastQualitySampleMs = 0;
     private int linkEndSerial = 0;
 
-    volatile boolean sessionPvpEnabled = true;
     /** Host setting: Shared Radar allowed in this session (on by default for PvE and PvP). */
     volatile boolean sessionSharedRadar = true;
-    /** Host setting: Shared Surveys & Exploration allowed in this session. */
-    volatile boolean sessionSharedSurveys = false;
-    /** Host setting: Co-op Loot Split (true = Shared, false = Finder's Keepers). */
-    volatile boolean sessionLootSplit = false;
     final List<MultiplayerMessage> radarQueue = new ArrayList<MultiplayerMessage>();
     final List<MultiplayerMessage> qolQueue = new ArrayList<MultiplayerMessage>();
     final List<MultiplayerMessage> sharedLootQueue = new ArrayList<MultiplayerMessage>();
@@ -763,21 +758,21 @@ public final class MultiplayerSession {
         return new LinkedHashMap<String, String>(peerHulls);
     }
 
-    public boolean isPvpEnabled() { return sessionPvpEnabled; }
+    public boolean isPvpEnabled() { return MultiplayerConfig.DUELS_ALLOWED; }
 
     /** Host setting for this session: is Shared Radar allowed? */
     public boolean isSessionSharedRadar() {
         return isHostSide() ? MultiplayerConfig.get().hostSharedRadar : sessionSharedRadar;
     }
 
-    /** Host setting for this session: are planet surveys and system discoveries shared? */
+    /** Are planet surveys and system discoveries shared in this session? */
     public boolean isSessionSharedSurveys() {
-        return isHostSide() ? MultiplayerConfig.get().hostSharedSurveys : sessionSharedSurveys;
+        return MultiplayerConfig.SHARED_SURVEYS;
     }
 
-    /** Host setting for this session: are co-op battle bounties and salvage split evenly? */
+    /** Are co-op battle bounties and salvage split evenly in this session? */
     public boolean isSessionLootSplit() {
-        return isHostSide() ? MultiplayerConfig.get().hostLootSplit : sessionLootSplit;
+        return MultiplayerConfig.SHARED_LOOT;
     }
 
     public List<MultiplayerMessage> drainRadarUpdates() {
@@ -1351,10 +1346,7 @@ public final class MultiplayerSession {
         activeRole = MultiplayerConfig.ROLE_COMMANDER;
         worldAuthorityPeerId = HOST_PEER_ID;
         worldAuthorityName = localPlayerDisplayName();
-        sessionPvpEnabled = cfg.pvpEnabled;
         sessionSharedRadar = cfg.hostSharedRadar;
-        sessionSharedSurveys = cfg.hostSharedSurveys;
-        sessionLootSplit = cfg.hostLootSplit;
         sessionLobbyName = cfg.lobbyName == null ? "" : cfg.lobbyName.trim();
         setState(State.HOSTING);
         logSessionHeader("host", HOST_PEER_ID);
@@ -1556,10 +1548,8 @@ public final class MultiplayerSession {
     void onHostPeerLinked(PeerConn pc, MultiplayerProtocol.Hello h) {
         pc.riderOf = h != null && h.riderOf != null ? h.riderOf.trim() : "";
         pc.riderShipId = h != null && h.riderShipId != null ? h.riderShipId.trim() : "";
-        sessionPvpEnabled = MultiplayerConfig.get().pvpEnabled;
         sessionSharedRadar = MultiplayerConfig.get().hostSharedRadar;
         sessionLobbyName = MultiplayerConfig.get().lobbyName == null ? "" : MultiplayerConfig.get().lobbyName.trim();
-        LiveCombatController.get().setPvpAllowed(sessionPvpEnabled);
         newPeerJoined = true;
         lastSentHulls = null; // trigger re-sending Host's fleet roster to the new peer
         setState(State.LINKED);

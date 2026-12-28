@@ -77,8 +77,11 @@ public final class MultiplayerConfig {
      * Never written to the log.
      */
     public String roomPassword = "";
-    /** 0.7.0: whether PvP challenges are allowed in the hosted lobby. */
-    public boolean pvpEnabled = true;
+    /** Fixed game rules: consent-based duels, shared co-op loot, and shared surveys. */
+    public static final boolean DUELS_ALLOWED = true;
+    public static final boolean SHARED_LOOT = true;
+    public static final boolean SHARED_SURVEYS = true;
+    public final boolean pvpEnabled = DUELS_ALLOWED;
     /** 0.7.0: max players for a hosted game (default 4, allowed 2..8). */
     public int maxPlayers = 4;
     /** 0.7.0: display name of the hosted or joined lobby. */
@@ -93,10 +96,10 @@ public final class MultiplayerConfig {
     public int helperPort = 19421;
     /** Host setting: whether Shared Radar is enabled in games this player hosts (on by default). */
     public boolean hostSharedRadar = true;
-    /** Host setting: whether planet surveys and star system discoveries are shared (on by default). */
-    public boolean hostSharedSurveys = true;
-    /** Host setting: whether co-op battle bounties and salvage are split among teammates (Shared by default). */
-    public boolean hostLootSplit = true;
+    /** Planet surveys and star system discoveries are shared in every game. */
+    public final boolean hostSharedSurveys = SHARED_SURVEYS;
+    /** Co-op battle bounties and salvage are split among teammates in every game. */
+    public final boolean hostLootSplit = SHARED_LOOT;
 
     /** Runtime override for keeping the campaign running; survives settings reloads. Null = use the settings file. */
     private static Boolean keepUnpausedOverride = null;
@@ -133,7 +136,6 @@ public final class MultiplayerConfig {
     private static String pinnedHostAddress = "127.0.0.1";
     private static int pinnedPort = 19420;
     private static String pinnedRoomPassword = "";
-    private static Boolean pinnedPvpEnabled = null;
     private static Integer pinnedMaxPlayers = null;
     private static String pinnedLobbyName = null;
     private static String pinnedGuestStartChoice = null;
@@ -142,18 +144,17 @@ public final class MultiplayerConfig {
     private static String pinnedCallsign = null;
 
     /** Keeps this window's Host/Join choice (role, address, port, room password) for this window only. */
-    /** 0.7.0: remembers this window's PvP mode and lobby name across reloads. */
+    /** Remembers this window's maximum player count across reloads. */
     public static synchronized void pinMaxPlayers(int maxPlayers) {
         int clamped = Math.max(2, Math.min(8, maxPlayers));
         pinnedMaxPlayers = Integer.valueOf(clamped);
         if (instance != null) instance.maxPlayers = clamped;
     }
 
-    public static synchronized void pinLobbyMeta(boolean pvpEnabled, String lobbyName) {
-        pinnedPvpEnabled = Boolean.valueOf(pvpEnabled);
+    /** Remembers this window's lobby name across reloads. */
+    public static synchronized void pinLobbyMeta(String lobbyName) {
         pinnedLobbyName = lobbyName == null ? "" : lobbyName.trim();
         if (instance != null) {
-            instance.pvpEnabled = pvpEnabled;
             instance.lobbyName = pinnedLobbyName;
         }
     }
@@ -222,7 +223,6 @@ public final class MultiplayerConfig {
     /** Forgets this window's kept choice, so the settings file decides again. */
     public static synchronized void clearWindowPin() {
         windowPinned = false;
-        pinnedPvpEnabled = null;
         pinnedMaxPlayers = null;
         pinnedLobbyName = null;
         pinnedGuestStartChoice = null;
@@ -236,7 +236,6 @@ public final class MultiplayerConfig {
 
     private static void applyWindowPin(MultiplayerConfig c) {
         if (c == null) return;
-        if (pinnedPvpEnabled != null) c.pvpEnabled = pinnedPvpEnabled.booleanValue();
         if (pinnedMaxPlayers != null) c.maxPlayers = pinnedMaxPlayers.intValue();
         if (pinnedLobbyName != null) c.lobbyName = pinnedLobbyName;
         if (pinnedGuestStartChoice != null) c.guestStartChoice = pinnedGuestStartChoice;
@@ -249,7 +248,6 @@ public final class MultiplayerConfig {
         c.hostAddress = pinnedHostAddress;
         c.port = pinnedPort;
         c.roomPassword = pinnedRoomPassword;
-        if (pinnedPvpEnabled != null) c.pvpEnabled = pinnedPvpEnabled.booleanValue();
         if (pinnedLobbyName != null) c.lobbyName = pinnedLobbyName;
         if (pinnedGuestStartChoice != null) c.guestStartChoice = pinnedGuestStartChoice;
         if (pinnedGuestImportSave != null) c.guestImportSave = pinnedGuestImportSave;
@@ -375,8 +373,7 @@ public final class MultiplayerConfig {
         verboseLogging = o.optBoolean("verboseLogging", verboseLogging);
         showPvpFleetStrength = o.optBoolean("showPvpFleetStrength", showPvpFleetStrength);
         hostSharedRadar = o.optBoolean("hostSharedRadar", hostSharedRadar);
-        hostSharedSurveys = o.optBoolean("hostSharedSurveys", hostSharedSurveys);
-        hostLootSplit = o.optBoolean("hostLootSplit", hostLootSplit);
+        // Retired game-rule keys in older settings files are ignored; those rules are always enabled.
         showStatusBanner = o.optBoolean("showStatusBanner", showStatusBanner);
         updatesPerSecond = o.optInt("updatesPerSecond", updatesPerSecond);
         JSONArray arr = o.optJSONArray("cosmeticMods");
@@ -467,8 +464,9 @@ public final class MultiplayerConfig {
                 if (!o.has("keepUnpausedWhileLinked")) o.put("keepUnpausedWhileLinked", current.keepUnpausedWhileLinked);
                 if (!o.has("alwaysShowPartner")) o.put("alwaysShowPartner", current.alwaysShowPartner);
                 if (!o.has("hostSharedRadar")) o.put("hostSharedRadar", current.hostSharedRadar);
-                if (!o.has("hostSharedSurveys")) o.put("hostSharedSurveys", current.hostSharedSurveys);
-                if (!o.has("hostLootSplit")) o.put("hostLootSplit", current.hostLootSplit);
+                o.remove("hostSharedSurveys");
+                o.remove("hostLootSplit");
+                o.remove("pvpEnabled");
                 o.put("hudMinimized", current.hudMinimized);
                 if (!o.has("cosmeticMods")) {
                     JSONArray a = new JSONArray();
@@ -604,18 +602,6 @@ public final class MultiplayerConfig {
     public static synchronized boolean setHostSharedRadar(boolean on) {
         get().hostSharedRadar = on;
         return saveBooleanSetting("hostSharedRadar", on);
-    }
-
-    /** Sets and saves the Host's Shared Surveys session setting. */
-    public static synchronized boolean setHostSharedSurveys(boolean on) {
-        get().hostSharedSurveys = on;
-        return saveBooleanSetting("hostSharedSurveys", on);
-    }
-
-    /** Sets and saves the Host's Co-op Loot Split session setting (true = Shared, false = Finder's Keepers). */
-    public static synchronized boolean setHostLootSplit(boolean shared) {
-        get().hostLootSplit = shared;
-        return saveBooleanSetting("hostLootSplit", shared);
     }
 
     public boolean isShowHudPanel() {

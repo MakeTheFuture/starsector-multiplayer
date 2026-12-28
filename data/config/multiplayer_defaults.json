@@ -32,8 +32,6 @@
   # On the Guest: the password you enter to join. Leave empty for no password.
   "roomPassword": "",
   "hostSharedRadar": true,
-  "hostSharedSurveys": true,
-  "hostLootSplit": true,
   # Give each player their own colour in the Players panel and in chat (true/false).
   "colorCodePlayers": true,
   # Write extra diagnostic details to starsector.log when troubleshooting bug reports (default false).

@@ -19,10 +19,10 @@ No port forwarding. No rented server. No save-file juggling. Start the Multiplay
 
 ## Find a crew
 
-Browse public games, join a friend's game with a room code, or connect directly on your local network. Pick a PvE or PvP lobby, see each lobby's ping before you join, and bring your own fleet from an existing save if you like. Up to 4 players by default, and the Host can raise that up to 8.
+Browse public games, join a friend's game with a room code, or connect directly on your local network. See each lobby's ping before you join, and bring your own fleet from an existing save if you like. Up to 4 players by default, and the Host can raise that up to 8.
 
-![Hosting a game: pick a save, choose PvE or PvP, set a password if you want one.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/02_host_screen.png)
-*Hosting a game: pick a save, choose PvE or PvP, set a password if you want one.*
+![Hosting a game: pick a save and set a password if you want one.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/02_host_screen.png)
+*Hosting a game: pick a save and set a password if you want one.*
 
 ![The Lobby Browser lists live public games with their ping.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/03_lobbies_screen.png)
 *The Lobby Browser lists live public games with their ping.*
@@ -113,6 +113,8 @@ Download `Multiplayer-1.0.0-0.98.5a-RC10.zip` from the [Releases page](https://g
 
 Every game you host appears in the public Lobby Browser and also has a room code you can share with friends. To limit who can join, tick **Require a password** on the **Host Game** tab and enter a password. Password-protected games remain listed, and joining players must enter the correct password.
 
+Every game uses the same rules. Players can challenge each other to a duel, which starts only if the challenged player accepts. Co-op bounty and salvage credits are split among teammates, and planet surveys and charted star systems are shared with everyone. Under **More Game Settings** on the **Host Game** tab, the Host can change the maximum number of players and turn Shared Radar on or off.
+
 **Requirements:** Starsector 0.98.5a-RC10. No other mods are required. LunaLib is optional and only adds Multiplayer entries to its Mod Settings menu.
 
 **Official support:** vanilla Starsector plus Multiplayer only. Multiplayer identifies things in the game by how they behave rather than by fixed vanilla lists, which gives other mods a better chance of working, but other mods are not officially supported yet.
@@ -153,8 +155,6 @@ Other settings live in `saves/common/multiplayer_config.json`:
 | `helperPort` | `19421` | Local port of the Multiplayer Helper. Change it only to run a second helper on the same PC. It can also be set on the **Advanced** tab of the Multiplayer window. |
 | `alwaysShowPartner` | `true` | Always see teammates and their map markers, or follow normal sensor range. |
 | `hostSharedRadar` | `true` | Host setting: teammates share sensor contacts. |
-| `hostSharedSurveys` | `true` | Host setting: share planet surveys and charted star systems. |
-| `hostLootSplit` | `true` | Host setting: split co-op bounty and salvage credits. |
 | `colorCodePlayers` | `true` | Give each player their own colour in the Player List and in chat. |
 | `verboseLogging` | `false` | Write extra detail to `starsector.log` when tracking down a bug report. |
 

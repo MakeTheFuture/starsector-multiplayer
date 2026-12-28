@@ -82,10 +82,10 @@ public final class MultiplayerProtocol {
         public String lobbyName = "";
         /** Shared Radar allowed by the Host for this session (on by default for PvE and PvP). */
         public boolean sharedRadar = true;
-        /** Shared Surveys & Exploration allowed by the Host (on by default in PvE, off in PvP). */
-        public boolean sharedSurveys = false;
-        /** Co-op Bounty & Salvage Splitting allowed by the Host (true = Shared, false = Finder's Keepers). */
-        public boolean lootSplit = false;
+        /** Shared Surveys & Exploration (always enabled). */
+        public boolean sharedSurveys = true;
+        /** Co-op Bounty & Salvage Splitting (always shared). */
+        public boolean lootSplit = true;
         /** Non-empty when this peer joins in single-ship rider mode ("Ride in Host's Fleet"): Host peer id. */
         public String riderOf = "";
         /** Assigned rider ship id (or preferred ship size on initial HELLO). */
@@ -130,8 +130,8 @@ public final class MultiplayerProtocol {
             h.pvpEnabled = m.getBool("pvp", true);
             h.lobbyName = m.get("lobby", "");
             h.sharedRadar = m.getBool(SharedRadarProtocol.SESSION_KEY, true);
-            h.sharedSurveys = m.getBool(MultiplayerQolProtocol.KEY_SHARED_SURVEYS, MultiplayerQolProtocol.defaultSharedSurveysForMode(h.pvpEnabled));
-            h.lootSplit = m.getBool(MultiplayerQolProtocol.KEY_LOOT_SPLIT, MultiplayerQolProtocol.defaultLootSplitForMode(h.pvpEnabled));
+            h.sharedSurveys = m.getBool(MultiplayerQolProtocol.KEY_SHARED_SURVEYS, true);
+            h.lootSplit = m.getBool(MultiplayerQolProtocol.KEY_LOOT_SPLIT, true);
             h.riderOf = m.get(RiderProtocol.KEY_RIDER_OF, "");
             h.riderShipId = m.get(RiderProtocol.KEY_RIDER_SHIP_ID, "");
             h.nodeId = m.get("nid", "");

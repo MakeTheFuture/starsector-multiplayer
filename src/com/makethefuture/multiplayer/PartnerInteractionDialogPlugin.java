@@ -237,7 +237,7 @@ public final class PartnerInteractionDialogPlugin implements InteractionDialogPl
         LiveCombatController live = LiveCombatController.get();
         if (live.getPhase() == LiveCombatController.Phase.CAN_JOIN) {
             // shown at the top
-        } else if (live.getPhase() == LiveCombatController.Phase.PVP_RECEIVED && live.isPvpAllowed()) {
+        } else if (live.getPhase() == LiveCombatController.Phase.PVP_RECEIVED) {
             text().addPara(partner + " challenges you to a battle between your fleets.", Misc.getHighlightColor());
             boolean sim = live.isSimulatedPvp();
             options().addOption(sim ? "Accept Simulated PvP Battle" : "Accept Real PvP Battle", OPT_PVP_ACCEPT,
@@ -247,7 +247,7 @@ public final class PartnerInteractionDialogPlugin implements InteractionDialogPl
         } else if (live.getPhase() == LiveCombatController.Phase.PVP_SENT) {
             text().addPara("Your challenge is waiting for " + partner + " to answer.", Misc.getHighlightColor());
             options().addOption("Cancel Challenge", OPT_PVP_DECLINE);
-        } else if (live.getPhase() == LiveCombatController.Phase.IDLE && live.isPvpAllowed()) {
+        } else if (live.getPhase() == LiveCombatController.Phase.IDLE) {
             options().addOption(PVP, OPT_PVP, "Challenge your partner to a battle between your fleets. They must accept first.");
         }
         options().addOption(LEAVE, OPT_LEAVE);

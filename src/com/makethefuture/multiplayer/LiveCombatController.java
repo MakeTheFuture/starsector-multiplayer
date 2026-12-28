@@ -122,7 +122,6 @@ public final class LiveCombatController {
         enemyRosterResendNeeded = false;
         return r;
     }
-    private volatile boolean pvpAllowed = true;
     private boolean sawBattleScreen = false;
     private long backOnMapSinceMs = 0;
     /** 0.7.4: N-player (3-8) battle roster, per-peer ship rosters, DP budgets, and authority epoch. */
@@ -285,8 +284,6 @@ public final class LiveCombatController {
     public synchronized boolean isAuthority() { return authority; }
     public synchronized boolean isPvp() { return CombatProtocol.isPvpKind(kind); }
     public synchronized boolean isSimulatedPvp() { return CombatProtocol.isSimulatedPvpKind(kind); }
-    public boolean isPvpAllowed() { return pvpAllowed; }
-    public void setPvpAllowed(boolean allowed) { this.pvpAllowed = allowed; }
     public synchronized boolean isPartnerInCoopBattle() {
         return phase == Phase.CAN_JOIN || phase == Phase.IN_BATTLE;
     }
@@ -782,10 +779,6 @@ public final class LiveCombatController {
 
     /** Challenge the partner to a Real or Simulated PvP battle. */
     public synchronized boolean challengePvp(String loc, boolean simulated, boolean linked, Sender out, long now) {
-        if (!pvpAllowed) {
-            note("Player battles are turned off in this PvE game.");
-            return false;
-        }
         if (!linked || phase != Phase.IDLE) return false;
         String riderCheckTarget = (pvpTargetPeerId == null || pvpTargetPeerId.isEmpty())
                 ? PartnerTradeController.soleRemotePeerId() : pvpTargetPeerId;
@@ -885,10 +878,6 @@ public final class LiveCombatController {
             String inviteFrom = m.get("from", "").trim();
             // A PvP challenge addressed to another player is not ours.
             if (incomingPvp && addressedToSomeoneElse(m)) return;
-            if (incomingPvp && !pvpAllowed) {
-                out.send(addressTo(CombatProtocol.msg(CombatProtocol.CB_DECLINE, id), inviteFrom));
-                return;
-            }
             // Never re-open a co-op invite for a battle this client already finished or left.
             if (!incomingPvp && recentlyFinishedBattleIds.contains(id)) {
                 return;
@@ -1662,7 +1651,6 @@ public final class LiveCombatController {
 
     /** For tests: forget everything. */
     public synchronized void resetForTests() {
-        pvpAllowed = true;
         localBusyForPvp = false;
         lastNotifiedCoopBattleId = "";
         recentlyFinishedBattleIds.clear();

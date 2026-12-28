@@ -6,7 +6,6 @@ import java.util.List;
 import com.makethefuture.multiplayer.net.ConnectionQuality;
 import com.makethefuture.multiplayer.net.MultiplayerMessage;
 import com.makethefuture.multiplayer.net.MultiplayerProtocol;
-import com.makethefuture.multiplayer.net.MultiplayerQolProtocol;
 import com.makethefuture.multiplayer.net.RiderProtocol;
 import com.makethefuture.multiplayer.net.SharedRadarProtocol;
 
@@ -107,8 +106,6 @@ final class SessionPresenceRoutes {
             session.receiveRosterProfilesLocked(m, decodedPeers);
             session.applyRosterOnJoinerLocked(decodedPeers);
             session.sessionSharedRadar = m.getBool(SharedRadarProtocol.SESSION_KEY, session.sessionSharedRadar);
-            session.sessionSharedSurveys = m.getBool(MultiplayerQolProtocol.KEY_SHARED_SURVEYS, session.sessionSharedSurveys);
-            session.sessionLootSplit = m.getBool(MultiplayerQolProtocol.KEY_LOOT_SPLIT, session.sessionLootSplit);
             return true;
         } else if (MultiplayerProtocol.WORLD_AUTH.equals(type)) {
             String prevAuth = session.worldAuthorityPeerId;

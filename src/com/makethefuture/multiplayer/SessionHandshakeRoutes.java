@@ -174,12 +174,8 @@ final class SessionHandshakeRoutes {
             session.myPeerId = assignedYou;
             session.worldAuthorityPeerId = m.get("auth", MultiplayerSession.HOST_PEER_ID);
             session.worldAuthorityName = m.get("authName", session.partnerDisplayName());
-            session.sessionPvpEnabled = h.pvpEnabled;
             session.sessionSharedRadar = h.sharedRadar;
-            session.sessionSharedSurveys = h.sharedSurveys;
-            session.sessionLootSplit = h.lootSplit;
             if (h.lobbyName != null && !h.lobbyName.trim().isEmpty()) session.sessionLobbyName = h.lobbyName.trim();
-            LiveCombatController.get().setPvpAllowed(session.sessionPvpEnabled);
             session.setState(MultiplayerSession.State.LINKED);
             session.lastHostSessionId = answeredSessionId == null ? "" : answeredSessionId.trim();
             WorldDriftChecksumController.get().noteGraceWindow("room-join");
