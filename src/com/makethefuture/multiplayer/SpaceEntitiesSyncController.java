@@ -123,6 +123,10 @@ public final class SpaceEntitiesSyncController {
                 GroundRaidVfxSync.receive(sector, session, msg);
                 continue;
             }
+            if (SpaceEntitiesProtocol.ENT_MEGA.equals(msg.type)) {
+                msg = MissionFlagFilter.filter(sector, session, msg);
+                if (msg == null) continue;
+            }
             if (localId.equals(msg.get("origin", ""))) continue;
             if (SpaceEntitiesProtocol.ENT_VFX.equals(msg.type)) {
                 applyIncomingVfx(sector, msg);
@@ -532,8 +536,11 @@ public final class SpaceEntitiesSyncController {
                     }
                 }
             }
-            if (!diffs.isEmpty()) {
-                session.send(SpaceEntitiesProtocol.buildMegaMsg(localId, ++seq, diffs));
+            if (session.isHostSide() && !diffs.isEmpty()) {
+                for (int i = 0; i < diffs.size(); i += MissionFlagFilter.MAX_MEGA) {
+                    int end = Math.min(diffs.size(), i + MissionFlagFilter.MAX_MEGA);
+                    session.send(SpaceEntitiesProtocol.buildMegaMsg(localId, ++seq, diffs.subList(i, end)));
+                }
             }
         } catch (RuntimeException e) {
             log.warn("Multiplayer: error polling megastructure flags", e);

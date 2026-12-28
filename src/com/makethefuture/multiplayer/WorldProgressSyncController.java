@@ -85,6 +85,7 @@ public final class WorldProgressSyncController {
     }
 
     public void resetAll() {
+        MissionScopeClassifier.reset();
         surveyTracker.reset();
         entityTracker.reset();
         relayTracker.reset();
@@ -174,6 +175,7 @@ public final class WorldProgressSyncController {
     }
 
     private void onLinkEstablished(SectorAPI sector, MultiplayerSession session) {
+        MissionScopeClassifier.refresh(sector);
         surveyTracker.reset();
         entityTracker.reset();
         relayTracker.reset();
@@ -285,7 +287,15 @@ public final class WorldProgressSyncController {
 
     private void pollMemoryAndBounties(SectorAPI sector, MultiplayerSession session) {
         try {
+            MissionScopeClassifier.refresh(sector);
             List<MemoryFlagDelta> flagDiffs = memoryTracker.pollLocalChanges(captureMemoryFlags(sector));
+            if (!session.isHostSide()) {
+                List<MemoryFlagDelta> allowed = new ArrayList<MemoryFlagDelta>();
+                for (MemoryFlagDelta d : flagDiffs) {
+                    if (!MissionScopeClassifier.isQuarantined(sector, d.key)) allowed.add(d);
+                }
+                flagDiffs = allowed;
+            }
             Map<String, BountyCompletionEvent> nowBounties = captureActiveBounties(sector);
             List<BountyCompletionEvent> completed = new ArrayList<BountyCompletionEvent>();
             for (Map.Entry<String, BountyCompletionEvent> prev : knownBounties.entrySet()) {
@@ -308,6 +318,10 @@ public final class WorldProgressSyncController {
 
     private void handleIncoming(SectorAPI sector, MultiplayerSession session, MultiplayerMessage msg) {
         if (msg == null || msg.type == null) return;
+        if (WorldProgressProtocol.WLD_MEM.equals(msg.type)) {
+            msg = MissionFlagFilter.filter(sector, session, msg);
+            if (msg == null) return;
+        }
         String origin = msg.get("origin", "");
         if (!origin.isEmpty() && origin.equals(localPeerId(session))) return;
 

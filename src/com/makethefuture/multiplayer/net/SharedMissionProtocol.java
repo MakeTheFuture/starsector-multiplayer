@@ -118,6 +118,9 @@ public final class SharedMissionProtocol {
     /** Returns null if valid, or a non-null rejection reason string. */
     public static String validateSyncMessage(MultiplayerMessage m) {
         if (m == null) return "null_message";
+        if (validateScope(m) != null) return "invalid_mission_scope";
+        if (!numeric(m.get("rew"), false) || !numeric(m.get("sseq"), false)
+                || !numeric(m.get("days"), true)) return "invalid_mission_number";
         String mid = m.get("mid", "");
         if (!isValidId(mid)) return "invalid_mission_id";
         String owner = m.get("owner", m.get("peer", ""));
@@ -143,9 +146,21 @@ public final class SharedMissionProtocol {
         return null;
     }
 
+    private static boolean numeric(String value, boolean negativeAllowed) {
+        if (value == null) return true;
+        if (value.isEmpty() || value.length() > 12) return false;
+        int start = negativeAllowed && value.charAt(0) == '-' ? 1 : 0;
+        if (start == value.length()) return false;
+        for (int i = start; i < value.length(); i++) {
+            if (value.charAt(i) < '0' || value.charAt(i) > '9') return false;
+        }
+        return true;
+    }
+
     /** Returns null if valid, or a non-null rejection reason string. */
     public static String validateStageMessage(MultiplayerMessage m) {
         if (m == null) return "null_message";
+        if (validateScope(m) != null) return "invalid_mission_scope";
         if (!isValidId(m.get("mid", ""))) return "invalid_mission_id";
         int sseq = m.getInt("sseq", -1);
         if (sseq < 1 || sseq > 10000) return "invalid_stage_seq";
@@ -180,6 +195,8 @@ public final class SharedMissionProtocol {
     /** Returns null if valid, or a non-null rejection reason string. */
     public static String validateDoneMessage(MultiplayerMessage m) {
         if (m == null) return "null_message";
+        if (validateScope(m) != null) return "invalid_mission_scope";
+        if (!numeric(m.get("rew"), false)) return "invalid_reward_amount";
         if (!isValidId(m.get("mid", ""))) return "invalid_mission_id";
         if (!isValidBoundedText(m.get("title", ""), MAX_NAME_LEN)) return "oversized_title";
         String out = m.get("out", "");
@@ -206,8 +223,61 @@ public final class SharedMissionProtocol {
     // MissionRecord
     // -------------------------------------------------------------------------
 
+    public enum MissionScope {
+        STORYLINE_GLOBAL,
+        SHARED_WORLD_EVENT,
+        INDEPENDENT_PERSONAL;
+
+        public static MissionScope parse(String value) {
+            for (MissionScope s : values()) if (s.name().equals(value)) return s;
+            return null;
+        }
+    }
+
+    /** Validates the category carried by any mission message. */
+    public static String validateScope(MultiplayerMessage m) {
+        if (m == null) return "null_message";
+        String scope = m.get("scope");
+        if (scope != null && MissionScope.parse(scope) == null) return "invalid_mission_scope";
+        return null;
+    }
+
+    /** Bounds and validates every mission message before it is queued or relayed. */
+    public static String validateMessage(MultiplayerMessage m) {
+        if (m == null || !isMissionMessage(m.type)) return "invalid_mission_message";
+        if (m.keys().size() > 40) return "too_many_mission_fields";
+        int total = 0;
+        for (String k : m.keys()) {
+            String v = m.get(k);
+            if (k == null || v == null || k.length() > 64) return "invalid_mission_field";
+            total += k.length() + v.length();
+            if (total > 65536) return "oversized_mission_message";
+        }
+        String err = validateScope(m);
+        if (err != null) return err;
+        if (!isValidOptionalId(m.get("senderPeer"))) return "invalid_sender_id";
+        if (MISSION_SYNC.equals(m.type)) return validateSyncMessage(m);
+        if (MISSION_STAGE_SYNC.equals(m.type)) return validateStageMessage(m);
+        if (MISSION_CONTACT_SYNC.equals(m.type)) return validateContactMessage(m);
+        if (MISSION_DONE.equals(m.type)) return validateDoneMessage(m);
+        if (MISSION_COMPLETE.equals(m.type)) return validateCompleteRequest(m);
+        if (MISSION_OWNER_LEFT.equals(m.type)) {
+            if (!isValidId(m.get("owner"))) return "invalid_owner_id";
+            if (!isValidBoundedText(m.get("ownerName"), MAX_NAME_LEN)) return "oversized_owner_name";
+        }
+        return null;
+    }
+
     /** Generic metadata snapshot for one active shared mission, bounty, or HubMission. */
     public static final class MissionRecord {
+        /** Authority and visibility category, locked when the mission is first registered. */
+        public MissionScope scope = MissionScope.INDEPENDENT_PERSONAL;
+
+        public MissionRecord withScope(MissionScope value) {
+            this.scope = value;
+            return this;
+        }
+
         public final String missionId;
         public final String ownerPeerId;
         public final String ownerName;
@@ -268,7 +338,8 @@ public final class SharedMissionProtocol {
                     this.rewardCredits, this.daysLeft, this.bounty, this.summary)
                     .withBy(updatedByPeerId, updatedByName)
                     .withHubMeta(this.hubMissionType, this.vanillaMissionId,
-                            nextStageKey, nextStageSeq, this.contactPersonId, this.contactMarketId);
+                            nextStageKey, nextStageSeq, this.contactPersonId, this.contactMarketId)
+                    .withScope(this.scope);
         }
 
         /** Name to show as the player who accepted/updated the mission; falls back to the owner. */
@@ -299,7 +370,7 @@ public final class SharedMissionProtocol {
                     + daysLeft + "|" + (bounty ? "1" : "0") + "|" + summary
                     + "|" + byPeerId + "|" + byName
                     + "|" + hubMissionType + "|" + vanillaMissionId + "|" + stageKey + "|" + stageSeq
-                    + "|" + contactPersonId + "|" + contactMarketId;
+                    + "|" + contactPersonId + "|" + contactMarketId + "|" + scope;
         }
     }
 
@@ -324,7 +395,8 @@ public final class SharedMissionProtocol {
                 .put("skey", r.stageKey)
                 .put("sseq", r.stageSeq)
                 .put("cpid", r.contactPersonId)
-                .put("cmid", r.contactMarketId);
+                .put("cmid", r.contactMarketId)
+                .put("scope", r.scope == null ? "" : r.scope.name());
     }
 
     public static MissionRecord decodeSync(MultiplayerMessage m) {
@@ -351,7 +423,9 @@ public final class SharedMissionProtocol {
                         m.get("skey", ""),
                         m.getInt("sseq", 0),
                         m.get("cpid", ""),
-                        m.get("cmid", ""));
+                        m.get("cmid", ""))
+                .withScope(m.get("scope") == null ? MissionScope.INDEPENDENT_PERSONAL
+                        : MissionScope.parse(m.get("scope")));
     }
 
     /** Host-authoritative monotonic stage progression message for an active HubMission. */
@@ -570,6 +644,12 @@ public final class SharedMissionProtocol {
                 return ActionResult.reject("invalid_stage_seq");
             }
 
+            if (rec.scope == null) return ActionResult.reject("invalid_mission_scope");
+            if (rec.scope != MissionScope.INDEPENDENT_PERSONAL
+                    && (!senderIsHost || !"host".equals(rec.ownerPeerId))) {
+                return ActionResult.reject("host_only_mission_scope");
+            }
+
             // Authority: non-Host sender must match ownerPeerId
             if (!senderIsHost && (senderPeerId == null || !senderPeerId.equals(rec.ownerPeerId))) {
                 return ActionResult.reject("sender_owner_mismatch");
@@ -584,6 +664,13 @@ public final class SharedMissionProtocol {
             if (existing != null) {
                 if (!existing.ownerPeerId.equals(rec.ownerPeerId)) {
                     return ActionResult.reject("owner_change_forbidden");
+                }
+                if (existing.scope != rec.scope) {
+                    return ActionResult.reject("mission_scope_change_forbidden");
+                }
+                if (existing.scope == MissionScope.INDEPENDENT_PERSONAL
+                        && (senderPeerId == null || !senderPeerId.equals(existing.ownerPeerId))) {
+                    return ActionResult.reject("unauthorized_contract_update");
                 }
                 long lockedReward = authoritativeRewards.containsKey(rec.missionId)
                         ? authoritativeRewards.get(rec.missionId).longValue() : existing.rewardCredits;
@@ -729,6 +816,11 @@ public final class SharedMissionProtocol {
 
             if (!senderIsHost && (senderPeerId == null || !senderPeerId.equals(existing.ownerPeerId))) {
                 return ActionResult.reject("unauthorized_completion_sender");
+            }
+            if (existing.scope == MissionScope.INDEPENDENT_PERSONAL
+                    && senderIsHost && !"host".equals(existing.ownerPeerId)
+                    && !existing.ownerPeerId.equals(senderPeerId)) {
+                return ActionResult.reject("unauthorized_contract_completion");
             }
 
             if (!OUTCOME_COMPLETED.equals(outcome)) {

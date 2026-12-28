@@ -66,6 +66,7 @@ public final class SharedMissionController {
     /** Locally owned active missions keyed by missionId -> last broadcast signature. */
     private final Map<String, String> ownedSignatures = new LinkedHashMap<String, String>();
     private final Map<String, MissionRecord> ownedRecords = new LinkedHashMap<String, MissionRecord>();
+    private final Set<String> quarantinedMissions = new HashSet<String>();
     private final Map<String, IntelInfoPlugin> ownedIntelRefs = new HashMap<String, IntelInfoPlugin>();
     /** Monotonic stage sequence per locally owned mission. */
     private final Map<String, Integer> ownedStageSeq = new HashMap<String, Integer>();
@@ -89,6 +90,10 @@ public final class SharedMissionController {
     private SharedMissionController() {}
 
     public SharedMissionState getState() { return state; }
+
+    boolean ownsMission(String missionId) {
+        return missionId != null && ownedRecords.containsKey(missionId);
+    }
 
     public HostAuthoritativeMissionRegistry getRegistry() { return registry; }
 
@@ -123,6 +128,7 @@ public final class SharedMissionController {
         missionItemPool.clear();
         ownedSignatures.clear();
         ownedRecords.clear();
+        quarantinedMissions.clear();
         ownedIntelRefs.clear();
         ownedStageSeq.clear();
         ownedStageKey.clear();
@@ -212,14 +218,50 @@ public final class SharedMissionController {
         String type = m.type;
         String myId = session.getMyPeerId();
         boolean localIsHost = session.isHosting();
-        // On a guest, messages arrive from the Host relay; on the Host, senderPeer identifies the peer.
+        // Guests preserve the original sender stamped by the Host relay.
+        String invalid = SharedMissionProtocol.validateMessage(m);
+        if (invalid != null) {
+            log.warn("Multiplayer: rejected mission message reason=" + invalid);
+            return;
+        }
         String senderPeer = m.get("senderPeer", "");
-        boolean senderIsHost = !localIsHost || MultiplayerSession.HOST_PEER_ID.equals(senderPeer) || senderPeer.isEmpty();
+        boolean senderIsHost = !localIsHost
+                && (senderPeer.isEmpty() || MultiplayerSession.HOST_PEER_ID.equals(senderPeer));
+        if (localIsHost && (senderPeer.isEmpty() || MultiplayerSession.HOST_PEER_ID.equals(senderPeer))) {
+            log.warn("Multiplayer: rejected mission message without authenticated guest sender");
+            return;
+        }
+        String incomingMid = m.get("mid", "");
+        MissionRecord known = registry.getActive(incomingMid);
+        if (known == null) known = ownedRecords.get(incomingMid);
+        String claimedScope = m.get("scope");
+        if (known != null && claimedScope != null && !known.scope.name().equals(claimedScope)) {
+            log.warn("Multiplayer: rejected mission scope change mid=" + MissionScopeClassifier.clean(incomingMid));
+            return;
+        }
+        if (ownedRecords.containsKey(incomingMid)
+                && (SharedMissionProtocol.MISSION_SYNC.equals(type)
+                    || SharedMissionProtocol.MISSION_DONE.equals(type)
+                    || SharedMissionProtocol.MISSION_STAGE_SYNC.equals(type))) {
+            log.warn("Multiplayer: rejected remote change to locally owned mission mid="
+                    + MissionScopeClassifier.clean(incomingMid));
+            return;
+        }
 
         if (SharedMissionProtocol.MISSION_SYNC.equals(type)) {
             MissionRecord r = SharedMissionProtocol.decodeSync(m);
             if (r == null || myId.equals(r.ownerPeerId)) return; // never mirror our own owned mission
-            String effectiveSender = senderPeer.isEmpty() ? r.ownerPeerId : senderPeer;
+            String effectiveSender = senderPeer.isEmpty()
+                    ? (senderIsHost ? MultiplayerSession.HOST_PEER_ID : r.ownerPeerId) : senderPeer;
+            if (!senderIsHost && (r.scope != SharedMissionProtocol.MissionScope.STORYLINE_GLOBAL
+                    && MissionScopeClassifier.isKnownStoryMission(r.vanillaMissionId))) {
+                log.warn("Multiplayer: rejected guest mission matching a known storyline mission");
+                return;
+            }
+            if (senderIsHost && !MultiplayerSession.HOST_PEER_ID.equals(r.ownerPeerId)) {
+                log.warn("Multiplayer: rejected Host mission claiming another owner");
+                return;
+            }
             ActionResult res = registry.registerAccept(effectiveSender, senderIsHost, r);
             if (!res.accepted) {
                 log.warn("Multiplayer: rejected MISSION_SYNC mid=" + r.missionId + " reason=" + res.rejectReason);
@@ -259,6 +301,10 @@ public final class SharedMissionController {
             String byName = m.get("byName", "A partner");
             MissionRecord owned = ownedRecords.get(mid);
             if (owned == null || state.isFinished(mid) || registry.isFinished(mid)) return;
+            if (owned.scope == SharedMissionProtocol.MissionScope.STORYLINE_GLOBAL && !senderIsHost) {
+                log.warn("Multiplayer: rejected guest completion request for storyline mission");
+                return;
+            }
             completeOwnedMissionFromRemote(sector, session, owned, byName);
         } else if (SharedMissionProtocol.MISSION_DONE.equals(type)) {
             if (SharedMissionProtocol.validateDoneMessage(m) != null) return;
@@ -310,6 +356,10 @@ public final class SharedMissionController {
                 }
             }
         } else if (SharedMissionProtocol.MISSION_OWNER_LEFT.equals(type)) {
+            if (!senderIsHost || (myId != null && myId.equals(m.get("owner", "")))) {
+                log.warn("Multiplayer: rejected unauthorized mission owner departure");
+                return;
+            }
             onPeerDisconnected(sector, m.get("owner", ""), m.get("ownerName", ""));
         } else if (SharedMissionProtocol.MISSION_ITEM_SYNC.equals(type)) {
             String peer = m.get("peer", "");
@@ -527,11 +577,24 @@ public final class SharedMissionController {
             }
             if (!isAcceptedMission) continue;
             if (isBounty && hubMissionType.isEmpty()) hubMissionType = "bounty";
+            SharedMissionProtocol.MissionScope scope = MissionScopeClassifier.classify(sector, info);
 
             String title = safeTitle(info, isBounty);
             String mid = stableMissionId(myId, info, title);
             if (state.isFinished(mid) || registry.isFinished(mid)) continue;
             seenNow.add(mid);
+            if (!session.isHostSide() && scope != SharedMissionProtocol.MissionScope.INDEPENDENT_PERSONAL) {
+                if (quarantinedMissions.add(mid)) {
+                    log.info("Multiplayer: mission-quarantine local mission mid=" + MissionScopeClassifier.clean(mid)
+                            + " scope=" + scope);
+                    CampaignUIAPI ui = sector.getCampaignUI();
+                    if (ui != null && scope == SharedMissionProtocol.MissionScope.STORYLINE_GLOBAL) {
+                        ui.addMessage("The Host leads the storyline. This mission is not shared with other players.",
+                                Misc.getGrayColor());
+                    }
+                }
+                continue;
+            }
 
             String facId = "";
             try {
@@ -595,7 +658,8 @@ public final class SharedMissionController {
             MissionRecord rec = new MissionRecord(mid, myId, myName, title, facId, targetLocId,
                     targetName, stage, lockedReward, daysLeft, isBounty, summary)
                     .withBy(myId, myName)
-                    .withHubMeta(hubMissionType, vanillaMissionId, stageKey, curSeq, contactPersonId, contactMarketId);
+                    .withHubMeta(hubMissionType, vanillaMissionId, stageKey, curSeq, contactPersonId, contactMarketId)
+                    .withScope(scope);
 
             if (!hadPrev) {
                 ActionResult regRes = registry.registerAccept(myId, session.isHosting(), rec);

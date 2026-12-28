@@ -1,5 +1,6 @@
 package com.makethefuture.multiplayer;
 
+import com.fs.starfarer.api.Global;
 import com.makethefuture.multiplayer.net.ContactsAndWorldProtocol;
 import com.makethefuture.multiplayer.net.FactionRepProtocol;
 import com.makethefuture.multiplayer.net.HyperspaceProtocol;
@@ -24,6 +25,15 @@ final class SessionWorldRoutes {
 
     /** Handles Host-side world/campaign sync packets using SessionAuthorityPolicy. Returns true if handled. */
     boolean handleHost(MultiplayerSession.PeerConn from, MultiplayerMessage m, String type) {
+        if (WorldProgressProtocol.isWorldProgressMessage(type) || MissionFlagFilter.handles(type)) {
+            if (from == null || from.id == null || from.id.isEmpty()
+                    || MultiplayerSession.HOST_PEER_ID.equals(from.id)) return true;
+            MissionFlagFilter.stamp(m, from.id);
+        }
+        if (MissionFlagFilter.handles(type)) {
+            m = MissionFlagFilter.filter(Global.getSector(), session, m);
+            if (m == null) return true;
+        }
         if (NpcMirrorProtocol.NPC_DIALOG_HOLD.equals(type)) {
             // Item 8: Any player opening a fleet dialogue must freeze the fleet regardless of region authority.
             session.broadcast(m, from.id);
@@ -131,6 +141,10 @@ final class SessionWorldRoutes {
 
     /** Handles Joiner-side world/campaign sync packets. Returns true if handled. */
     boolean handleJoiner(MultiplayerMessage m, String type) {
+        if (MissionFlagFilter.handles(type)) {
+            m = MissionFlagFilter.filter(Global.getSector(), session, m);
+            if (m == null) return true;
+        }
         if (NpcMirrorProtocol.NPC_SNAPSHOT.equals(type) || NpcMirrorProtocol.NPC_ROSTER.equals(type)
                 || NpcMirrorProtocol.NPC_CLEAR.equals(type)
                 || NpcMirrorProtocol.NPC_DIALOG_HOLD.equals(type)) {

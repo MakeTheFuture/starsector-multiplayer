@@ -319,10 +319,14 @@ public final class WorldStateSyncController {
                 List<CrisisState> toApply = crisisTracker.applyRemote(remote);
                 if (!toApply.isEmpty()) applyCrises(sector, toApply);
             } else if (WorldStateProtocol.STORY_FLAGS.equals(msg.type)) {
+                msg = MissionFlagFilter.filter(sector, session, msg);
+                if (msg == null) return;
                 List<FlagEntry> remote = WorldStateProtocol.decodeFlags(msg.get("f", ""));
                 List<FlagEntry> toApply = flagTracker.applyRemote(remote);
                 if (!toApply.isEmpty()) applyFlags(sector, toApply);
             } else if (WorldStateProtocol.INTEL_SYNC.equals(msg.type)) {
+                msg = MissionFlagFilter.filter(sector, session, msg);
+                if (msg == null) return;
                 List<String> removed = WorldStateProtocol.decodeKeyList(msg.get("rm", ""));
                 List<String> toRemove = intelTracker.applyRemoteRemoved(removed);
                 if (!toRemove.isEmpty()) applyRemovedIntel(sector, toRemove);
@@ -970,7 +974,15 @@ public final class WorldStateSyncController {
 
     private void pollFlagsAndIntel(SectorAPI sector, MultiplayerSession session) {
         try {
+            MissionScopeClassifier.refresh(sector);
             List<FlagEntry> changedFlags = flagTracker.pollChanges(readSyncableFlags(sector));
+            if (session != null && !session.isHostSide()) {
+                List<FlagEntry> allowed = new ArrayList<FlagEntry>();
+                for (FlagEntry f : changedFlags) {
+                    if (!MissionScopeClassifier.isQuarantined(sector, f.key)) allowed.add(f);
+                }
+                changedFlags = allowed;
+            }
             if (!changedFlags.isEmpty()) sendFlagsChunked(session, changedFlags);
 
             List<String> removedIntel = intelTracker.pollRemoved(readBountyMissionIntelKeys(sector).keySet());
