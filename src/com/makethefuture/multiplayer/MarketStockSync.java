@@ -367,7 +367,7 @@ final class MarketStockSync {
                 if (prev == null) {
                     items.put(k, new String[] {"I", type, id, data, Float.toString(q)});
                 } else {
-                    prev[4] = Float.toString(Float.parseFloat(prev[4]) + q);
+                    prev[4] = Float.toString(com.makethefuture.multiplayer.net.WireCodec.parseFiniteFloat(prev[4]) + q);
                 }
             }
         }
@@ -550,14 +550,14 @@ final class MarketStockSync {
         if (fm == null) throw new IllegalArgumentException("could not create market ship");
         if (!e[2].isEmpty()) fm.setId(e[2]);
         if (!e[5].isEmpty()) fm.setShipName(e[5]);
-        if (fm.getStatus() != null) fm.getStatus().setHullFraction(Float.parseFloat(e[6]));
+        if (fm.getStatus() != null) fm.getStatus().setHullFraction(com.makethefuture.multiplayer.net.WireCodec.parseFiniteFloat(e[6]));
         RepairTrackerAPI r = fm.getRepairTracker();
         if (r != null) {
             int flags = Integer.parseInt(e[8]);
             r.setMothballed((flags & 1) != 0);
             r.setSuspendRepairs((flags & 2) != 0);
             r.setCrashMothballed((flags & 4) != 0);
-            r.setCR(Float.parseFloat(e[7]));
+            r.setCR(com.makethefuture.multiplayer.net.WireCodec.parseFiniteFloat(e[7]));
         }
         return fm;
     }
@@ -586,7 +586,7 @@ final class MarketStockSync {
         }
         cargo.clear();
         for (int i = 0; i < items.size(); i++) {
-            cargo.addItems(CargoItemType.valueOf(items.get(i)[1]), data.get(i), Float.parseFloat(items.get(i)[4]));
+            cargo.addItems(CargoItemType.valueOf(items.get(i)[1]), data.get(i), com.makethefuture.multiplayer.net.WireCodec.parseFiniteFloat(items.get(i)[4]));
         }
         FleetDataAPI fleet = cargo.getMothballedShips();
         if (fleet != null) {

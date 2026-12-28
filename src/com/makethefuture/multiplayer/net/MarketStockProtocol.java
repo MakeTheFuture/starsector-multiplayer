@@ -53,8 +53,14 @@ public final class MarketStockProtocol {
         if (s == null || s.isEmpty() || s.length() > 32 || !s.matches("[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?")) {
             throw new IllegalArgumentException("invalid number");
         }
-        float v = Float.parseFloat(s);
-        double exact = Double.parseDouble(s);
+        float v;
+        double exact;
+        try {
+            v = WireCodec.parseFiniteFloat(s);
+            exact = WireCodec.parseFiniteDouble(s);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("number out of range", e);
+        }
         if (Float.isNaN(v) || Float.isInfinite(v) || v > max || v < min || exact > max || exact < min
                 || (exclusiveMin && v == min)) {
             throw new IllegalArgumentException("number out of range");
