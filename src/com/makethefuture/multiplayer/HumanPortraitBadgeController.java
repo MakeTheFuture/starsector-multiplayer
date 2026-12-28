@@ -3,6 +3,8 @@ package com.makethefuture.multiplayer;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -37,7 +39,6 @@ import com.makethefuture.multiplayer.net.RiderProtocol;
  */
 public final class HumanPortraitBadgeController {
     private static final Logger log = Logger.getLogger(HumanPortraitBadgeController.class);
-    private static final String MANAGER = "com.fs.graphics.oOoOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO";
     private static final String STAR = "graphics/icons/insignia/24x_star.png";
 
     private static final class SwitchBackend implements PortraitBadgeRegistry.Backend {
@@ -388,9 +389,7 @@ public final class HumanPortraitBadgeController {
             if (cache != null) return;
             ClassLoader loader = HumanPortraitBadgeController.class.getClassLoader();
             MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-            Class<?> manager = Class.forName(MANAGER, true, loader);
             Class<?> texture = Class.forName("com.fs.graphics.Texture", true, loader);
-            MethodHandle getCache = lookup.findStatic(manager, "super", MethodType.methodType(Map.class));
             constructor = lookup.findConstructor(texture, MethodType.methodType(void.class, int.class, int.class, String.class));
             MethodType intSetter = MethodType.methodType(void.class, int.class);
             setWidth = lookup.findVirtual(texture, "setWidth", intSetter);
@@ -398,9 +397,9 @@ public final class HumanPortraitBadgeController {
             setTextureWidth = lookup.findVirtual(texture, "setTextureWidth", intSetter);
             setTextureHeight = lookup.findVirtual(texture, "setTextureHeight", intSetter);
             setStoreId = lookup.findVirtual(texture, "setIdInTextureStore", MethodType.methodType(void.class, String.class));
-            Object map = getCache.invoke();
-            if (!(map instanceof Map)) throw new IllegalStateException("Starsector texture cache unavailable");
-            cache = (Map<Object, Object>) map;
+            Map<Object, Object> discovered = discoverTextureCache(loader, texture);
+            if (discovered == null) throw new IllegalStateException("Starsector texture cache unavailable");
+            cache = discovered;
         }
 
         private boolean onRenderThread() {
@@ -584,5 +583,211 @@ public final class HumanPortraitBadgeController {
         private static void restorePixelStore(int[] values) {
             for (int i = 0; i < STORE.length; i++) GL11.glPixelStorei(STORE[i], values[i]);
         }
+    }
+
+    static final class DiscoveredCacheAccessor {
+        final String className;
+        final String methodName;
+        DiscoveredCacheAccessor(String className, String methodName) {
+            this.className = className;
+            this.methodName = methodName;
+        }
+    }
+
+    /**
+     * Dynamically discovers Starsector's obfuscated texture repository class and static Map getter
+     * from the non-obfuscated com.fs.graphics.Texture bytecode constant pool. Works across Linux,
+     * Windows, and macOS builds without any hardcoded obfuscated class or method names and without
+     * java.lang.reflect (Starsector SecurityManager safe).
+     */
+    static List<DiscoveredCacheAccessor> discoverTextureCacheAccessors(ClassLoader loader) {
+        List<DiscoveredCacheAccessor> out = new ArrayList<DiscoveredCacheAccessor>();
+        if (loader == null) return out;
+        byte[] texBytes = readClassBytes(loader, "com/fs/graphics/Texture.class");
+        if (texBytes == null) return out;
+        Set<String> candidates = new LinkedHashSet<String>();
+        String[] texPool = parseConstantPoolUtf8(texBytes);
+        if (texPool != null) {
+            for (String s : texPool) {
+                if (s == null || !s.startsWith("com/fs/graphics/")) continue;
+                String simple = s.substring("com/fs/graphics/".length());
+                if (simple.isEmpty() || simple.indexOf('/') >= 0 || simple.indexOf(';') >= 0
+                        || simple.indexOf('(') >= 0 || simple.indexOf('$') >= 0) continue;
+                if ("Texture".equals(simple) || "TextureLoader".equals(simple) || "Sprite".equals(simple)
+                        || "LayeredRenderer".equals(simple) || "DisplayManager".equals(simple)) continue;
+                candidates.add(s);
+            }
+        }
+        for (String internalName : candidates) {
+            byte[] clsBytes = readClassBytes(loader, internalName + ".class");
+            if (clsBytes == null) continue;
+            for (String methodName : findPublicStaticMapGetters(clsBytes)) {
+                out.add(new DiscoveredCacheAccessor(internalName.replace('/', '.'), methodName));
+            }
+        }
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<Object, Object> discoverTextureCache(ClassLoader loader, Class<?> textureClass) throws Throwable {
+        MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+        Map<Object, Object> fallback = null;
+        for (DiscoveredCacheAccessor acc : discoverTextureCacheAccessors(loader)) {
+            try {
+                Class<?> mgr = Class.forName(acc.className, true, loader);
+                MethodHandle mh = lookup.findStatic(mgr, acc.methodName, MethodType.methodType(Map.class));
+                Object res = mh.invoke();
+                if (!(res instanceof Map)) continue;
+                Map<Object, Object> map = (Map<Object, Object>) res;
+                if (looksLikeTextureCache(map, textureClass)) {
+                    log.info("Multiplayer: discovered Starsector texture cache dynamically via "
+                            + acc.className + "." + acc.methodName + "()");
+                    return map;
+                }
+                if (fallback == null) fallback = map;
+            } catch (LinkageError | RuntimeException e) {
+                log.debug("Multiplayer: skipped texture cache candidate " + acc.className + "." + acc.methodName
+                        + ": " + e.getMessage());
+            }
+        }
+        return fallback;
+    }
+
+    private static boolean looksLikeTextureCache(Map<?, ?> map, Class<?> textureClass) {
+        if (map == null || map.isEmpty()) return false;
+        int checked = 0;
+        for (Map.Entry<?, ?> e : map.entrySet()) {
+            if (e.getKey() instanceof String && textureClass != null && textureClass.isInstance(e.getValue())) {
+                return true;
+            }
+            if (++checked >= 16) break;
+        }
+        return false;
+    }
+
+    private static byte[] readClassBytes(ClassLoader loader, String resourcePath) {
+        InputStream in = loader.getResourceAsStream(resourcePath);
+        if (in == null) {
+            ClassLoader ctx = Thread.currentThread().getContextClassLoader();
+            if (ctx != null && ctx != loader) in = ctx.getResourceAsStream(resourcePath);
+        }
+        if (in == null) return null;
+        try {
+            byte[] out = new byte[4096];
+            int total = 0;
+            int n;
+            while ((n = in.read(out, total, out.length - total)) >= 0) {
+                total += n;
+                if (total == out.length) {
+                    out = java.util.Arrays.copyOf(out, out.length * 2);
+                }
+            }
+            return java.util.Arrays.copyOf(out, total);
+        } catch (IOException e) {
+            return null;
+        } finally {
+            try { in.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    private static String[] parseConstantPoolUtf8(byte[] b) {
+        int[] endPos = new int[1];
+        return parseConstantPoolUtf8(b, endPos);
+    }
+
+    private static String[] parseConstantPoolUtf8(byte[] b, int[] endPosOut) {
+        if (b == null || b.length < 10) return null;
+        if (u2(b, 0) != 0xCAFE || u2(b, 2) != 0xBABE) return null;
+        int count = u2(b, 8);
+        String[] utf8 = new String[count];
+        int p = 10;
+        for (int i = 1; i < count; i++) {
+            if (p >= b.length) return null;
+            int tag = b[p++] & 0xFF;
+            switch (tag) {
+                case 1: { // CONSTANT_Utf8
+                    if (p + 2 > b.length) return null;
+                    int len = u2(b, p);
+                    p += 2;
+                    if (p + len > b.length) return null;
+                    utf8[i] = new String(b, p, len, java.nio.charset.StandardCharsets.UTF_8);
+                    p += len;
+                    break;
+                }
+                case 3: case 4: case 9: case 10: case 11: case 12: case 17: case 18:
+                    p += 4;
+                    break;
+                case 5: case 6:
+                    p += 8;
+                    i++;
+                    break;
+                case 7: case 8: case 16: case 19: case 20:
+                    p += 2;
+                    break;
+                case 15:
+                    p += 3;
+                    break;
+                default:
+                    return null;
+            }
+        }
+        if (endPosOut != null && endPosOut.length > 0) endPosOut[0] = p;
+        return utf8;
+    }
+
+    private static List<String> findPublicStaticMapGetters(byte[] b) {
+        List<String> out = new ArrayList<String>();
+        int[] pos = new int[1];
+        String[] utf8 = parseConstantPoolUtf8(b, pos);
+        if (utf8 == null) return out;
+        int p = pos[0];
+        if (p + 8 > b.length) return out;
+        p += 6; // access_flags, this_class, super_class
+        int ifaceCount = u2(b, p);
+        p += 2 + ifaceCount * 2;
+        if (p + 2 > b.length) return out;
+        int fieldCount = u2(b, p);
+        p += 2;
+        for (int i = 0; i < fieldCount; i++) {
+            p = skipMember(b, p);
+            if (p < 0) return out;
+        }
+        if (p + 2 > b.length) return out;
+        int methodCount = u2(b, p);
+        p += 2;
+        for (int i = 0; i < methodCount; i++) {
+            if (p + 8 > b.length) return out;
+            int flags = u2(b, p);
+            int nameIdx = u2(b, p + 2);
+            int descIdx = u2(b, p + 4);
+            if ((flags & 0x0009) == 0x0009
+                    && nameIdx > 0 && nameIdx < utf8.length
+                    && descIdx > 0 && descIdx < utf8.length
+                    && "()Ljava/util/Map;".equals(utf8[descIdx])) {
+                String name = utf8[nameIdx];
+                if (name != null && !name.isEmpty()) out.add(name);
+            }
+            p = skipMember(b, p);
+            if (p < 0) return out;
+        }
+        return out;
+    }
+
+    private static int skipMember(byte[] b, int p) {
+        if (p + 8 > b.length) return -1;
+        int attrCount = u2(b, p + 6);
+        p += 8;
+        for (int i = 0; i < attrCount; i++) {
+            if (p + 6 > b.length) return -1;
+            int len = ((b[p + 2] & 0xFF) << 24) | ((b[p + 3] & 0xFF) << 16)
+                    | ((b[p + 4] & 0xFF) << 8) | (b[p + 5] & 0xFF);
+            p += 6 + len;
+            if (p > b.length || len < 0) return -1;
+        }
+        return p;
+    }
+
+    private static int u2(byte[] b, int p) {
+        return ((b[p] & 0xFF) << 8) | (b[p + 1] & 0xFF);
     }
 }

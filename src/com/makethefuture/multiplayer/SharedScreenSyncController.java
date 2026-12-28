@@ -9,6 +9,10 @@ import org.apache.log4j.Logger;
 import com.fs.starfarer.api.campaign.CampaignFleetAPI;
 import com.fs.starfarer.api.campaign.CampaignUIAPI;
 import com.fs.starfarer.api.campaign.CargoAPI;
+import com.fs.starfarer.api.campaign.CargoAPI.CargoItemType;
+import com.fs.starfarer.api.campaign.FleetDataAPI;
+import com.fs.starfarer.api.campaign.SpecialItemData;
+import com.fs.starfarer.api.fleet.FleetMemberAPI;
 import com.fs.starfarer.api.campaign.CoreUITabId;
 import com.fs.starfarer.api.campaign.InteractionDialogAPI;
 import com.fs.starfarer.api.campaign.SectorAPI;
@@ -266,6 +270,7 @@ public final class SharedScreenSyncController {
                 DialogSnapshot snap = dialogueState.getSnapshot();
                 if (snap != null) {
                     snap.setVisualMetadata(scraped.visualKind, scraped.paragraphColors);
+                    snap.setActivePersonMeta(scraped.activePersonRank, scraped.activePersonPost, scraped.activePersonFactionId);
                     if (snap.commDirOpen) {
                         log.info("Multiplayer: Host Comm Directory mirrored | epoch=" + snap.epoch
                                 + " contacts=" + snap.commDirEntries.size());
@@ -382,46 +387,122 @@ public final class SharedScreenSyncController {
         MarketAPI market = sector.getEconomy().getMarket(req.marketId);
         SubmarketAPI sub = market != null ? market.getSubmarket(req.submarketId) : null;
         if (market == null || sub == null) return req;
-        try {
-            float tariff = Math.max(0f, sub.getTariff());
-            float base = (req.op == TradeOp.BUY)
-                    ? market.getSupplyPrice(req.itemId, 1, true)
-                    : market.getDemandPrice(req.itemId, 1, true);
-            if (base > 0f) {
-                long hostPrice = (req.op == TradeOp.BUY)
-                        ? Math.max(1L, Math.round(base * (1f + tariff)))
-                        : Math.max(1L, Math.round(base * Math.max(0f, 1f - tariff)));
-                // Reject obviously forged prices (e.g. <50% on BUY or >150% on SELL)
-                if (req.op == TradeOp.BUY && req.unitPrice < hostPrice / 2L) return null;
-                if (req.op == TradeOp.SELL && req.unitPrice > Math.max(hostPrice * 2L, hostPrice + 10L)) return null;
-                int clampedHostPrice = (int) Math.max(0L, Math.min(Integer.MAX_VALUE, hostPrice));
-                return new MarketTradeTxReq(req.txId, req.marketId, req.submarketId, req.op,
-                        req.itemId, req.qty, clampedHostPrice, req.allowClamp);
+        if (sub.getPlugin() != null && sub.getPlugin().isFreeTransfer()) {
+            TradeOp freeOp = (req.op == TradeOp.BUY) ? TradeOp.STORAGE_OUT : TradeOp.STORAGE_IN;
+            return new MarketTradeTxReq(req.txId, req.marketId, req.submarketId, freeOp,
+                    req.itemType, req.itemId, req.itemData, req.qty, 0, req.allowClamp);
+        }
+        if (MarketTradeTxReq.ITEM_TYPE_RESOURCES.equals(req.itemType)) {
+            try {
+                float tariff = Math.max(0f, sub.getTariff());
+                float base = (req.op == TradeOp.BUY)
+                        ? market.getSupplyPrice(req.itemId, 1, true)
+                        : market.getDemandPrice(req.itemId, 1, true);
+                if (base > 0f) {
+                    long hostPrice = (req.op == TradeOp.BUY)
+                            ? Math.max(1L, Math.round(base * (1f + tariff)))
+                            : Math.max(1L, Math.round(base * Math.max(0f, 1f - tariff)));
+                    if (req.op == TradeOp.BUY && req.unitPrice < hostPrice / 2L) return null;
+                    if (req.op == TradeOp.SELL && req.unitPrice > Math.max(hostPrice * 2L, hostPrice + 10L)) return null;
+                    int clampedHostPrice = (int) Math.max(0L, Math.min(Integer.MAX_VALUE, hostPrice));
+                    return new MarketTradeTxReq(req.txId, req.marketId, req.submarketId, req.op,
+                            req.itemType, req.itemId, req.itemData, req.qty, clampedHostPrice, req.allowClamp);
+                }
+            } catch (RuntimeException e) {
+                MpTestMode.onCaughtError("market-price-validate", e);
             }
-        } catch (RuntimeException e) {
-            MpTestMode.onCaughtError("market-price-validate", e);
         }
         return req;
     }
 
+    static int queryCargoItemQuantity(CargoAPI cargo, FleetDataAPI fleetData, MarketTradeTxReq req) {
+        if (req == null || req.itemId.isEmpty()) return 0;
+        if (MarketTradeTxReq.ITEM_TYPE_SHIP.equals(req.itemType)) {
+            if (fleetData == null) return 0;
+            int count = 0;
+            for (FleetMemberAPI m : fleetData.getMembersListCopy()) {
+                if (matchesShipReq(m, req)) count++;
+            }
+            return count;
+        }
+        if (cargo == null) return 0;
+        if (MarketTradeTxReq.ITEM_TYPE_WEAPONS.equals(req.itemType)) {
+            return cargo.getNumWeapons(req.itemId);
+        }
+        if (MarketTradeTxReq.ITEM_TYPE_FIGHTER_CHIP.equals(req.itemType)) {
+            return cargo.getNumFighters(req.itemId);
+        }
+        if (MarketTradeTxReq.ITEM_TYPE_SPECIAL.equals(req.itemType)) {
+            SpecialItemData sd = new SpecialItemData(req.itemId, req.itemData.isEmpty() ? null : req.itemData);
+            return Math.round(cargo.getQuantity(CargoItemType.SPECIAL, sd));
+        }
+        return Math.round(cargo.getCommodityQuantity(req.itemId));
+    }
+
+    private static boolean matchesShipReq(FleetMemberAPI m, MarketTradeTxReq req) {
+        if (m == null || req == null) return false;
+        if (!req.itemData.isEmpty() && req.itemData.equals(m.getId())) return true;
+        String hull = m.getHullId() != null ? m.getHullId() : "";
+        String baseHull = (m.getHullSpec() != null && m.getHullSpec().getBaseHullId() != null)
+                ? m.getHullSpec().getBaseHullId() : hull;
+        return req.itemId.equals(hull) || req.itemId.equals(baseHull);
+    }
+
+    static void transferGenericCargoItem(CargoAPI fromCargo, FleetDataAPI fromShips,
+            CargoAPI toCargo, FleetDataAPI toShips, MarketTradeTxReq req, int qty) {
+        if (req == null || qty <= 0 || req.itemId.isEmpty()) return;
+        if (MarketTradeTxReq.ITEM_TYPE_SHIP.equals(req.itemType)) {
+            int moved = 0;
+            if (fromShips != null) {
+                for (FleetMemberAPI m : fromShips.getMembersListCopy()) {
+                    if (moved >= qty) break;
+                    if (!matchesShipReq(m, req)) continue;
+                    fromShips.removeFleetMember(m);
+                    if (toShips != null) toShips.addFleetMember(m);
+                    moved++;
+                }
+            }
+            return;
+        }
+        if (MarketTradeTxReq.ITEM_TYPE_WEAPONS.equals(req.itemType)) {
+            if (fromCargo != null) fromCargo.removeWeapons(req.itemId, qty);
+            if (toCargo != null) toCargo.addWeapons(req.itemId, qty);
+            return;
+        }
+        if (MarketTradeTxReq.ITEM_TYPE_FIGHTER_CHIP.equals(req.itemType)) {
+            if (fromCargo != null) fromCargo.removeFighters(req.itemId, qty);
+            if (toCargo != null) toCargo.addFighters(req.itemId, qty);
+            return;
+        }
+        if (MarketTradeTxReq.ITEM_TYPE_SPECIAL.equals(req.itemType)) {
+            SpecialItemData sd = new SpecialItemData(req.itemId, req.itemData.isEmpty() ? null : req.itemData);
+            if (fromCargo != null) fromCargo.removeItems(CargoItemType.SPECIAL, sd, qty);
+            if (toCargo != null) toCargo.addSpecial(sd, qty);
+            return;
+        }
+        if (fromCargo != null) fromCargo.removeCommodity(req.itemId, qty);
+        if (toCargo != null) toCargo.addCommodity(req.itemId, qty);
+    }
+
     private void syncHostMarketStateIntoArbitrator(SectorAPI sector, MarketTradeTxReq req) {
         CampaignFleetAPI pf = sector.getPlayerFleet();
+        String key = req != null ? req.arbitratorKey() : "";
         if (pf != null && pf.getCargo() != null) {
             if (pf.getCargo().getCredits() != null) {
                 marketArbitrator.setCredits((long) pf.getCargo().getCredits().get());
             }
-            if (req != null && !req.itemId.isEmpty()) {
-                int fleetQty = Math.round(pf.getCargo().getCommodityQuantity(req.itemId));
-                marketArbitrator.setFleetCargo(req.itemId, fleetQty);
+            if (req != null && !key.isEmpty()) {
+                int fleetQty = queryCargoItemQuantity(pf.getCargo(), pf.getFleetData(), req);
+                marketArbitrator.setFleetCargo(key, fleetQty);
             }
         }
-        if (req != null && !req.marketId.isEmpty() && !req.submarketId.isEmpty() && !req.itemId.isEmpty()
+        if (req != null && !req.marketId.isEmpty() && !req.submarketId.isEmpty() && !key.isEmpty()
                 && sector.getEconomy() != null) {
             MarketAPI market = sector.getEconomy().getMarket(req.marketId);
             SubmarketAPI sub = market != null ? market.getSubmarket(req.submarketId) : null;
             if (sub != null && sub.getCargo() != null) {
-                int subQty = Math.round(sub.getCargo().getCommodityQuantity(req.itemId));
-                marketArbitrator.setSubmarketStock(req.marketId, req.submarketId, req.itemId, subQty);
+                int subQty = queryCargoItemQuantity(sub.getCargo(), sub.getCargo().getMothballedShips(), req);
+                marketArbitrator.setSubmarketStock(req.marketId, req.submarketId, key, subQty);
             }
         }
     }
@@ -429,6 +510,7 @@ public final class SharedScreenSyncController {
     private void applyArbitratedMarketResultToHost(SectorAPI sector, MarketTradeTxReq req, MarketTradeTxResult res) {
         CampaignFleetAPI pf = sector.getPlayerFleet();
         CargoAPI fleetCargo = pf != null ? pf.getCargo() : null;
+        FleetDataAPI fleetShips = pf != null ? pf.getFleetData() : null;
         if (fleetCargo != null && fleetCargo.getCredits() != null) {
             fleetCargo.getCredits().set((float) res.newCredits);
         }
@@ -440,13 +522,12 @@ public final class SharedScreenSyncController {
             if (market != null) sub = market.getSubmarket(req.submarketId);
         }
         CargoAPI subCargo = sub != null ? sub.getCargo() : null;
+        FleetDataAPI subShips = subCargo != null ? subCargo.getMothballedShips() : null;
 
         if (req.op == TradeOp.BUY || req.op == TradeOp.STORAGE_OUT) {
-            if (subCargo != null) subCargo.removeCommodity(req.itemId, res.appliedQty);
-            if (fleetCargo != null) fleetCargo.addCommodity(req.itemId, res.appliedQty);
+            transferGenericCargoItem(subCargo, subShips, fleetCargo, fleetShips, req, res.appliedQty);
         } else if (req.op == TradeOp.SELL || req.op == TradeOp.STORAGE_IN) {
-            if (fleetCargo != null) fleetCargo.removeCommodity(req.itemId, res.appliedQty);
-            if (subCargo != null) subCargo.addCommodity(req.itemId, res.appliedQty);
+            transferGenericCargoItem(fleetCargo, fleetShips, subCargo, subShips, req, res.appliedQty);
         }
     }
 
@@ -462,11 +543,7 @@ public final class SharedScreenSyncController {
                 if (s == Surface.MARKET_TRADE && !entityId.isEmpty()
                         && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
                     screenGuard.setHostInMarket(entityId, detail);
-                    if (!riderOptedOutOfCurrentDialogue && activeRiderDialogPlugin != null
-                            && ui.getCurrentInteractionDialog() != null
-                            && ui.getCurrentCoreTab() != CoreUITabId.CARGO) {
-                        activeRiderDialogPlugin.openSharedMarketScreen(sector, entityId, detail);
-                    } else if (ui.getCurrentCoreTab() == CoreUITabId.CARGO) {
+                    if (ui.getCurrentCoreTab() == CoreUITabId.CARGO) {
                         VanillaScreenRefreshBridge.refreshOpenSurface(ui, Surface.MARKET_TRADE);
                     }
                 } else if (s != null) {
@@ -641,6 +718,7 @@ public final class SharedScreenSyncController {
         DialogSnapshot snap = latestRiderSnapshot;
         float wx = sector.getViewport().convertScreenXToWorldX(screenX);
         float wy = sector.getViewport().convertScreenYToWorldY(screenY);
+        SectorEntityToken mirrored = snap.entityId.isEmpty() ? null : NpcMirrorController.get().findMirror(snap.entityId);
         SectorEntityToken direct = snap.entityId.isEmpty() ? null : sector.getEntityById(snap.entityId);
         SectorEntityToken primary = null;
         if (snap.hasMarket() && sector.getEconomy() != null) {
@@ -649,14 +727,15 @@ public final class SharedScreenSyncController {
         }
         SectorEntityToken hit = null;
         float best = Float.MAX_VALUE;
-        for (SectorEntityToken ent : new SectorEntityToken[] { direct, primary }) {
+        for (SectorEntityToken ent : new SectorEntityToken[] { mirrored, direct, primary }) {
             if (ent == null || ent.getLocation() == null) continue;
             if (sector.getCurrentLocation() != null && ent.getContainingLocation() != null
                     && sector.getCurrentLocation() != ent.getContainingLocation()) continue;
             float dx = wx - ent.getLocation().x;
             float dy = wy - ent.getLocation().y;
             float d2 = dx * dx + dy * dy;
-            float radius = Math.max(ent.getRadius() * 1.35f, 45f);
+            float minRadius = (ent instanceof CampaignFleetAPI) ? 65f : 45f;
+            float radius = Math.max(ent.getRadius() * 1.35f, minRadius);
             if (d2 <= radius * radius && d2 < best) {
                 best = d2;
                 hit = ent;
@@ -667,7 +746,7 @@ public final class SharedScreenSyncController {
         // A click directly on a different, nearer entity remains an ordinary blocked rider click.
         if (hit.getContainingLocation() != null && hit.getContainingLocation().getAllEntities() != null) {
             for (SectorEntityToken other : hit.getContainingLocation().getAllEntities()) {
-                if (other == null || other == direct || other == primary || other == sector.getPlayerFleet()
+                if (other == null || other == mirrored || other == direct || other == primary || other == sector.getPlayerFleet()
                         || other.getLocation() == null || !other.isAlive() || !other.isVisibleToPlayerFleet()) continue;
                 float dx = wx - other.getLocation().x;
                 float dy = wy - other.getLocation().y;

@@ -148,13 +148,31 @@ public final class VanillaScreenRefreshBridge {
     /** Cargo (I) & Market Trade: trade.F / trade.D live refresh. */
     public static boolean refreshCargoOrTradePanel(Object tabPanel) {
         if (tabPanel == null) return false;
-        if (invokeBoolean(tabPanel, "update")) return true;
-        // Re-trigger active submarket display if open on trade.F
-        Object sub = invokeZeroArg(tabPanel, "getSubmarketTradedWith");
-        if (sub != null) {
-            if (invokeOneArg(tabPanel, "setSubmarketTradedWith", sub)) return true;
+        boolean refreshed = false;
+        Object handler = invokeZeroArg(tabPanel, "getTransferHandler");
+        if (handler == null && tabPanel instanceof UIPanelAPI) {
+            handler = findTransferHandler(tabPanel, new IdentityHashMap<Object, Boolean>(), 0);
         }
-        return invokeBoolean(tabPanel, "recreateUI");
+        if (handler != null) {
+            if (invokeBoolean(handler, "update")) refreshed = true;
+            if (invokeBoolean(handler, "updateUI")) refreshed = true;
+            if (invokeBoolean(handler, "recreateUI")) refreshed = true;
+            Object sub = (handler instanceof CargoTransferHandlerAPI)
+                    ? ((CargoTransferHandlerAPI) handler).getSubmarketTradedWith()
+                    : invokeZeroArg(handler, "getSubmarketTradedWith");
+            if (sub != null && invokeOneArg(handler, "setSubmarketTradedWith", sub)) {
+                refreshed = true;
+            }
+        }
+        if (invokeBoolean(tabPanel, "update")) refreshed = true;
+        if (!refreshed) {
+            Object sub = invokeZeroArg(tabPanel, "getSubmarketTradedWith");
+            if (sub != null && invokeOneArg(tabPanel, "setSubmarketTradedWith", sub)) {
+                refreshed = true;
+            }
+        }
+        if (!refreshed && invokeBoolean(tabPanel, "recreateUI")) refreshed = true;
+        return refreshed;
     }
 
     /** Colony / Outposts / Custom Production / Blueprints refresh. */
@@ -831,10 +849,32 @@ public final class VanillaScreenRefreshBridge {
             VoteHighlightPlan plan = SharedScreenSyncProtocol.computeVoteHighlightPlan(renderedText, voters);
             if (plan == null) return false;
 
-            Color[] colors = new Color[voters.size()];
+            int colorCount = voters.size() + (plan.hasShortcutHighlight ? 1 : 0);
+            Color[] colors = new Color[colorCount];
             for (int i = 0; i < voters.size(); i++) {
                 colors[i] = CommDirectoryPortraitBadgePlugin.resolveVoterColor(voters.get(i));
             }
+            if (plan.hasShortcutHighlight) {
+                Color shortcutColor = Color.YELLOW;
+                try {
+                    Class<?> uiColorsCls = loadVanilla(targetBtn, "com.fs.starfarer.UIColors");
+                    if (uiColorsCls != null) {
+                        Object sc = PUBLIC_LOOKUP.findStaticGetter(uiColorsCls, "BUTTON_SHORTCUT", Color.class).invoke();
+                        if (sc instanceof Color) shortcutColor = (Color) sc;
+                    }
+                } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandles.invoke() declares throws Throwable
+                    log.debug("Multiplayer: UIColors.BUTTON_SHORTCUT probe skipped: " + t.getMessage());
+                }
+                colors[voters.size()] = shortcutColor;
+            }
+            // Clear range indices (ØÓ0000/this.new = -1), enable highlight rendering via A.C.for(true),
+            // and apply per-character voter + shortcut highlight masks and colors.
+            PUBLIC_LOOKUP.findVirtual(cClass, "ÔO0000",
+                    MethodType.methodType(void.class)).invoke(textRenderer);
+            PUBLIC_LOOKUP.findVirtual(cClass, "Object",
+                    MethodType.methodType(void.class, Color.class)).invoke(textRenderer, colors[0]);
+            PUBLIC_LOOKUP.findVirtual(cClass, "for",
+                    MethodType.methodType(void.class, boolean.class)).invoke(textRenderer, true);
             PUBLIC_LOOKUP.findVirtual(cClass, "o00000",
                     MethodType.methodType(void.class, boolean[].class)).invoke(textRenderer, plan.mask);
             PUBLIC_LOOKUP.findVirtual(cClass, "o00000",

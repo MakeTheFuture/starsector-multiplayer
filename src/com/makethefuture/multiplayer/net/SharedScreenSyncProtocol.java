@@ -107,22 +107,44 @@ public final class SharedScreenSyncProtocol {
         public final String txId;
         public final String marketId;
         public final String submarketId;
+        public static final String ITEM_TYPE_RESOURCES = "RESOURCES";
+        public static final String ITEM_TYPE_WEAPONS = "WEAPONS";
+        public static final String ITEM_TYPE_FIGHTER_CHIP = "FIGHTER_CHIP";
+        public static final String ITEM_TYPE_SPECIAL = "SPECIAL";
+        public static final String ITEM_TYPE_SHIP = "SHIP";
+
         public final TradeOp op;
+        public final String itemType;
         public final String itemId;
+        public final String itemData;
         public final int qty;
         public final int unitPrice;
         public final boolean allowClamp;
 
         public MarketTradeTxReq(String txId, String marketId, String submarketId, TradeOp op,
                 String itemId, int qty, int unitPrice, boolean allowClamp) {
+            this(txId, marketId, submarketId, op, ITEM_TYPE_RESOURCES, itemId, "", qty, unitPrice, allowClamp);
+        }
+
+        public MarketTradeTxReq(String txId, String marketId, String submarketId, TradeOp op,
+                String itemType, String itemId, String itemData, int qty, int unitPrice, boolean allowClamp) {
             this.txId = txId == null ? "" : txId.trim();
             this.marketId = marketId == null ? "" : marketId.trim();
             this.submarketId = submarketId == null ? "" : submarketId.trim();
             this.op = op;
+            String normType = itemType == null ? "" : itemType.trim().toUpperCase(java.util.Locale.ROOT);
+            this.itemType = normType.isEmpty() ? ITEM_TYPE_RESOURCES : normType;
             this.itemId = itemId == null ? "" : itemId.trim();
+            this.itemData = itemData == null ? "" : itemData.trim();
             this.qty = qty;
             this.unitPrice = unitPrice;
             this.allowClamp = allowClamp;
+        }
+
+        /** Stable key for AtomicMarketTradeArbitrator stock/cargo maps; plain itemId for RESOURCES. */
+        public String arbitratorKey() {
+            if (ITEM_TYPE_RESOURCES.equals(itemType) && itemData.isEmpty()) return itemId;
+            return itemType + ":" + itemId + (itemData.isEmpty() ? "" : ":" + itemData);
         }
 
         public MultiplayerMessage toMessage() {
@@ -131,7 +153,9 @@ public final class SharedScreenSyncProtocol {
             m.put("marketId", marketId);
             m.put("submarketId", submarketId);
             m.put("op", op == null ? "" : op.name());
+            if (!ITEM_TYPE_RESOURCES.equals(itemType)) m.put("itemType", itemType);
             m.put("itemId", itemId);
+            if (!itemData.isEmpty()) m.put("itemData", itemData);
             m.put("qty", Integer.toString(qty));
             m.put("unitPrice", Integer.toString(unitPrice));
             m.put("clamp", allowClamp ? "1" : "0");
@@ -151,7 +175,9 @@ public final class SharedScreenSyncProtocol {
                     m.get("marketId", ""),
                     m.get("submarketId", ""),
                     parsedOp,
+                    m.get("itemType", ITEM_TYPE_RESOURCES),
                     m.get("itemId", ""),
+                    m.get("itemData", ""),
                     m.getInt("qty", 0),
                     m.getInt("unitPrice", -1),
                     m.getInt("clamp", 1) != 0);
@@ -277,42 +303,43 @@ public final class SharedScreenSyncProtocol {
                 return new MarketTradeTxResult(req == null ? "" : req.txId, false, 0,
                         "Invalid trade request.", sharedCredits, 0, 0);
             }
+            final String itemKey = req.arbitratorKey();
             if (authenticatedPeerId == null || authenticatedPeerId.isEmpty()
                     || (!authorizedPeers.isEmpty() && !authorizedPeers.contains(authenticatedPeerId))) {
                 return new MarketTradeTxResult(req.txId, false, 0,
                         "Not authorized to trade on this fleet.", sharedCredits,
-                        getSubmarketStock(req.marketId, req.submarketId, req.itemId),
-                        getFleetCargo(req.itemId));
+                        getSubmarketStock(req.marketId, req.submarketId, itemKey),
+                        getFleetCargo(itemKey));
             }
             if (processedTxIds.contains(req.txId)) {
                 return new MarketTradeTxResult(req.txId, false, 0,
                         "Duplicate trade request ignored.", sharedCredits,
-                        getSubmarketStock(req.marketId, req.submarketId, req.itemId),
-                        getFleetCargo(req.itemId));
+                        getSubmarketStock(req.marketId, req.submarketId, itemKey),
+                        getFleetCargo(itemKey));
             }
             if (req.qty <= 0 || req.qty > MAX_TX_QTY) {
                 return new MarketTradeTxResult(req.txId, false, 0,
                         "Invalid trade quantity.", sharedCredits,
-                        getSubmarketStock(req.marketId, req.submarketId, req.itemId),
-                        getFleetCargo(req.itemId));
+                        getSubmarketStock(req.marketId, req.submarketId, itemKey),
+                        getFleetCargo(itemKey));
             }
             boolean needsPrice = req.op == TradeOp.BUY || req.op == TradeOp.SELL
                     || req.op == TradeOp.BUY_SHIP || req.op == TradeOp.SELL_SHIP;
             if (needsPrice && req.unitPrice < 0) {
                 return new MarketTradeTxResult(req.txId, false, 0,
                         "Invalid unit price.", sharedCredits,
-                        getSubmarketStock(req.marketId, req.submarketId, req.itemId),
-                        getFleetCargo(req.itemId));
+                        getSubmarketStock(req.marketId, req.submarketId, itemKey),
+                        getFleetCargo(itemKey));
             }
             if (needsPrice && req.unitPrice > 0 && (long) req.qty * (long) req.unitPrice > 1_000_000_000_000L) {
                 return new MarketTradeTxResult(req.txId, false, 0,
                         "Trade total exceeds limits.", sharedCredits,
-                        getSubmarketStock(req.marketId, req.submarketId, req.itemId),
-                        getFleetCargo(req.itemId));
+                        getSubmarketStock(req.marketId, req.submarketId, itemKey),
+                        getFleetCargo(itemKey));
             }
 
-            int subQty = getSubmarketStock(req.marketId, req.submarketId, req.itemId);
-            int fleetQty = getFleetCargo(req.itemId);
+            int subQty = getSubmarketStock(req.marketId, req.submarketId, itemKey);
+            int fleetQty = getFleetCargo(itemKey);
 
             if (req.op == TradeOp.BUY || req.op == TradeOp.BUY_SHIP) {
                 if (subQty <= 0) {
@@ -332,8 +359,8 @@ public final class SharedScreenSyncProtocol {
                 int applied = Math.min(req.qty, maxPossible);
                 long cost = (long) applied * (long) req.unitPrice;
                 sharedCredits -= cost;
-                setSubmarketStock(req.marketId, req.submarketId, req.itemId, subQty - applied);
-                setFleetCargo(req.itemId, fleetQty + applied);
+                setSubmarketStock(req.marketId, req.submarketId, itemKey, subQty - applied);
+                setFleetCargo(itemKey, fleetQty + applied);
                 processedTxIds.add(req.txId);
                 revision++;
                 String note = applied < req.qty ? "Purchased remaining available quantity." : "Purchase completed.";
@@ -351,8 +378,8 @@ public final class SharedScreenSyncProtocol {
                 int applied = Math.min(req.qty, fleetQty);
                 long gain = (long) applied * (long) req.unitPrice;
                 sharedCredits += gain;
-                setFleetCargo(req.itemId, fleetQty - applied);
-                setSubmarketStock(req.marketId, req.submarketId, req.itemId, subQty + applied);
+                setFleetCargo(itemKey, fleetQty - applied);
+                setSubmarketStock(req.marketId, req.submarketId, itemKey, subQty + applied);
                 processedTxIds.add(req.txId);
                 revision++;
                 String note = applied < req.qty ? "Sold remaining available quantity." : "Sale completed.";
@@ -364,8 +391,8 @@ public final class SharedScreenSyncProtocol {
                             "Item is no longer available in shared cargo.", sharedCredits, subQty, fleetQty);
                 }
                 int applied = Math.min(req.qty, fleetQty);
-                setFleetCargo(req.itemId, fleetQty - applied);
-                setSubmarketStock(req.marketId, req.submarketId, req.itemId, subQty + applied);
+                setFleetCargo(itemKey, fleetQty - applied);
+                setSubmarketStock(req.marketId, req.submarketId, itemKey, subQty + applied);
                 processedTxIds.add(req.txId);
                 revision++;
                 return new MarketTradeTxResult(req.txId, true, applied, "Stored in station storage.",
@@ -376,8 +403,8 @@ public final class SharedScreenSyncProtocol {
                             "Item is no longer in station storage.", sharedCredits, subQty, fleetQty);
                 }
                 int applied = Math.min(req.qty, subQty);
-                setSubmarketStock(req.marketId, req.submarketId, req.itemId, subQty - applied);
-                setFleetCargo(req.itemId, fleetQty + applied);
+                setSubmarketStock(req.marketId, req.submarketId, itemKey, subQty - applied);
+                setFleetCargo(itemKey, fleetQty + applied);
                 processedTxIds.add(req.txId);
                 revision++;
                 return new MarketTradeTxResult(req.txId, true, applied, "Withdrawn from station storage.",
@@ -804,19 +831,26 @@ public final class SharedScreenSyncProtocol {
         public final boolean[] mask;
         public final int[] colorIndices;
         public final List<VoterEntry> voters;
+        /** True when a vanilla shortcut ("1.", "[Esc]") was preserved at color index voters.size(). */
+        public final boolean hasShortcutHighlight;
 
         public VoteHighlightPlan(boolean[] mask, int[] colorIndices, List<VoterEntry> voters) {
+            this(mask, colorIndices, voters, false);
+        }
+
+        public VoteHighlightPlan(boolean[] mask, int[] colorIndices, List<VoterEntry> voters, boolean hasShortcutHighlight) {
             this.mask = mask;
             this.colorIndices = colorIndices;
-            this.voters = voters == null ? Collections.<VoterEntry>emptyList()
-                    : Collections.unmodifiableList(new ArrayList<VoterEntry>(voters));
+            this.voters = voters;
+            this.hasShortcutHighlight = hasShortcutHighlight;
         }
     }
 
     /**
      * Pure: computes exact per-character highlight mask and 0-based voter color indices for a
-     * rendered option string ending in " [Name1, Name2]". Highlights ONLY the trailing player
-     * names inside the bracket tag, never matching earlier words in the vanilla option text.
+     * rendered option string containing " [Name1, Name2]" (including before a trailing " [Esc]").
+     * Highlights the player names inside the bracket tag in their distinct player colors, and
+     * preserves vanilla shortcut highlights ("1.", "[Esc]") at color index voters.size().
      */
     public static VoteHighlightPlan computeVoteHighlightPlan(String renderedText, List<VoterEntry> voters) {
         if (renderedText == null || renderedText.isEmpty() || voters == null || voters.isEmpty()) {
@@ -836,6 +870,39 @@ public final class SharedScreenSyncProtocol {
 
         boolean[] mask = new boolean[clean.length()];
         int[] colorIdx = new int[clean.length()];
+        int shortcutColorIdx = voters.size();
+        boolean hasShortcut = false;
+
+        // Preserve leading vanilla numeric shortcut prefix (e.g. "1. ", "2. ", "10. ")
+        int dotIdx = clean.indexOf(". ");
+        if (dotIdx > 0 && dotIdx <= 2) {
+            boolean allDigits = true;
+            for (int i = 0; i < dotIdx; i++) {
+                if (!Character.isDigit(clean.charAt(i))) { allDigits = false; break; }
+            }
+            if (allDigits) {
+                for (int i = 0; i <= dotIdx; i++) {
+                    mask[i] = true;
+                    colorIdx[i] = shortcutColorIdx;
+                }
+                hasShortcut = true;
+            }
+        }
+
+        // Preserve trailing vanilla shortcut tag (e.g. " [Esc]") after the vote tag
+        int afterVote = suffixStart + expectedSuffix.length();
+        if (afterVote < clean.length()) {
+            int escStart = clean.indexOf(" [", afterVote);
+            int escEnd = escStart >= 0 ? clean.indexOf(']', escStart + 2) : -1;
+            if (escStart >= 0 && escEnd > escStart + 2) {
+                for (int i = escStart + 2; i < escEnd; i++) {
+                    mask[i] = true;
+                    colorIdx[i] = shortcutColorIdx;
+                }
+                hasShortcut = true;
+            }
+        }
+
         int cursor = suffixStart + 2; // skip " ["
         for (int i = 0; i < voters.size(); i++) {
             if (i > 0) cursor += 2; // skip ", "
@@ -848,7 +915,7 @@ public final class SharedScreenSyncProtocol {
             }
             cursor = end;
         }
-        return new VoteHighlightPlan(mask, colorIdx, voters);
+        return new VoteHighlightPlan(mask, colorIdx, voters, hasShortcut);
     }
 
     public static final class CommDirEntrySnapshot {
@@ -919,10 +986,14 @@ public final class SharedScreenSyncProtocol {
         public final List<CommDirEntrySnapshot> commDirEntries;
         /** Stable for the lifetime of one Host interaction dialogue; 0 when no session is supplied. */
         private int dialogSessionId = 0;
-        /** VisualPanel hint: "fleet", "planet", "entity", or "". */
+        /** VisualPanel hint: "fleet", "person", "planet", "entity", or "". */
         private String visualKind = "";
         /** Parallel optional base RGB colors per paragraph (0 = default). */
         private List<Integer> paragraphColors = Collections.emptyList();
+        /** Optional active person details so Rider comm-link portraits show Rank, Post, and Faction crest. */
+        private String activePersonRank = "";
+        private String activePersonPost = "";
+        private String activePersonFactionId = "";
 
         public int getDialogSessionId() {
             return dialogSessionId;
@@ -936,10 +1007,28 @@ public final class SharedScreenSyncProtocol {
             return paragraphColors;
         }
 
+        public String getActivePersonRank() {
+            return activePersonRank;
+        }
+
+        public String getActivePersonPost() {
+            return activePersonPost;
+        }
+
+        public String getActivePersonFactionId() {
+            return activePersonFactionId;
+        }
+
         public void setVisualMetadata(String visualKind, List<Integer> paragraphColors) {
             this.visualKind = visualKind == null ? "" : visualKind.trim();
             this.paragraphColors = paragraphColors == null ? Collections.<Integer>emptyList()
                     : Collections.unmodifiableList(new ArrayList<Integer>(paragraphColors));
+        }
+
+        public void setActivePersonMeta(String rankId, String postId, String factionId) {
+            this.activePersonRank = rankId == null ? "" : rankId.trim();
+            this.activePersonPost = postId == null ? "" : postId.trim();
+            this.activePersonFactionId = factionId == null ? "" : factionId.trim();
         }
 
         public DialogSnapshot(int epoch, boolean active, String entityId, String entityName,
@@ -1002,6 +1091,9 @@ public final class SharedScreenSyncProtocol {
             if (!activePersonId.isEmpty()) m.put("apId", activePersonId);
             if (!activePersonName.isEmpty()) m.put("apName", activePersonName);
             if (!activePersonPortrait.isEmpty()) m.put("apPort", activePersonPortrait);
+            if (!activePersonRank.isEmpty()) m.put("apRank", activePersonRank);
+            if (!activePersonPost.isEmpty()) m.put("apPost", activePersonPost);
+            if (!activePersonFactionId.isEmpty()) m.put("apFac", activePersonFactionId);
             m.put("cdOpen", commDirOpen ? "1" : "0");
             int cdCount = commDirOpen ? Math.min(commDirEntries.size(), MAX_COMM_DIR_ENTRIES) : 0;
             m.put("cdCount", Integer.toString(cdCount));
@@ -1084,6 +1176,7 @@ public final class SharedScreenSyncProtocol {
                     cdOpen, cdEntries);
             decoded.dialogSessionId = Math.max(0, m.getInt("dialogSessionId", 0));
             decoded.setVisualMetadata(m.get("vk", ""), pColors);
+            decoded.setActivePersonMeta(m.get("apRank", ""), m.get("apPost", ""), m.get("apFac", ""));
             return decoded;
         }
     }

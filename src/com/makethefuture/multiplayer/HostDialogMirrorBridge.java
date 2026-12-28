@@ -91,6 +91,9 @@ public final class HostDialogMirrorBridge {
         public final String fingerprint;
         public final String visualKind;
         public final List<Integer> paragraphColors;
+        public final String activePersonRank;
+        public final String activePersonPost;
+        public final String activePersonFactionId;
 
         public ScrapedDialog(String entityId, String entityName, String prompt, String marketId,
                 List<String> paragraphs, List<ScrapedOption> options, String fingerprint) {
@@ -111,6 +114,16 @@ public final class HostDialogMirrorBridge {
                 boolean commDirOpen, List<CommDirEntrySnapshot> commDirEntries,
                 List<String> paragraphs, List<ScrapedOption> options, String fingerprint,
                 String visualKind, List<Integer> paragraphColors) {
+            this(entityId, entityName, prompt, marketId, activePersonId, activePersonName, activePersonPortrait,
+                    "", "", "", commDirOpen, commDirEntries, paragraphs, options, fingerprint, visualKind, paragraphColors);
+        }
+
+        public ScrapedDialog(String entityId, String entityName, String prompt, String marketId,
+                String activePersonId, String activePersonName, String activePersonPortrait,
+                String activePersonRank, String activePersonPost, String activePersonFactionId,
+                boolean commDirOpen, List<CommDirEntrySnapshot> commDirEntries,
+                List<String> paragraphs, List<ScrapedOption> options, String fingerprint,
+                String visualKind, List<Integer> paragraphColors) {
             this.entityId = entityId == null ? "" : entityId;
             this.entityName = entityName == null ? "" : entityName;
             this.prompt = prompt == null ? "" : prompt;
@@ -118,6 +131,9 @@ public final class HostDialogMirrorBridge {
             this.activePersonId = activePersonId == null ? "" : activePersonId;
             this.activePersonName = activePersonName == null ? "" : activePersonName;
             this.activePersonPortrait = activePersonPortrait == null ? "" : activePersonPortrait;
+            this.activePersonRank = activePersonRank == null ? "" : activePersonRank;
+            this.activePersonPost = activePersonPost == null ? "" : activePersonPost;
+            this.activePersonFactionId = activePersonFactionId == null ? "" : activePersonFactionId;
             this.commDirOpen = commDirOpen;
             this.commDirEntries = commDirEntries == null ? Collections.<CommDirEntrySnapshot>emptyList()
                     : Collections.unmodifiableList(new ArrayList<CommDirEntrySnapshot>(commDirEntries));
@@ -182,7 +198,18 @@ public final class HostDialogMirrorBridge {
             if (buttonMap != null) {
                 for (Object item : buttonMap.values()) {
                     Object data = extractOptionData(item);
-                    if (data != null && wireOptionId.equals(String.valueOf(data))) {
+                    if (data != null && wireOptionId.equals(String.valueOf(data)) && opts.hasOption(data)) {
+                        optionDataById.put(wireOptionId, data);
+                        return data;
+                    }
+                }
+            }
+            List<?> saved = VanillaScreenRefreshBridge.getSavedOptions(null);
+            try { saved = opts.getSavedOptionList(); } catch (RuntimeException e) { log.debug("Multiplayer: getSavedOptionList skipped: " + e.getMessage()); }
+            if (saved != null) {
+                for (Object item : saved) {
+                    Object data = extractOptionData(item);
+                    if (data != null && wireOptionId.equals(String.valueOf(data)) && opts.hasOption(data)) {
                         optionDataById.put(wireOptionId, data);
                         return data;
                     }
@@ -214,11 +241,6 @@ public final class HostDialogMirrorBridge {
                 ? target.getMarket().getId() : "";
         String prompt = dialog.getPromptText() != null ? dialog.getPromptText() : "";
 
-        String visualKind = "";
-        if (target instanceof CampaignFleetAPI) visualKind = "fleet";
-        else if (target instanceof PlanetAPI) visualKind = "planet";
-        else if (target != null) visualKind = "entity";
-
         List<Integer> paragraphColors = new ArrayList<Integer>();
         List<String> paragraphs = VanillaScreenRefreshBridge.scrapeTextPanelParagraphs(
                 dialog.getTextPanel(), SharedScreenSyncProtocol.MAX_PARAGRAPHS, paragraphColors);
@@ -231,6 +253,24 @@ public final class HostDialogMirrorBridge {
         String activePersonId = (activePerson != null && activePerson.getId() != null) ? activePerson.getId() : "";
         String activePersonName = (activePerson != null && activePerson.getNameString() != null) ? activePerson.getNameString() : "";
         String activePersonPortrait = (activePerson != null && activePerson.getPortraitSprite() != null) ? activePerson.getPortraitSprite() : "";
+        String activePersonRank = (activePerson != null && activePerson.getRankId() != null) ? activePerson.getRankId() : "";
+        String activePersonPost = (activePerson != null && activePerson.getPostId() != null) ? activePerson.getPostId() : "";
+        String activePersonFactionId = (activePerson != null && activePerson.getFaction() != null && activePerson.getFaction().getId() != null)
+                ? activePerson.getFaction().getId() : "";
+
+        boolean showingPerson = false;
+        if (activePerson != null && dialog.getVisualPanel() != null) {
+            try {
+                showingPerson = dialog.getVisualPanel().isShowingPersonInfo(activePerson);
+            } catch (RuntimeException e) {
+                log.debug("Multiplayer: isShowingPersonInfo probe skipped: " + e.getMessage());
+            }
+        }
+        String visualKind = "";
+        if (showingPerson) visualKind = "person";
+        else if (target instanceof CampaignFleetAPI) visualKind = "fleet";
+        else if (target instanceof PlanetAPI) visualKind = "planet";
+        else if (target != null) visualKind = "entity";
 
         Object commPopup = VanillaScreenRefreshBridge.findActiveCommDirectoryPopup(dialog);
         boolean commDirOpen = commPopup != null;
@@ -243,9 +283,10 @@ public final class HostDialogMirrorBridge {
 
         List<ScrapedOption> scrapedOptions = scrapeOptions(dialog.getOptionPanel());
         String fingerprint = computeFingerprint(entityId, entityName, prompt, marketId,
-                activePersonId, paragraphs, scrapedOptions);
+                activePersonId + "|" + visualKind, paragraphs, scrapedOptions);
         return new ScrapedDialog(entityId, entityName, prompt, marketId,
                 activePersonId, activePersonName, activePersonPortrait,
+                activePersonRank, activePersonPost, activePersonFactionId,
                 commDirOpen, commDirEntries, paragraphs, scrapedOptions, fingerprint,
                 visualKind, paragraphColors);
     }
@@ -311,6 +352,9 @@ public final class HostDialogMirrorBridge {
                 VanillaScreenRefreshBridge.applyOptionVoteHighlights(dialog, realData, voters);
                 lastAppliedTaggedLabel.put(realData, formatted);
                 updated++;
+            } else if (!suggesters.isEmpty()) {
+                log.warn("Multiplayer: could not annotate Host dialog option | wireId=" + opt.id
+                        + " realData=" + realData + " label=" + formatted);
             }
         }
         updated += applyCommDirBadgesToHostDialog(dialog, state);

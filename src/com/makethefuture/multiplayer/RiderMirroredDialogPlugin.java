@@ -60,6 +60,8 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
     private String localSelectedCommDirPersonId = null;
     private RiderCommDirectoryDelegate activeCommDirDelegate = null;
     private boolean sharedMarketCoreOpen = false;
+    /** Tracks the last Host market-entry key auto-opened so switching to Fleet/Refit never yanks the Rider back. */
+    private String autoEnteredMarketKey = "";
     private boolean layoutCaptured = false;
     private float originalTextHeight;
     private float originalYOffset;
@@ -81,10 +83,7 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
     public void init(InteractionDialogAPI dialog) {
         this.dialog = dialog;
         renderSnapshot(currentSnapshot);
-        if (currentSnapshot != null && currentSnapshot.isMarketScreenOpen()
-                && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
-            openSharedMarketScreen(Global.getSector(), currentSnapshot.marketId, currentSnapshot.activeSubmarketId);
-        }
+        maybeAutoEnterHostMarket(currentSnapshot);
         syncCommDirectoryPopup(currentSnapshot);
     }
 
@@ -114,6 +113,7 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         this.currentSnapshot = snapshot;
         if (snapshot == null || !snapshot.active) {
             sharedMarketCoreOpen = false;
+            autoEnteredMarketKey = "";
             if (activeCommDirDelegate != null) {
                 RiderCommDirectoryDelegate toClose = activeCommDirDelegate;
                 activeCommDirDelegate = null;
@@ -132,11 +132,26 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
             this.activeSuggestionVoters.clear();
             renderSnapshot(snapshot);
         }
-        if (snapshot.isMarketScreenOpen() && !sharedMarketCoreOpen
-                && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
-            openSharedMarketScreen(Global.getSector(), snapshot.marketId, snapshot.activeSubmarketId);
-        }
+        maybeAutoEnterHostMarket(snapshot);
         syncCommDirectoryPopup(snapshot);
+    }
+
+    /**
+     * Edge-triggered auto-entry into the Host's station market: opens CoreUITabId.CARGO once when
+     * the Host enters a market, and resets only when the Host leaves the market. Switching to
+     * Fleet, Refit, Character, etc. while the Host remains in the market never yanks the Rider back.
+     */
+    boolean maybeAutoEnterHostMarket(DialogSnapshot snapshot) {
+        if (snapshot == null || !snapshot.active || !snapshot.isMarketScreenOpen()) {
+            autoEnteredMarketKey = "";
+            return false;
+        }
+        if (LiveCombatGame.isLaunchOrCombatJoinActive()) return false;
+        String key = snapshot.getDialogSessionId() + ":" + snapshot.marketId;
+        if (key.equals(autoEnteredMarketKey)) return false;
+        autoEnteredMarketKey = key;
+        if (sharedMarketCoreOpen) return false;
+        return openSharedMarketScreen(Global.getSector(), snapshot.marketId, snapshot.activeSubmarketId);
     }
 
     public void applySuggestionTags(int epoch, Map<String, String> tagsByOptionId) {
@@ -176,6 +191,10 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
     private void updateDialogVisual(DialogSnapshot snap) {
         if (dialog == null || dialog.getVisualPanel() == null || snap == null) return;
         try {
+            if ("person".equals(snap.getVisualKind())) {
+                updateActivePersonVisual(snap);
+                return;
+            }
             if ("fleet".equals(snap.getVisualKind()) && Global.getSector() != null) {
                 SectorAPI sector = Global.getSector();
                 CampaignFleetAPI pf = sector.getPlayerFleet();
@@ -200,6 +219,19 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
                 SectorEntityToken ent = Global.getSector().getEntityById(snap.entityId);
                 if (ent instanceof PlanetAPI) {
                     dialog.getVisualPanel().showPlanetInfo((PlanetAPI) ent);
+                    if (!snap.activePersonId.isEmpty() || !snap.activePersonPortrait.isEmpty()) {
+                        updateActivePersonVisual(snap);
+                    }
+                    return;
+                }
+            } else if ("entity".equals(snap.getVisualKind()) && Global.getSector() != null && !snap.entityId.isEmpty()) {
+                SectorEntityToken ent = Global.getSector().getEntityById(snap.entityId);
+                if (ent != null) {
+                    if (ent.getCustomInteractionDialogImageVisual() != null) {
+                        dialog.getVisualPanel().showImageVisual(ent.getCustomInteractionDialogImageVisual());
+                    } else if (ent.getMarket() != null && ent.getMarket().getPlanetEntity() != null) {
+                        dialog.getVisualPanel().showPlanetInfo(ent.getMarket().getPlanetEntity());
+                    }
                     if (!snap.activePersonId.isEmpty() || !snap.activePersonPortrait.isEmpty()) {
                         updateActivePersonVisual(snap);
                     }
@@ -237,9 +269,18 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
                 person.getName().setLast("");
             }
             person.setPortraitSprite(snap.activePersonPortrait);
+            if (!snap.getActivePersonRank().isEmpty()) {
+                person.setRankId(snap.getActivePersonRank());
+            }
+            if (!snap.getActivePersonPost().isEmpty()) {
+                person.setPostId(snap.getActivePersonPost());
+            }
+            if (!snap.getActivePersonFactionId().isEmpty()) {
+                person.setFaction(snap.getActivePersonFactionId());
+            }
         }
         if (person != null) {
-            dialog.getVisualPanel().showPersonInfo(person, true);
+            dialog.getVisualPanel().showPersonInfo(person, false, true);
         }
     }
 

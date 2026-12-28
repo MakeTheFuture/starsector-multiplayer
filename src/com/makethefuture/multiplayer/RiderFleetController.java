@@ -796,6 +796,23 @@ public final class RiderFleetController {
             queueJoinApprovalOnHost(session, hostFleet, rp, choice, c == null ? "" : c.ships, true);
             return;
         }
+        String hostPickedId;
+        synchronized (this) { hostPickedId = approvals.takeChosenShip(rp.id); }
+        if (hostPickedId != null && !hostPickedId.isEmpty()) {
+            FleetMemberAPI picked = findRiderMember(hostFleet, hostPickedId, "");
+            if (picked != null && !picked.isFlagship() && !isPilotedByOtherRider(session, rp.id, picked.getId())) {
+                try {
+                    if (picked.isMothballed() && picked.getRepairTracker() != null) {
+                        picked.getRepairTracker().setMothballed(false);
+                    }
+                } catch (RuntimeException ignored) {}
+                log.info("Multiplayer: rider join/rejoin Host ship override assigned " + picked.getId()
+                        + " '" + safeName(picked) + "' for " + rp.id + " owner=" + ownerKey
+                        + " (overrode request=" + choice + ")");
+                finishRiderAssignmentOnHost(sector, session, hostFleet, rp, ownerKey, picked);
+                return;
+            }
+        }
         log.info("Multiplayer: rider rejoin executing " + choice + " for " + rp.id + " owner=" + ownerKey);
         if (RiderProtocol.REJOIN_CHOICE_REJOIN.equals(choice)) {
             if (rejoinRememberedShipOnHost(sector, session, hostFleet, rp, ownerKey)) return;
@@ -813,20 +830,6 @@ public final class RiderFleetController {
             if (importRiderShipsOnHost(sector, session, hostFleet, rp, ownerKey, c == null ? "" : c.ships)) return;
             assignRiderShipOnHost(sector, session, hostFleet, rp);
             return;
-        }
-        String hostPickedId;
-        synchronized (this) { hostPickedId = approvals.takeChosenShip(rp.id); }
-        if (hostPickedId != null && !hostPickedId.isEmpty()) {
-            FleetMemberAPI picked = findRiderMember(hostFleet, hostPickedId, "");
-            if (picked != null && !picked.isFlagship() && !isPilotedByOtherRider(session, rp.id, picked.getId())) {
-                try {
-                    if (picked.isMothballed() && picked.getRepairTracker() != null) {
-                        picked.getRepairTracker().setMothballed(false);
-                    }
-                } catch (RuntimeException ignored) {}
-                finishRiderAssignmentOnHost(sector, session, hostFleet, rp, ownerKey, picked);
-                return;
-            }
         }
         assignRiderShipOnHost(sector, session, hostFleet, rp);
     }

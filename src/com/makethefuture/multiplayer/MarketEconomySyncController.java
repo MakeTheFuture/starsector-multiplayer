@@ -212,16 +212,19 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
         MultiplayerSession session = MultiplayerSession.get();
         if (session == null || !session.isLinked()) return;
         try {
+            // Ride-Along clients submit ALL confirmed market & storage transactions atomically
+            // through the Host's AtomicMarketTradeArbitrator instead of broadcasting raw MKT_TX.
+            if (!session.isHostSide() && RiderFleetController.get().isLocalRider()) {
+                SharedFleetMirrorController.get().onRiderConfirmedMarketTransaction(Global.getSector(), session, tx);
+                return;
+            }
             MarketAPI market = tx.getMarket();
             SubmarketAPI sub = tx.getSubmarket();
             if (market == null || sub == null || market.isHidden()) return;
             String smid = sub.getSpecId();
             boolean sharedVault = MarketEconomyProtocol.isSharedVaultSubmarket(smid, market.isPlayerOwned());
-            if (!sharedVault) {
-                if (MarketEconomyProtocol.isPrivateSubmarket(smid)) return;
-                // Skip NPC free-transfer personal storage submarkets generically.
-                if (sub.getPlugin() != null && sub.getPlugin().isFreeTransfer()) return;
-            }
+            boolean privateOrFree = !sharedVault && (MarketEconomyProtocol.isPrivateSubmarket(smid)
+                    || (sub.getPlugin() != null && sub.getPlugin().isFreeTransfer()));
 
             MarketTxEvent ev = new MarketTxEvent();
             ev.originPeerId = localPeerId(session);
@@ -233,6 +236,25 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
             extractCargoDeltas(tx.getSold(), ev.soldCargo);
             extractShipDeltas(tx.getShipsBought(), ev.shipsBought);
             extractShipDeltas(tx.getShipsSold(), ev.shipsSold);
+
+            if (privateOrFree) {
+                // Own-Fleet peers keep personal NPC storage private, but Host's connected Riders
+                // share the Host's fleet and station storage so they receive Rider-only storage sync.
+                if (session.isHostSide() && !ev.isEmpty()) {
+                    MultiplayerMessage msg = MarketEconomyProtocol.buildMarketTx(ev);
+                    msg.put("riderStorage", "1");
+                    if (sub.getPlugin() instanceof com.fs.starfarer.api.impl.campaign.submarkets.StoragePlugin
+                            && ((com.fs.starfarer.api.impl.campaign.submarkets.StoragePlugin) sub.getPlugin()).isPlayerPaidToUnlock()) {
+                        msg.put("storageUnlocked", "1");
+                    }
+                    for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
+                        if (rp != null && com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(rp.riderOf)) {
+                            session.sendTo(rp.id, msg);
+                        }
+                    }
+                }
+                return;
+            }
 
             if (!ev.isEmpty()) {
                 if (sharedVault) {
@@ -332,8 +354,14 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
         try {
             if (MarketEconomyProtocol.MKT_TX.equals(msg.type)) {
                 MarketTxEvent ev = MarketEconomyProtocol.parseMarketTx(msg);
+                boolean riderStorage = RiderFleetController.get().isLocalRider() && msg.getInt("riderStorage", 0) != 0;
+                boolean unlockStorage = riderStorage && msg.getInt("storageUnlocked", 0) != 0;
                 if (txDedup.shouldApply(localId, ev)) {
-                    applyMarketTx(sector, ev);
+                    applyMarketTx(sector, ev, riderStorage, unlockStorage);
+                    if (sector.getCampaignUI() != null) {
+                        VanillaScreenRefreshBridge.refreshOpenSurface(sector.getCampaignUI(),
+                                com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.Surface.MARKET_TRADE);
+                    }
                 }
             } else if (MarketEconomyProtocol.MKT_VAULT.equals(msg.type)) {
                 VaultEvent v = MarketEconomyProtocol.parseVaultSync(msg);
@@ -361,14 +389,17 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
         }
     }
 
-    private void applyMarketTx(SectorAPI sector, MarketTxEvent ev) {
+    private void applyMarketTx(SectorAPI sector, MarketTxEvent ev, boolean allowPrivateRiderStorage, boolean unlockStorage) {
         EconomyAPI econ = sector.getEconomy();
         if (econ == null) return;
         MarketAPI market = econ.getMarket(ev.marketId);
         if (market == null) return;
-        if (MarketEconomyProtocol.isPrivateSubmarket(ev.submarketId)) return;
+        if (!allowPrivateRiderStorage && MarketEconomyProtocol.isPrivateSubmarket(ev.submarketId)) return;
         SubmarketAPI sub = market.getSubmarket(ev.submarketId);
         if (sub == null) return;
+        if (unlockStorage && sub.getPlugin() instanceof com.fs.starfarer.api.impl.campaign.submarkets.StoragePlugin) {
+            ((com.fs.starfarer.api.impl.campaign.submarkets.StoragePlugin) sub.getPlugin()).setPlayerPaidToUnlock(true);
+        }
         // 0.9.0: Only generate lazy submarket stock if it was never created on this game. Calling
         // updateCargoPrePlayerInteraction() on already-stocked markets re-runs the market's own
         // restock/decay for the time since it was last opened, which changed the stock on top of the

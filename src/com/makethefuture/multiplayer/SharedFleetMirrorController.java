@@ -1365,17 +1365,43 @@ public final class SharedFleetMirrorController {
         }
     }
 
+    private static final String MARKET_KEY_SEP = "\u0000";
+
+    private static String encodeMarketCargoKey(CargoStackAPI st) {
+        if (st == null || st.getSize() <= 0f) return null;
+        if (st.isCommodityStack() && st.getCommodityId() != null && !st.getCommodityId().isEmpty()) {
+            return SharedScreenSyncProtocol.MarketTradeTxReq.ITEM_TYPE_RESOURCES
+                    + MARKET_KEY_SEP + st.getCommodityId() + MARKET_KEY_SEP;
+        }
+        if (st.isWeaponStack() && st.getWeaponSpecIfWeapon() != null && st.getWeaponSpecIfWeapon().getWeaponId() != null) {
+            return SharedScreenSyncProtocol.MarketTradeTxReq.ITEM_TYPE_WEAPONS
+                    + MARKET_KEY_SEP + st.getWeaponSpecIfWeapon().getWeaponId() + MARKET_KEY_SEP;
+        }
+        if (st.isFighterWingStack() && st.getFighterWingSpecIfWing() != null && st.getFighterWingSpecIfWing().getId() != null) {
+            return SharedScreenSyncProtocol.MarketTradeTxReq.ITEM_TYPE_FIGHTER_CHIP
+                    + MARKET_KEY_SEP + st.getFighterWingSpecIfWing().getId() + MARKET_KEY_SEP;
+        }
+        if (st.isSpecialStack()) {
+            SpecialItemData sd = st.getSpecialDataIfSpecial();
+            if (sd != null && sd.getId() != null && !sd.getId().isEmpty()) {
+                String data = sd.getData() == null ? "" : sd.getData();
+                return SharedScreenSyncProtocol.MarketTradeTxReq.ITEM_TYPE_SPECIAL
+                        + MARKET_KEY_SEP + sd.getId() + MARKET_KEY_SEP + data;
+            }
+        }
+        return null;
+    }
+
     private static Map<String, Integer> captureMarketCargoMap(CampaignFleetAPI pf) {
         Map<String, Integer> out = new LinkedHashMap<String, Integer>();
         if (pf == null || pf.getCargo() == null) return out;
         CargoAPI c = pf.getCargo();
         for (CargoStackAPI st : c.getStacksCopy()) {
-            if (st == null || st.getSize() <= 0f) continue;
-            if (st.isCommodityStack() && st.getCommodityId() != null && !st.getCommodityId().isEmpty()) {
-                String id = st.getCommodityId();
-                int q = Math.round(st.getSize());
-                out.put(id, (out.containsKey(id) ? out.get(id) : 0) + q);
-            }
+            String key = encodeMarketCargoKey(st);
+            if (key == null) continue;
+            int q = Math.round(st.getSize());
+            if (q <= 0) continue;
+            out.put(key, (out.containsKey(key) ? out.get(key) : 0) + q);
         }
         return out;
     }
@@ -1389,8 +1415,143 @@ public final class SharedFleetMirrorController {
     }
 
     /**
+     * Handles a confirmed vanilla PlayerMarketTransaction on a Rider across ALL submarkets
+     * (open, black, military, storage, or modded) and ALL CargoItemType stacks + ships generically.
+     */
+    void onRiderConfirmedMarketTransaction(SectorAPI sector, MultiplayerSession session,
+            com.fs.starfarer.api.campaign.PlayerMarketTransaction tx) {
+        if (sector == null || session == null || tx == null) return;
+        com.fs.starfarer.api.campaign.econ.MarketAPI market = tx.getMarket();
+        SubmarketAPI sub = tx.getSubmarket();
+        if (market == null || sub == null) return;
+        String marketId = market.getId() == null ? "" : market.getId();
+        String submarketId = sub.getSpecId() == null ? "" : sub.getSpecId();
+        if (marketId.isEmpty() || submarketId.isEmpty()) return;
+
+        boolean isFree = "storage".equalsIgnoreCase(submarketId)
+                || (sub.getPlugin() != null && sub.getPlugin().isFreeTransfer());
+        long nowMs = System.currentTimeMillis();
+        long txCreditVal = Math.abs(Math.round(tx.getCreditValue()));
+
+        List<SharedScreenSyncProtocol.MarketTradeTxReq> reqs = new ArrayList<SharedScreenSyncProtocol.MarketTradeTxReq>();
+        int totalItems = 0;
+        if (tx.getBought() != null) {
+            for (CargoStackAPI st : tx.getBought().getStacksCopy()) {
+                if (st != null && st.getSize() > 0f) totalItems += Math.max(1, Math.round(st.getSize()));
+            }
+        }
+        if (tx.getSold() != null) {
+            for (CargoStackAPI st : tx.getSold().getStacksCopy()) {
+                if (st != null && st.getSize() > 0f) totalItems += Math.max(1, Math.round(st.getSize()));
+            }
+        }
+        if (tx.getShipsBought() != null) totalItems += tx.getShipsBought().size();
+        if (tx.getShipsSold() != null) totalItems += tx.getShipsSold().size();
+        long fallbackUnit = (!isFree && totalItems > 0) ? (txCreditVal / totalItems) : 0L;
+
+        if (tx.getBought() != null) {
+            collectRiderTxCargoReqs(session, marketId, submarketId, sub, isFree, true,
+                    tx.getBought(), fallbackUnit, nowMs, reqs);
+        }
+        if (tx.getSold() != null) {
+            collectRiderTxCargoReqs(session, marketId, submarketId, sub, isFree, false,
+                    tx.getSold(), fallbackUnit, nowMs, reqs);
+        }
+        if (tx.getShipsBought() != null) {
+            for (com.fs.starfarer.api.campaign.PlayerMarketTransaction.ShipSaleInfo info : tx.getShipsBought()) {
+                if (info == null || info.getMember() == null) continue;
+                FleetMemberAPI m = info.getMember();
+                String hullId = m.getHullId() == null ? "" : m.getHullId();
+                if (hullId.isEmpty()) continue;
+                long price = isFree ? 0L : Math.max(0L, Math.round(info.getPrice()));
+                reqs.add(buildRiderMarketReq(session, marketId, submarketId,
+                        isFree ? SharedScreenSyncProtocol.TradeOp.STORAGE_OUT : SharedScreenSyncProtocol.TradeOp.BUY,
+                        SharedScreenSyncProtocol.MarketTradeTxReq.ITEM_TYPE_SHIP, hullId,
+                        m.getId() == null ? "" : m.getId(), 1, price, nowMs));
+            }
+        }
+        if (tx.getShipsSold() != null) {
+            for (com.fs.starfarer.api.campaign.PlayerMarketTransaction.ShipSaleInfo info : tx.getShipsSold()) {
+                if (info == null || info.getMember() == null) continue;
+                FleetMemberAPI m = info.getMember();
+                String hullId = m.getHullId() == null ? "" : m.getHullId();
+                if (hullId.isEmpty()) continue;
+                long price = isFree ? 0L : Math.max(0L, Math.round(info.getPrice()));
+                reqs.add(buildRiderMarketReq(session, marketId, submarketId,
+                        isFree ? SharedScreenSyncProtocol.TradeOp.STORAGE_IN : SharedScreenSyncProtocol.TradeOp.SELL,
+                        SharedScreenSyncProtocol.MarketTradeTxReq.ITEM_TYPE_SHIP, hullId,
+                        m.getId() == null ? "" : m.getId(), 1, price, nowMs));
+            }
+        }
+
+        for (SharedScreenSyncProtocol.MarketTradeTxReq req : reqs) {
+            SharedScreenSyncController.get().submitRiderMarketTrade(session, req);
+            log.info("Multiplayer: rider confirmed market tx submitted | txId=" + req.txId + " op=" + req.op
+                    + " type=" + req.itemType + " item=" + req.itemId
+                    + (req.itemData.isEmpty() ? "" : "/" + req.itemData)
+                    + " qty=" + req.qty + " unitPrice=" + req.unitPrice
+                    + " market=" + marketId + "/" + submarketId);
+        }
+        if (sector.getPlayerFleet() != null) {
+            resetRiderMarketBaseline(sector.getPlayerFleet());
+        }
+    }
+
+    private void collectRiderTxCargoReqs(MultiplayerSession session, String marketId, String submarketId,
+            SubmarketAPI sub, boolean isFree, boolean bought, CargoAPI deltaCargo, long fallbackUnit, long nowMs,
+            List<SharedScreenSyncProtocol.MarketTradeTxReq> out) {
+        SharedScreenSyncProtocol.TradeOp op;
+        if (isFree) {
+            op = bought ? SharedScreenSyncProtocol.TradeOp.STORAGE_OUT : SharedScreenSyncProtocol.TradeOp.STORAGE_IN;
+        } else {
+            op = bought ? SharedScreenSyncProtocol.TradeOp.BUY : SharedScreenSyncProtocol.TradeOp.SELL;
+        }
+        for (CargoStackAPI st : deltaCargo.getStacksCopy()) {
+            String key = encodeMarketCargoKey(st);
+            if (key == null) continue;
+            int qty = Math.round(st.getSize());
+            if (qty <= 0) continue;
+            String[] parts = key.split(MARKET_KEY_SEP, -1);
+            String itemType = parts.length > 0 ? parts[0] : SharedScreenSyncProtocol.MarketTradeTxReq.ITEM_TYPE_RESOURCES;
+            String itemId = parts.length > 1 ? parts[1] : "";
+            String itemData = parts.length > 2 ? parts[2] : "";
+            if (itemId.isEmpty()) continue;
+            long unitPrice = 0L;
+            if (!isFree) {
+                if (SharedScreenSyncProtocol.MarketTradeTxReq.ITEM_TYPE_RESOURCES.equals(itemType)) {
+                    unitPrice = computeLiveUnitPrice(sub, itemId, bought, fallbackUnit);
+                } else {
+                    float base = st.getBaseValuePerUnit();
+                    float tariff = sub != null ? Math.max(0f, sub.getTariff()) : 0f;
+                    if (base > 0f) {
+                        unitPrice = bought ? Math.max(1L, Math.round(base * (1f + tariff)))
+                                : Math.max(1L, Math.round(base * Math.max(0f, 1f - tariff)));
+                    } else {
+                        unitPrice = fallbackUnit;
+                    }
+                }
+            }
+            out.add(buildRiderMarketReq(session, marketId, submarketId, op, itemType, itemId, itemData, qty, unitPrice, nowMs));
+        }
+    }
+
+    private SharedScreenSyncProtocol.MarketTradeTxReq buildRiderMarketReq(MultiplayerSession session,
+            String marketId, String submarketId, SharedScreenSyncProtocol.TradeOp op,
+            String itemType, String itemId, String itemData, int qty, long unitPrice, long nowMs) {
+        String txId;
+        synchronized (this) {
+            txId = "mtx_" + session.getMyPeerId() + "_" + (++marketTxSeq);
+            pendingMarketTxIds.add(txId);
+            pendingMarketTxUntilMs = nowMs + 3000L;
+        }
+        int clampedUnitPrice = (int) Math.max(0L, Math.min(Integer.MAX_VALUE, unitPrice));
+        return new SharedScreenSyncProtocol.MarketTradeTxReq(
+                txId, marketId, submarketId, op, itemType, itemId, itemData, qty, clampedUnitPrice, true);
+    }
+
+    /**
      * Detects live Rider buy/sell/storage transactions on the real Starsector Market Trade screen
-     * and submits them through {@link SharedScreenSyncController#submitRiderMarketTrade}.
+     * (including programmatic edits) and submits them through {@link SharedScreenSyncController#submitRiderMarketTrade}.
      */
     private void pollRiderLiveMarketTrade(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI pf) {
         if (sector == null || session == null || pf == null || pf.getCargo() == null) return;
@@ -1443,7 +1604,8 @@ public final class SharedFleetMirrorController {
         if (marketId == null || marketId.isEmpty()) return;
         if (submarketId == null || submarketId.isEmpty()) submarketId = "open_market";
 
-        boolean isStorage = "storage".equalsIgnoreCase(submarketId);
+        boolean isStorage = "storage".equalsIgnoreCase(submarketId)
+                || (activeSub != null && activeSub.getPlugin() != null && activeSub.getPlugin().isFreeTransfer());
         long creditDelta = nowCredits - baseCredits;
         int totalAbsUnits = 0;
         for (int d : deltas.values()) totalAbsUnits += Math.abs(d);
@@ -1451,7 +1613,10 @@ public final class SharedFleetMirrorController {
 
         long nowMs = System.currentTimeMillis();
         for (Map.Entry<String, Integer> en : deltas.entrySet()) {
-            String itemId = en.getKey();
+            String[] parts = en.getKey().split(MARKET_KEY_SEP, -1);
+            String itemType = parts.length > 0 ? parts[0] : SharedScreenSyncProtocol.MarketTradeTxReq.ITEM_TYPE_RESOURCES;
+            String itemId = parts.length > 1 ? parts[1] : en.getKey();
+            String itemData = parts.length > 2 ? parts[2] : "";
             int delta = en.getValue();
             int qty = Math.abs(delta);
             SharedScreenSyncProtocol.TradeOp op;
@@ -1464,21 +1629,16 @@ public final class SharedFleetMirrorController {
             }
             long unitPrice = 0L;
             if (!isStorage) {
-                unitPrice = computeLiveUnitPrice(activeSub, itemId, op == SharedScreenSyncProtocol.TradeOp.BUY, fallbackUnitPrice);
+                unitPrice = SharedScreenSyncProtocol.MarketTradeTxReq.ITEM_TYPE_RESOURCES.equals(itemType)
+                        ? computeLiveUnitPrice(activeSub, itemId, op == SharedScreenSyncProtocol.TradeOp.BUY, fallbackUnitPrice)
+                        : fallbackUnitPrice;
             }
-            String txId;
-            synchronized (this) {
-                txId = "mtx_" + session.getMyPeerId() + "_" + (++marketTxSeq);
-                pendingMarketTxIds.add(txId);
-                pendingMarketTxUntilMs = nowMs + 3000L;
-            }
-            int clampedUnitPrice = (int) Math.max(0L, Math.min(Integer.MAX_VALUE, unitPrice));
-            SharedScreenSyncProtocol.MarketTradeTxReq req = new SharedScreenSyncProtocol.MarketTradeTxReq(
-                    txId, marketId, submarketId, op, itemId, qty, clampedUnitPrice, true);
+            SharedScreenSyncProtocol.MarketTradeTxReq req = buildRiderMarketReq(
+                    session, marketId, submarketId, op, itemType, itemId, itemData, qty, unitPrice, nowMs);
             SharedScreenSyncController.get().submitRiderMarketTrade(session, req);
-            log.info("Multiplayer: rider live market trade submitted | txId=" + txId + " op=" + op
-                    + " item=" + itemId + " qty=" + qty + " unitPrice=" + unitPrice
-                    + " market=" + marketId + "/" + submarketId);
+            log.info("Multiplayer: rider live market trade submitted | txId=" + req.txId + " op=" + op
+                    + " type=" + itemType + " item=" + itemId + (itemData.isEmpty() ? "" : "/" + itemData)
+                    + " qty=" + qty + " unitPrice=" + unitPrice + " market=" + marketId + "/" + submarketId);
         }
         resetRiderMarketBaseline(pf);
     }
@@ -1797,8 +1957,7 @@ public final class SharedFleetMirrorController {
                             .put("concurrent", true)
                             .put("token", tok)
                             .put("editSeq", eSeq)
-                            .put("baseSeq", bSeq)
-                            .put("snap", SharedFleetProtocol.encodeSnapshot(edited));
+                            .put("baseSeq", bSeq)                            .put("snap", SharedFleetProtocol.encodeSnapshot(edited));
                     if (baseSnap != null) push.put("baseSnap", SharedFleetProtocol.encodeSnapshot(baseSnap));
                     session.send(push);
                     SpaceEntitiesSyncController.get().pollContainersNow(sector, session);
