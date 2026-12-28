@@ -220,6 +220,7 @@ public final class MultiplayerMenuUI {
     private String joinFleetChoice = "clone";
     private String lastOwnFleetChoice = "clone";
     private String joinImportSave = "";
+    private String joinStarterPreset = "";
     private String joinRiderShipPref = "";
     private String joinNote = "";
     private boolean joinNoteError = false;
@@ -253,6 +254,7 @@ public final class MultiplayerMenuUI {
     // Profile state
     private String playerName = "";
     private String profilePortrait = PlayerProfileConfig.DEFAULT_PORTRAIT;
+    private int loadedProfilePort = -1;
     private List<String> profilePortraits = java.util.Collections.emptyList();
     private String profileNote = "";
 
@@ -619,6 +621,7 @@ public final class MultiplayerMenuUI {
         MultiplayerConfig cfg = MultiplayerConfig.reload();
         formRole = MultiplayerConfig.normalizeRole(cfg.effectiveRoleSetting());
         playerName = MultiplayerConfig.sanitizePlayerName(cfg.callsign);
+        loadedProfilePort = MultiplayerHelperClient.activePort();
         PlayerProfileConfig.Profile savedProfile = PlayerProfileConfig.get();
         profilePortraits = PlayerProfileConfig.portraits();
         profilePortrait = savedProfile != null ? savedProfile.portraitPath
@@ -706,6 +709,18 @@ public final class MultiplayerMenuUI {
         }
         clearFields();
 
+        if (!inSessionMode && tab != TAB_PROFILE) {
+            int activePort = MultiplayerHelperClient.activePort();
+            if (loadedProfilePort != -1 && activePort != loadedProfilePort) {
+                loadedProfilePort = activePort;
+                PlayerProfileConfig.Profile portProf = PlayerProfileConfig.get();
+                if (portProf != null) {
+                    playerName = portProf.displayName;
+                    profilePortrait = portProf.portraitPath;
+                    MultiplayerConfig.pinPlayerName(playerName);
+                }
+            }
+        }
         MultiplayerHelperClient.Snapshot snap = helper == null ? null : helper.snapshot();
         boolean on = online(snap);
         List<MultiplayerHelperClient.Save> saves = selectableSaveList(snap == null ? null : snap.saves);
@@ -813,7 +828,8 @@ public final class MultiplayerMenuUI {
         } else if (subView == SUB_CHOOSE_PLAY_MODE) {
             MultiplayerHelperClient.Lobby sel = findSelectedLobby(snap);
             String rName = sel != null ? lobbyDisplayName(sel) : clean(joinCode).trim();
-            MultiplayerJoinView.buildChoosePlayMode(body, bodyW, bodyH, rName, joinFleetChoice, joinImportSave, saves);
+            MultiplayerJoinView.buildChoosePlayMode(body, bodyW, bodyH, rName, joinFleetChoice, joinImportSave, saves,
+                    joinStarterPreset, StarterShipCatalog.discoverOrFallback());
         } else if (subView == SUB_COMPARE_MODS) {
             MultiplayerJoinView.buildCompareMods(body, bodyW, bodyH, findSelectedLobby(snap), lastMismatchReport);
         } else if (subView == SUB_DOWNLOAD) {
@@ -1180,7 +1196,19 @@ public final class MultiplayerMenuUI {
             joinFleetChoice = "clone"; lastOwnFleetChoice = "clone"; buildOverlayContents(); return;
         }
         if (MultiplayerJoinView.BTN_FLEET_FRESH.equals(id)) {
-            joinFleetChoice = "fresh"; lastOwnFleetChoice = "fresh"; buildOverlayContents(); return;
+            joinFleetChoice = "fresh"; lastOwnFleetChoice = "fresh";
+            if (joinStarterPreset == null || joinStarterPreset.isEmpty()) {
+                List<StarterShipCatalog.StarterShip> presets = StarterShipCatalog.discoverOrFallback();
+                if (!presets.isEmpty()) joinStarterPreset = presets.get(0).optionId;
+            }
+            buildOverlayContents(); return;
+        }
+        if (id.startsWith(MultiplayerJoinView.PRESET_PREFIX)) {
+            joinStarterPreset = id.substring(MultiplayerJoinView.PRESET_PREFIX.length());
+            joinFleetChoice = "fresh";
+            lastOwnFleetChoice = "fresh";
+            buildOverlayContents();
+            return;
         }
         if (MultiplayerJoinView.BTN_FLEET_IMPORT.equals(id)) {
             joinFleetChoice = "import"; lastOwnFleetChoice = "import";
@@ -1192,16 +1220,10 @@ public final class MultiplayerMenuUI {
             buildOverlayContents();
             return;
         }
-        if (MultiplayerJoinView.BTN_FLEET_IMPORT_CYCLE.equals(id)) {
-            MultiplayerHelperClient.Snapshot s = helper == null ? null : helper.snapshot();
-            List<MultiplayerHelperClient.Save> saves = selectableSaveList(s == null ? null : s.saves);
-            if (!saves.isEmpty()) {
-                int cur = -1;
-                for (int i = 0; i < saves.size(); i++) {
-                    if (saves.get(i).name.equals(joinImportSave)) { cur = i; break; }
-                }
-                joinImportSave = saves.get((cur + 1) % saves.size()).name;
-            }
+        if (id.startsWith(MultiplayerJoinView.IMPORT_SAVE_PREFIX)) {
+            joinImportSave = id.substring(MultiplayerJoinView.IMPORT_SAVE_PREFIX.length());
+            joinFleetChoice = "import";
+            lastOwnFleetChoice = "import";
             buildOverlayContents();
             return;
         }
@@ -1456,7 +1478,8 @@ public final class MultiplayerMenuUI {
             MultiplayerMenuStorage.rememberPlayMode(rider);
             MultiplayerConfig.pinGuestStartChoice(joinFleetChoice,
                     "import".equals(joinFleetChoice) ? joinImportSave : "",
-                    rider ? joinRiderShipPref : "");
+                    rider ? joinRiderShipPref : "",
+                    "fresh".equals(joinFleetChoice) ? joinStarterPreset : "");
             MultiplayerHelperClient.Lobby sel = findSelectedLobby(helper.snapshot());
             String rName = sel != null ? lobbyDisplayName(sel) : code;
             if (sel != null) {

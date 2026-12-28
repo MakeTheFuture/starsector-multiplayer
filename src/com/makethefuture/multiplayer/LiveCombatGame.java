@@ -1023,6 +1023,7 @@ public final class LiveCombatGame {
                     + " opponent=" + foe.getNameWithFaction());
             SharedFleetMirrorController.get().stashMirroredShipsForRiderBattle(sector);
             BattleCreationContext ctx = new BattleCreationContext(me, FleetGoal.ATTACK, foe, FleetGoal.ATTACK);
+            ctx.setPlayerCommandPoints(resolveStartingCommandPoints(me));
             // Launch from inside a lightweight interaction dialog. Vanilla CampaignState.prepare only finishes a
             // campaign battle (CombatEngine.destroyInstance(), clearing the saved "campaign battle result",
             // backFromEngagement()) when an encounter dialog is open and dialogType is set. Starting the battle with
@@ -1043,6 +1044,43 @@ public final class LiveCombatGame {
         } catch (RuntimeException e) {
             log.warn("Multiplayer: could not start the live battle", e);
         }
+    }
+
+    public static final int DEFAULT_STARTING_COMMAND_POINTS = 5;
+
+    /**
+     * Pure: resolves starting command points from a commander stat value and settings base, matching
+     * vanilla FleetInteractionDialogPluginImpl (never returning 0 so BattleCreationPluginImpl does not
+     * subtract baseCommandPoints down to 0).
+     */
+    public static int resolveStartingCommandPoints(float commanderModifiedValue, float settingsBase) {
+        int cp = (int) commanderModifiedValue;
+        if (cp > 0) return cp;
+        int base = (int) settingsBase;
+        if (base > 0) return base;
+        return DEFAULT_STARTING_COMMAND_POINTS;
+    }
+
+    /** Resolves starting command points for BattleCreationContext from the local player fleet's commander stats. */
+    public static int resolveStartingCommandPoints(CampaignFleetAPI fleet) {
+        float statVal = 0f;
+        try {
+            if (fleet != null && fleet.getCommanderStats() != null
+                    && fleet.getCommanderStats().getCommandPoints() != null) {
+                statVal = fleet.getCommanderStats().getCommandPoints().getModifiedValue();
+            }
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: could not read commander starting command points; using base default", e);
+        }
+        float baseVal = 0f;
+        try {
+            if (Global.getSettings() != null) {
+                baseVal = Global.getSettings().getFloat("startingCommandPoints");
+            }
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: could not read startingCommandPoints setting; using default 5", e);
+        }
+        return resolveStartingCommandPoints(statVal, baseVal);
     }
 
     /** Pure: resolves the co-op opponent fleet faction from the real local enemy fleet when available (never player faction). */

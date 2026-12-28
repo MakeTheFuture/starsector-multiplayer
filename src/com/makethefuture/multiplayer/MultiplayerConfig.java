@@ -95,6 +95,8 @@ public final class MultiplayerConfig {
     public String guestImportSave = "";
     /** Optional preferred ship size/id when guestStartChoice is "rider" (empty = auto Host escort). */
     public String guestRiderShip = "";
+    /** 1.1.0: selected rules.csv starter preset optionId when guestStartChoice is "fresh" (empty = first preset). */
+    public String guestStarterPreset = "";
     /** Local port the game uses to talk to Multiplayer Helper. Change it only to run a second game + helper on the same PC. */
     public int helperPort = 19421;
     /** Host setting: whether Shared Radar is enabled in games this player hosts (on by default). */
@@ -144,6 +146,7 @@ public final class MultiplayerConfig {
     private static String pinnedGuestStartChoice = null;
     private static String pinnedGuestImportSave = null;
     private static String pinnedGuestRiderShip = null;
+    private static String pinnedGuestStarterPreset = null;
     private static String pinnedCallsign = null;
 
     /** Keeps this window's Host/Join choice (role, address, port, room password) for this window only. */
@@ -198,18 +201,27 @@ public final class MultiplayerConfig {
 
     /** 0.7.0: remembers the joiner's pre-join starting fleet choice across reloads. */
     public static synchronized void pinGuestStartChoice(String choice, String importSave) {
-        pinGuestStartChoice(choice, importSave, pinnedGuestRiderShip == null ? "" : pinnedGuestRiderShip);
+        pinGuestStartChoice(choice, importSave, pinnedGuestRiderShip == null ? "" : pinnedGuestRiderShip,
+                pinnedGuestStarterPreset == null ? "" : pinnedGuestStarterPreset);
     }
 
     /** Remembers the joiner's pre-join starting fleet choice and optional rider ship preference across reloads. */
     public static synchronized void pinGuestStartChoice(String choice, String importSave, String riderShip) {
+        pinGuestStartChoice(choice, importSave, riderShip,
+                pinnedGuestStarterPreset == null ? "" : pinnedGuestStarterPreset);
+    }
+
+    /** Remembers the joiner's pre-join starting fleet choice, optional rider ship preference, and starter preset across reloads. */
+    public static synchronized void pinGuestStartChoice(String choice, String importSave, String riderShip, String starterPreset) {
         pinnedGuestStartChoice = choice == null ? "" : choice.trim().toLowerCase();
         pinnedGuestImportSave = importSave == null ? "" : importSave.trim();
         pinnedGuestRiderShip = riderShip == null ? "" : riderShip.trim();
+        pinnedGuestStarterPreset = starterPreset == null ? "" : starterPreset.trim();
         if (instance != null) {
             instance.guestStartChoice = pinnedGuestStartChoice;
             instance.guestImportSave = pinnedGuestImportSave;
             instance.guestRiderShip = pinnedGuestRiderShip;
+            instance.guestStarterPreset = pinnedGuestStarterPreset;
         }
     }
 
@@ -230,6 +242,7 @@ public final class MultiplayerConfig {
         pinnedLobbyName = null;
         pinnedGuestStartChoice = null;
         pinnedGuestImportSave = null;
+        pinnedGuestStarterPreset = null;
         pinnedCallsign = null;
     }
 
@@ -243,6 +256,7 @@ public final class MultiplayerConfig {
         if (pinnedLobbyName != null) c.lobbyName = pinnedLobbyName;
         if (pinnedGuestStartChoice != null) c.guestStartChoice = pinnedGuestStartChoice;
         if (pinnedGuestImportSave != null) c.guestImportSave = pinnedGuestImportSave;
+        if (pinnedGuestStarterPreset != null) c.guestStarterPreset = pinnedGuestStarterPreset;
         if (pinnedGuestRiderShip != null) c.guestRiderShip = pinnedGuestRiderShip;
         if (pinnedCallsign != null) c.callsign = pinnedCallsign;
         if (!windowPinned) return;

@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -32,31 +33,55 @@ public final class StarterShipCatalog {
     public static final String CORE_MOD_ID = "starfarer-core";
     /** Used only when the rules yield no valid starter variant. */
     public static final String FALLBACK_VARIANT = "wolf_Starting";
+    /** Vanilla BeginNewGameCreation base credits when rules.csv omits NGCAddCredits. */
+    public static final long DEFAULT_BASE_CREDITS = 2000L;
 
     private static final Pattern OPTION_CONDITION = Pattern.compile("\\$option\\s*==\\s*\"?([A-Za-z0-9_.-]+)\"?");
     private static final Pattern ADD_SHIP = Pattern.compile("^NGCAddShip\\s+(.+)$");
+    private static final Pattern ADD_CREDITS = Pattern.compile("^NGCAddCredits\\s+(-?\\d+)(?:\\s+.*)?$");
 
     private StarterShipCatalog() {}
 
-    /** One starter option: the dialog option, its label and the ships it adds (first = commanded ship). */
+    /** One starter fleet preset: dialog option, label, ships (first = flagship), and total starting credits. */
     public static final class StarterShip {
         public final String optionId;
         public final String label;
         public final int order;
         public final List<String> variantIds;
+        public final long startingCredits;
 
         public StarterShip(String optionId, String label, int order, List<String> variantIds) {
+            this(optionId, label, order, variantIds, DEFAULT_BASE_CREDITS);
+        }
+
+        public StarterShip(String optionId, String label, int order, List<String> variantIds, long startingCredits) {
             this.optionId = optionId == null ? "" : optionId;
             this.label = label == null ? "" : label;
             this.order = order;
             this.variantIds = Collections.unmodifiableList(new ArrayList<String>(variantIds));
+            this.startingCredits = Math.max(0L, startingCredits);
         }
 
         /** The ship the player commands for this start (first NGCAddShip). */
         public String flagshipVariantId() { return variantIds.isEmpty() ? "" : variantIds.get(0); }
 
+        /** Concise player-facing preset title derived from the rules.csv dialog label. */
+        public String shortTitle() {
+            return formatShortTitle(label, optionId);
+        }
+
+        /** Concise player-facing ship summary (e.g. "Wolf-class frigate" or "Apogee-class cruiser + 4 ships"). */
+        public String shipSummary() {
+            return formatShipSummary(variantIds);
+        }
+
+        /** Player-facing starting credits label (e.g. "20,000 credits"). */
+        public String creditsText() {
+            return String.format(Locale.US, "%,d credits", startingCredits);
+        }
+
         @Override public String toString() {
-            return optionId + " [" + order + "] \"" + label + "\" " + variantIds;
+            return optionId + " [" + order + "] \"" + label + "\" " + variantIds + " (" + startingCredits + " cr)";
         }
     }
 
@@ -77,14 +102,28 @@ public final class StarterShipCatalog {
         List<StarterShip> out = new ArrayList<StarterShip>();
         if (rows == null) return out;
         try {
+            long baseCredits = DEFAULT_BASE_CREDITS;
+            boolean foundBaseCredits = false;
             Map<String, String[]> choices = new LinkedHashMap<String, String[]>(); // optionId -> {order, label}
             Map<String, List<String>> shipsByOption = new LinkedHashMap<String, List<String>>();
+            Map<String, Long> creditsByOption = new LinkedHashMap<String, Long>();
             for (Map<String, String> row : rows) {
                 if (row == null) continue;
                 String id = cell(row, "id");
                 if (id.startsWith("#")) continue; // commented-out rule
                 String trigger = cell(row, "trigger");
-                if ("AddNewGameChoices".equals(trigger)) {
+                if ("BeginNewGameCreation".equals(trigger)) {
+                    long sum = 0L;
+                    boolean any = false;
+                    for (String line : cell(row, "script").split("\\r?\\n")) {
+                        Long cr = parseAddCreditsLine(line);
+                        if (cr != null) { sum += cr.longValue(); any = true; }
+                    }
+                    if (any && !foundBaseCredits) {
+                        baseCredits = Math.max(0L, sum);
+                        foundBaseCredits = true;
+                    }
+                } else if ("AddNewGameChoices".equals(trigger)) {
                     if (isDevOnly(cell(row, "conditions"))) continue;
                     for (String line : cell(row, "options").split("\\r?\\n")) {
                         String[] opt = parseOptionLine(line);
@@ -102,21 +141,23 @@ public final class StarterShipCatalog {
                         ships = new ArrayList<String>();
                         shipsByOption.put(optionId, ships);
                     }
+                    long extraCredits = creditsByOption.containsKey(optionId) ? creditsByOption.get(optionId).longValue() : 0L;
                     for (String line : cell(row, "script").split("\\r?\\n")) {
                         String v = parseAddShipLine(line);
                         if (v != null && !ships.contains(v)) ships.add(v);
+                        Long cr = parseAddCreditsLine(line);
+                        if (cr != null) extraCredits += cr.longValue();
                     }
+                    creditsByOption.put(optionId, Long.valueOf(extraCredits));
                 }
             }
-            List<String> seenFlagships = new ArrayList<String>();
             final List<StarterShip> found = new ArrayList<StarterShip>();
             for (Map.Entry<String, String[]> e : choices.entrySet()) {
                 List<String> ships = shipsByOption.get(e.getKey());
                 if (ships == null || ships.isEmpty()) continue;
-                if (seenFlagships.contains(ships.get(0))) continue;
-                seenFlagships.add(ships.get(0));
                 String[] c = e.getValue();
-                found.add(new StarterShip(e.getKey(), c[1], parseOrder(c[0]), ships));
+                long bonus = creditsByOption.containsKey(e.getKey()) ? creditsByOption.get(e.getKey()).longValue() : 0L;
+                found.add(new StarterShip(e.getKey(), c[1], parseOrder(c[0]), ships, Math.max(0L, baseCredits + bonus)));
             }
             // Stable sort by dialog order (insertion order breaks ties).
             final Map<StarterShip, Integer> seqOf = new HashMap<StarterShip, Integer>();
@@ -171,6 +212,97 @@ public final class StarterShipCatalog {
         }
         arg = arg.trim();
         return arg.isEmpty() ? null : arg;
+    }
+
+    /** "NGCAddCredits 18000" -> 18000L; null otherwise (comments, other commands). */
+    static Long parseAddCreditsLine(String line) {
+        if (line == null) return null;
+        String s = line.trim();
+        if (s.isEmpty() || s.startsWith("#")) return null;
+        Matcher m = ADD_CREDITS.matcher(s);
+        if (!m.matches()) return null;
+        try {
+            return Long.valueOf(Long.parseLong(m.group(1)));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** Formats a concise player-facing title from a rules.csv starter label. */
+    public static String formatShortTitle(String rawLabel, String optionId) {
+        String s = rawLabel == null ? "" : rawLabel.trim();
+        if (s.isEmpty()) return optionId == null || optionId.isEmpty() ? "Starter Fleet" : optionId;
+        String tag = "";
+        int openParen = s.lastIndexOf('(');
+        int closeParen = s.lastIndexOf(')');
+        if (openParen >= 0 && closeParen > openParen && closeParen == s.length() - 1) {
+            String inner = s.substring(openParen + 1, closeParen).trim();
+            if (!inner.isEmpty() && inner.length() <= 28) {
+                tag = " (" + capitalizeFirst(inner) + ")";
+            }
+            s = s.substring(0, openParen).trim();
+        }
+        int cut = -1;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == ',' || ch == '.') { cut = i; break; }
+        }
+        String head = cut > 0 ? s.substring(0, cut).trim() : s;
+        String low = head.toLowerCase(Locale.ROOT);
+        if (low.startsWith("an ")) head = head.substring(3).trim();
+        else if (low.startsWith("a ")) head = head.substring(2).trim();
+        if (head.isEmpty()) head = s;
+        return capitalizeFirst(head) + tag;
+    }
+
+    private static String capitalizeFirst(String s) {
+        if (s == null || s.isEmpty()) return "";
+        return Character.toUpperCase(s.charAt(0)) + s.substring(1);
+    }
+
+    /** Concise player-facing ship summary for a preset's ship list. */
+    public static String formatShipSummary(List<String> variantIds) {
+        if (variantIds == null || variantIds.isEmpty()) return FALLBACK_DISPLAY_NAME;
+        String flag = variantIds.get(0);
+        String name = displayNameForVariant(flag);
+        if (name == null || name.isEmpty()) name = humanizeVariantId(flag);
+        if (variantIds.size() == 1) return name;
+        int escorts = variantIds.size() - 1;
+        return name + " + " + escorts + (escorts == 1 ? " escort" : " escorts");
+    }
+
+    /** Headless-safe readable hull name from a variant id (e.g. "apogee_Starting" -> "Apogee"). */
+    static String humanizeVariantId(String variantId) {
+        if (variantId == null || variantId.trim().isEmpty()) return "Starter Ship";
+        String s = variantId.trim();
+        int u = s.indexOf('_');
+        String base = u > 0 ? s.substring(0, u) : s;
+        return capitalizeFirst(base);
+    }
+
+    /** Fallback preset used only when rules.csv cannot be read or yields no valid presets. */
+    public static StarterShip fallbackPreset() {
+        return new StarterShip("ngcWolf", "A bounty hunter, commanding a Wolf-class frigate", 0,
+                Collections.singletonList(FALLBACK_VARIANT), DEFAULT_BASE_CREDITS);
+    }
+
+    /** Discovered starter presets from rules.csv, or a clean single-ship Wolf fallback if unavailable. */
+    public static List<StarterShip> discoverOrFallback() {
+        List<StarterShip> found = discover();
+        if (found != null && !found.isEmpty()) return found;
+        return Collections.singletonList(fallbackPreset());
+    }
+
+    /** Resolves a preset by optionId, falling back to the first preset in the list. */
+    public static StarterShip findPreset(List<StarterShip> presets, String optionId) {
+        if (presets == null || presets.isEmpty()) return null;
+        if (optionId != null && !optionId.trim().isEmpty()) {
+            String want = optionId.trim();
+            for (StarterShip s : presets) {
+                if (s != null && want.equalsIgnoreCase(s.optionId)) return s;
+            }
+        }
+        return presets.get(0);
     }
 
     private static String unquote(String s) {

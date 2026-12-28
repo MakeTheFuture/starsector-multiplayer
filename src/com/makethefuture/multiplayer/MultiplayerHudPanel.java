@@ -412,8 +412,8 @@ public final class MultiplayerHudPanel {
         float width(String text);
     }
 
-    /** Horizontal slack added to each text column beyond its widest header/cell text. */
-    public static final float COL_TEXT_PAD = 16f;
+    /** Horizontal slack added to each text column beyond its widest header/cell text (covers TooltipMakerAPI internal wrap margin at 100-150% UI scale). */
+    public static final float COL_TEXT_PAD = 20f;
     /** Gap between the last column and the minimize button, plus the button's right margin. */
     private static final float PANEL_RIGHT_CHROME = 10f + 20f + 12f;
 
@@ -484,14 +484,14 @@ public final class MultiplayerHudPanel {
                 if (showLatency) ping = Math.max(ping, measure(tw, clip(compactPing(r.latencyLine), 7)));
             }
         }
-        float wPlayer = clamp(player + COL_TEXT_PAD, 70f, 250f);
-        float wStatus = clamp(status + COL_TEXT_PAD, 56f, 150f);
-        float wLoc = clamp(loc + COL_TEXT_PAD, 56f, 210f);
-        float wDist = clamp(dist + COL_TEXT_PAD, 40f, 90f);
-        float wCred = clamp(cred + COL_TEXT_PAD, 30f, 70f);
-        float wSup = clamp(sup + COL_TEXT_PAD + 16f, 72f, 130f);
-        float wShip = clamp(ship + COL_TEXT_PAD, 32f, 48f);
-        float wPing = showLatency ? clamp(ping + COL_TEXT_PAD, 36f, 70f) : 0f;
+        float wPlayer = clamp(player + COL_TEXT_PAD, 76f, 260f);
+        float wStatus = clamp(status + COL_TEXT_PAD, 66f, 160f);
+        float wLoc = clamp(loc + COL_TEXT_PAD, 64f, 210f);
+        float wDist = clamp(dist + COL_TEXT_PAD, 56f, 100f);
+        float wCred = clamp(cred + COL_TEXT_PAD, 42f, 80f);
+        float wSup = clamp(sup + COL_TEXT_PAD + 16f, 84f, 145f);
+        float wShip = clamp(ship + COL_TEXT_PAD, 36f, 54f);
+        float wPing = showLatency ? clamp(ping + COL_TEXT_PAD, 48f, 80f) : 0f;
 
         float chrome = 14f + PANEL_RIGHT_CHROME + TIME_ICON_W * 2f;
         float fixed = wDist + wCred + wSup + wShip + wPing;
@@ -522,6 +522,23 @@ public final class MultiplayerHudPanel {
             lay = new ColumnLayout(showLatency, wPlayer + (lay.wPlayer - wPlayer) + (summary - have), wStatus, wLoc, wDist, wCred, wSup, wShip, wPing);
         }
         return lay;
+    }
+
+    /**
+     * Pure: returns true when updated row values require any column or the overall panel to be wider
+     * than the currently built ColumnLayout, so the HUD rebuilds instead of wrapping text in place.
+     */
+    public static boolean layoutNeedsRebuild(ColumnLayout built, ColumnLayout needed) {
+        if (built == null || needed == null) return true;
+        return needed.wPlayer > built.wPlayer + 0.5f
+                || needed.wStatus > built.wStatus + 0.5f
+                || needed.wLoc > built.wLoc + 0.5f
+                || needed.wDist > built.wDist + 0.5f
+                || needed.wCred > built.wCred + 0.5f
+                || needed.wSup > built.wSup + 0.5f
+                || needed.wShip > built.wShip + 0.5f
+                || needed.wPing > built.wPing + 0.5f
+                || contentPanelWidth(needed) > contentPanelWidth(built) + 0.5f;
     }
 
     /** Panel bounds using the dynamic content-sized width for the given rows. */
@@ -1171,8 +1188,10 @@ public final class MultiplayerHudPanel {
             String sig = signatureOf(rows, cfg.isShowConnectionQuality());
             float sw = Global.getSettings().getScreenWidth();
             float sh = Global.getSettings().getScreenHeight();
+            ColumnLayout neededLayout = computeContentColumnLayout(rows, cfg.isShowConnectionQuality(), sw, hudFontMeasurer());
             if (panel == null || hudBg == null || !sig.equals(lastSignature)
-                    || sw != builtScreenW || sh != builtScreenH) {
+                    || sw != builtScreenW || sh != builtScreenH
+                    || layoutNeedsRebuild(currentLayout, neededLayout)) {
                 rebuildPanel(screen, rows, cfg.isShowConnectionQuality(), sig);
             } else {
                 updatePanel(rows, cfg.isShowConnectionQuality());
@@ -1846,10 +1865,10 @@ public final class MultiplayerHudPanel {
             addCellWithTooltip(p, lay.xPlayer + nameIndent, y, nameW, ROW_HEIGHT, fitText(rowNameText(r), nameW - 4f, tw), rowNameColor(r), Fonts.DEFAULT_SMALL, nameTip);
             addCellWithTooltip(p, lay.xStatus, y, lay.wStatus, ROW_HEIGHT, fitText(clip(statusText, 12), lay.wStatus - 4f, tw), displayStatusColor(r), Fonts.DEFAULT_SMALL, rowTip);
             addCell(p, lay.xLoc, y, lay.wLoc, ROW_HEIGHT, fitText(clip(locText, 12), lay.wLoc - 4f, tw), locationColor(r.isAuthority), Fonts.DEFAULT_SMALL);
-            addCell(p, lay.xDist, y, lay.wDist, ROW_HEIGHT, fitText(clip(distText, 8), lay.wDist - 2f, tw), DIST_COLOR, Fonts.DEFAULT_SMALL);
-            addCell(p, lay.xCred, y, lay.wCred, ROW_HEIGHT, fitText(clip(credText, 6), lay.wCred - 2f, tw), GOLD_CREDITS, Fonts.DEFAULT_SMALL);
-            addCell(p, lay.xSup, y, lay.wSup, ROW_HEIGHT, fitText(clip(formatSuppliesCell(r), 14), lay.wSup - 2f, tw), suppliesColor(r), Fonts.DEFAULT_SMALL);
-            addCenteredCell(p, lay.xShip, y, lay.wShip, ROW_HEIGHT, fitText(clip(shipText, 3), lay.wShip - 2f, tw), SHIPS_COLOR, Fonts.DEFAULT_SMALL);
+            addCell(p, lay.xDist, y, lay.wDist, ROW_HEIGHT, fitText(clip(distText, 8), lay.wDist - 8f, tw), DIST_COLOR, Fonts.DEFAULT_SMALL);
+            addCell(p, lay.xCred, y, lay.wCred, ROW_HEIGHT, fitText(clip(credText, 6), lay.wCred - 8f, tw), GOLD_CREDITS, Fonts.DEFAULT_SMALL);
+            addCell(p, lay.xSup, y, lay.wSup, ROW_HEIGHT, fitText(clip(formatSuppliesCell(r), 14), lay.wSup - 8f, tw), suppliesColor(r), Fonts.DEFAULT_SMALL);
+            addCenteredCell(p, lay.xShip, y, lay.wShip, ROW_HEIGHT, fitText(clip(shipText, 3), lay.wShip - 6f, tw), SHIPS_COLOR, Fonts.DEFAULT_SMALL);
             if (showLatency) {
                 MultiplayerHelperClient.Status hst = null;
                 try {

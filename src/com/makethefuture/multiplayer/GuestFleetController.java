@@ -273,30 +273,119 @@ public final class GuestFleetController {
         }
     }
 
-    /** Start fresh: one starter frigate (the first starter ship offered by the new-game rules) with some supplies, fuel, crew and credits. */
+    /** Dynamically sized starting cargo for a fresh starter preset fleet. */
+    public static final class FreshCargo {
+        public final float fuel;
+        public final float supplies;
+        public final int crew;
+        public FreshCargo(float fuel, float supplies, int crew) {
+            this.fuel = fuel;
+            this.supplies = supplies;
+            this.crew = crew;
+        }
+    }
+
+    /**
+     * Pure: computes starting fuel, supplies, and crew proportional to the spawned starter fleet's
+     * actual fuel/cargo/crew capacities and minimum crew requirement.
+     */
+    public static FreshCargo computeFreshCargo(float maxFuel, float maxCargo, float minCrew, float maxCrew, int shipCount) {
+        int ships = Math.max(1, shipCount);
+        float fuel;
+        if (maxFuel > 0f) {
+            float targetFuel = Math.round(maxFuel * 0.70f);
+            float floorFuel = Math.min(maxFuel, 20f);
+            fuel = Math.max(floorFuel, Math.min(maxFuel, targetFuel));
+        } else {
+            fuel = FRESH_FUEL;
+        }
+
+        float supplies;
+        if (maxCargo > 0f) {
+            float desiredSup = Math.max(30f, ships * 25f);
+            float capSup = Math.max(Math.min(maxCargo, 20f), maxCargo * 0.45f);
+            float targetSup = Math.round(Math.min(desiredSup, capSup));
+            float floorSup = Math.min(maxCargo, 20f);
+            supplies = Math.max(floorSup, Math.min(maxCargo, targetSup));
+        } else {
+            supplies = FRESH_SUPPLIES;
+        }
+
+        int crew;
+        if (minCrew > 0f || maxCrew > 0f) {
+            int minReq = (int) Math.ceil(Math.max(0f, minCrew));
+            int desiredCrew = Math.max(minReq, Math.round(minCrew * 1.15f + 5f));
+            if (maxCrew > 0f) {
+                int maxCap = (int) Math.floor(maxCrew);
+                if (maxCap < minReq) {
+                    crew = Math.max(0, maxCap);
+                } else {
+                    crew = Math.max(minReq, Math.min(maxCap, desiredCrew));
+                }
+            } else {
+                crew = Math.max(15, desiredCrew);
+            }
+        } else {
+            crew = FRESH_CREW;
+        }
+        return new FreshCargo(fuel, supplies, crew);
+    }
+
+    /** Start fresh using the default starter preset from rules.csv. */
     public static boolean startFresh() {
+        return startFresh("");
+    }
+
+    /**
+     * Start fresh using the selected starter preset (full ship list, exact starting credits from rules.csv,
+     * and fuel/supplies/crew dynamically sized to the preset fleet's capacities).
+     */
+    public static boolean startFresh(String presetOptionId) {
         CampaignFleetAPI f = player();
         if (f == null) return false;
         try {
-            String starter = StarterShipCatalog.defaultStarterVariant();
-            FleetMemberAPI m = PlayerGoods.createShip(starter, "", "");
-            if (m == null && !StarterShipCatalog.FALLBACK_VARIANT.equals(starter)) {
-                m = PlayerGoods.createShip(StarterShipCatalog.FALLBACK_VARIANT, "wolf", "");
+            StarterShipCatalog.StarterShip preset = StarterShipCatalog.findPreset(
+                    StarterShipCatalog.discoverOrFallback(), presetOptionId);
+            List<FleetMemberAPI> built = new ArrayList<FleetMemberAPI>();
+            if (preset != null) {
+                for (String v : preset.variantIds) {
+                    FleetMemberAPI m = PlayerGoods.createShip(v, "", "");
+                    if (m != null) built.add(m);
+                }
             }
-            if (m == null) m = PlayerGoods.createShip("wolf_Assault", "wolf", "");
-            if (m == null) return false;
+            if (built.isEmpty()) {
+                String starter = StarterShipCatalog.defaultStarterVariant();
+                FleetMemberAPI m = PlayerGoods.createShip(starter, "", "");
+                if (m == null && !StarterShipCatalog.FALLBACK_VARIANT.equals(starter)) {
+                    m = PlayerGoods.createShip(StarterShipCatalog.FALLBACK_VARIANT, "wolf", "");
+                }
+                if (m == null) m = PlayerGoods.createShip("wolf_Assault", "wolf", "");
+                if (m == null) return false;
+                built.add(m);
+            }
             for (FleetMemberAPI old : f.getFleetData().getMembersListCopy()) f.getFleetData().removeFleetMember(old);
-            f.getFleetData().addFleetMember(m);
-            f.getFleetData().setFlagship(m);
+            for (FleetMemberAPI m : built) f.getFleetData().addFleetMember(m);
+            f.getFleetData().setFlagship(built.get(0));
             f.getFleetData().ensureHasFlagship();
+            try { f.forceSync(); } catch (RuntimeException ignored) {}
             CargoAPI c = f.getCargo();
+            long credits = preset != null ? preset.startingCredits : StarterShipCatalog.DEFAULT_BASE_CREDITS;
+            FreshCargo fc = computeFreshCargo(
+                    c == null ? 0f : c.getMaxFuel(),
+                    c == null ? 0f : c.getMaxCapacity(),
+                    f.getFleetData().getMinCrew(),
+                    c == null ? 0f : c.getMaxPersonnel(),
+                    built.size());
             if (c != null) {
                 c.clear();
-                c.getCredits().set((float) FRESH_CREDITS);
-                c.addSupplies(FRESH_SUPPLIES);
-                c.addFuel(FRESH_FUEL);
-                c.addCrew(FRESH_CREW);
+                c.getCredits().set((float) credits);
+                c.addSupplies(fc.supplies);
+                c.addFuel(fc.fuel);
+                c.addCrew(fc.crew);
             }
+            log.info("Multiplayer: started fresh fleet | preset=" + (preset == null ? "fallback" : preset.optionId)
+                    + " ships=" + built.size() + " credits=" + credits
+                    + " fuel=" + Math.round(fc.fuel) + " supplies=" + Math.round(fc.supplies) + " crew=" + fc.crew);
             return true;
         } catch (RuntimeException e) {
             log.warn("Multiplayer: could not start a fresh Guest fleet", e);
@@ -334,9 +423,13 @@ public final class GuestFleetController {
     }
 
     public synchronized void chooseStartFresh() {
+        chooseStartFresh("");
+    }
+
+    public synchronized void chooseStartFresh(String presetOptionId) {
         if (stage != Stage.CHOOSING) return;
-        boolean ok = startFresh();
-        notes.add(ok ? "You started fresh with a small new fleet." : "Could not start a fresh fleet, so you keep the current fleet.");
+        boolean ok = startFresh(presetOptionId);
+        notes.add(ok ? "You started fresh with your chosen starter fleet." : "Could not start a fresh fleet, so you keep the current fleet.");
         finishSetup();
     }
 
@@ -645,7 +738,7 @@ public final class GuestFleetController {
                     String pre = MultiplayerConfig.get().guestStartChoice;
                     String preSave = MultiplayerConfig.get().guestImportSave;
                     if ("fresh".equalsIgnoreCase(pre)) {
-                        chooseStartFresh();
+                        chooseStartFresh(MultiplayerConfig.get().guestStarterPreset);
                     } else if ("clone".equalsIgnoreCase(pre)) {
                         chooseCloneHost();
                     } else if ("import".equalsIgnoreCase(pre) && preSave != null && !preSave.trim().isEmpty()) {

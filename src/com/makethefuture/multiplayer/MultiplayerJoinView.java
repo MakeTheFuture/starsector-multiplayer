@@ -32,9 +32,10 @@ public final class MultiplayerJoinView {
     static final String BTN_FLEET_CLONE = "fleet_clone";
     static final String BTN_FLEET_FRESH = "fleet_fresh";
     static final String BTN_FLEET_IMPORT = "fleet_import";
-    static final String BTN_FLEET_IMPORT_CYCLE = "fleet_import_cycle";
     static final String BTN_CANCEL_JOIN = "cancel_join";
     static final String LOBBY_PREFIX = "lobby:";
+    static final String PRESET_PREFIX = "starter_preset:";
+    static final String IMPORT_SAVE_PREFIX = "import_save:";
 
     static final class JoinFields {
         TextFieldAPI searchField;
@@ -337,12 +338,29 @@ public final class MultiplayerJoinView {
         return out;
     }
 
+    /** Pure: starting-fleet scrollable list inner row width leaving clean scrollbar gutter. */
+    public static float startingFleetListRowWidth(float boxWidth) {
+        return Math.max(120f, boxWidth - 34f);
+    }
+
     /** View 2: Choose How to Play (Ride-Along vs Own Fleet cards + Own Fleet options). */
     static void buildChoosePlayMode(CustomPanelAPI body, float w, float h,
                                     String roomDisplayName,
                                     String joinFleetChoice,
                                     String joinImportSave,
                                     List<MultiplayerHelperClient.Save> saves) {
+        buildChoosePlayMode(body, w, h, roomDisplayName, joinFleetChoice, joinImportSave, saves,
+                "", StarterShipCatalog.discoverOrFallback());
+    }
+
+    /** View 2: Choose How to Play with explicit starter preset selection and preset list. */
+    static void buildChoosePlayMode(CustomPanelAPI body, float w, float h,
+                                    String roomDisplayName,
+                                    String joinFleetChoice,
+                                    String joinImportSave,
+                                    List<MultiplayerHelperClient.Save> saves,
+                                    String joinStarterPreset,
+                                    List<StarterShipCatalog.StarterShip> starterPresets) {
         boolean isRide = com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equals(joinFleetChoice);
         boolean isSpectate = com.makethefuture.multiplayer.net.RiderProtocol.isSpectatorMode(joinFleetChoice);
         boolean isOwn = !isRide && !isSpectate;
@@ -402,7 +420,9 @@ public final class MultiplayerJoinView {
             float optY = cardY + cardH + 14f;
             float optH = Math.max(120f, h - optY);
             CustomPanelAPI optPane = MultiplayerMenuShared.createInnerPane(body, 0f, optY, w, optH, false);
-            TooltipMakerAPI ft = optPane.createUIElement(w - 24f, optH - 20f, false);
+
+            float topH = 66f;
+            TooltipMakerAPI ft = optPane.createUIElement(w - 24f, topH, false);
             ft.setParaFont(Fonts.ORBITRON_16);
             ft.addPara("Starting Fleet", MpUiPrimitives.safeBrightPlayerColor(), 0f);
             ft.setParaFont(Fonts.DEFAULT_SMALL);
@@ -424,21 +444,73 @@ public final class MultiplayerJoinView {
             TooltipMakerAPI b3 = row.createUIElement(bw, 30f, false);
             MultiplayerMenuShared.vanillaBtn(b3, "Saved fleet", BTN_FLEET_IMPORT, bw, 28f, 0f, CutStyle.ALL, isImport, false);
             row.addUIElement(b3).inTL((bw + 10f) * 2f, 0f);
-            ft.addCustom(row, 10f);
+            ft.addCustom(row, 8f);
+            optPane.addUIElement(ft).inTL(12f, 10f);
+
+            float contentY = 80f;
+            float contentH = Math.max(48f, optH - contentY - 10f);
+            float rowW = startingFleetListRowWidth(w);
 
             if (isClone) {
-                ft.addPara("Start with a copy of the Host's current fleet so you match their strength immediately.", MultiplayerMenuShared.SUB_TEXT, 8f);
+                TooltipMakerAPI ct = optPane.createUIElement(w - 24f, contentH, false);
+                ct.addPara("Start with a copy of the Host's current fleet so you match their strength immediately.", MultiplayerMenuShared.SUB_TEXT, 4f);
+                optPane.addUIElement(ct).inTL(12f, contentY);
             } else if (isFresh) {
-                ft.addPara("Start with a fresh starter ship and build your fleet from scratch.", MultiplayerMenuShared.SUB_TEXT, 8f);
-            } else if (isImport) {
-                String saveLabel = (joinImportSave == null || joinImportSave.isEmpty())
-                        ? "No local save selected" : MultiplayerMenuUI.saveDisplayName(joinImportSave);
-                ft.addPara("Bring your fleet from local save: " + saveLabel, MultiplayerMenuShared.SUB_TEXT, 8f);
-                if (saves != null && !saves.isEmpty()) {
-                    MultiplayerMenuShared.vanillaBtn(ft, "Choose Different Save", BTN_FLEET_IMPORT_CYCLE, 200f, 26f, 6f, CutStyle.ALL, false, false);
+                List<StarterShipCatalog.StarterShip> presets = (starterPresets != null && !starterPresets.isEmpty())
+                        ? starterPresets : StarterShipCatalog.discoverOrFallback();
+                StarterShipCatalog.StarterShip resolved = StarterShipCatalog.findPreset(presets, joinStarterPreset);
+                String activeId = resolved != null ? resolved.optionId : "";
+
+                TooltipMakerAPI list = optPane.createUIElement(w - 20f, contentH, true);
+                float pRowH = 52f;
+                for (StarterShipCatalog.StarterShip p : presets) {
+                    if (p == null) continue;
+                    boolean sel = p.optionId.equalsIgnoreCase(activeId);
+                    CustomPanelAPI pRow = MultiplayerMenuShared.createForwardingCustom(rowW, pRowH);
+                    CustomPanelAPI pBox = MultiplayerMenuShared.createInnerPane(pRow, 0f, 0f, rowW, pRowH, sel);
+                    MultiplayerMenuShared.addRowHitArea(pBox, PRESET_PREFIX + p.optionId, rowW, pRowH, sel);
+                    TooltipMakerAPI pt = pBox.createUIElement(Math.max(80f, rowW - 24f), pRowH - 8f, false);
+                    String titleLine = p.shortTitle() + "  -  " + p.shipSummary();
+                    pt.addPara(titleLine, sel ? MpUiPrimitives.safeBrightPlayerColor() : Misc.getTextColor(), 3f);
+                    int shipCount = p.variantIds.size();
+                    String detailLine = p.creditsText() + "  -  " + shipCount + (shipCount == 1 ? " ship" : " ships");
+                    pt.addPara(detailLine, MultiplayerMenuShared.SUB_TEXT, 3f);
+                    pBox.addUIElement(pt).inTL(12f, 4f);
+                    list.addCustom(pRow, 5f);
                 }
+                optPane.addUIElement(list).inTL(12f, contentY);
+            } else if (isImport) {
+                TooltipMakerAPI list = optPane.createUIElement(w - 20f, contentH, true);
+                float sRowH = 54f;
+                if (saves != null && !saves.isEmpty()) {
+                    for (MultiplayerHelperClient.Save s : saves) {
+                        if (s == null) continue;
+                        boolean sel = s.name.equals(joinImportSave);
+                        CustomPanelAPI sRow = MultiplayerMenuShared.createForwardingCustom(rowW, sRowH);
+                        CustomPanelAPI sBox = MultiplayerMenuShared.createInnerPane(sRow, 0f, 0f, rowW, sRowH, sel);
+                        MultiplayerMenuShared.addRowHitArea(sBox, IMPORT_SAVE_PREFIX + s.name, rowW, sRowH, sel);
+                        MultiplayerMenuShared.addPortraitOrEmblem(sBox, s.portrait, 10f, 8f, 38f);
+                        TooltipMakerAPI saveText = sBox.createUIElement(Math.max(80f, rowW - 72f), sRowH - 8f, false);
+                        saveText.addPara(MultiplayerMenuUI.captainOf(s), sel ? MpUiPrimitives.safeBrightPlayerColor() : Misc.getTextColor(), 3f);
+                        String cycle = MultiplayerMenuUI.shortCycleText(s.gameDateTimestamp);
+                        String when = MultiplayerMenuUI.savedAtText(s);
+                        String sub = cycle + (when.isEmpty() ? "" : (" - Saved " + when)) + " - " + MultiplayerMenuUI.sizeText(s.sizeBytes);
+                        saveText.addPara(sub, MultiplayerMenuShared.SUB_TEXT, 3f);
+                        sBox.addUIElement(saveText).inTL(58f, 4f);
+                        list.addCustom(sRow, 5f);
+                    }
+                } else {
+                    CustomPanelAPI emptyWrap = MultiplayerMenuShared.createForwardingCustom(rowW, 64f);
+                    CustomPanelAPI emptyBox = MultiplayerMenuShared.createInnerPane(emptyWrap, 0f, 0f, rowW, 60f, false);
+                    TooltipMakerAPI et = emptyBox.createUIElement(Math.max(80f, rowW - 24f), 50f, false);
+                    et.addPara("Saved Campaigns", MultiplayerMenuShared.COL_HEAD_TEXT, 4f);
+                    et.addPara("No local saves were found yet. Save a campaign in Starsector to bring its fleet here.",
+                            Misc.getGrayColor(), 4f);
+                    emptyBox.addUIElement(et).inTL(12f, 4f);
+                    list.addCustom(emptyWrap, 6f);
+                }
+                optPane.addUIElement(list).inTL(12f, contentY);
             }
-            optPane.addUIElement(ft).inTL(12f, 10f);
         }
     }
 

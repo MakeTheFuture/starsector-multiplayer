@@ -91,6 +91,7 @@ public final class PlayerProfileConfig {
     public static final int MAX_PORTRAIT_PATH_CHARS = 192;
 
     private static boolean loaded;
+    private static int loadedPort = -1;
     private static Profile current;
     private static volatile List<String> cachedCatalog;
     private static volatile Set<String> cachedAllowed;
@@ -271,42 +272,86 @@ public final class PlayerProfileConfig {
         return list.get(((i + delta) % n + n) % n);
     }
 
-    /** Returns the saved profile, or null when this player has not saved one yet. */
+    /** Pure: returns the saves/common/ profile filename for the given helper port. */
+    public static String profileFileForPort(int port) {
+        if (port <= 0 || port == MultiplayerHelperClient.DEFAULT_PORT) return FILE;
+        return "multiplayer_profile_" + port + ".json";
+    }
+
+    private static int activeHelperPort() {
+        try {
+            int port = MultiplayerHelperClient.activePort();
+            return port > 0 ? port : MultiplayerHelperClient.DEFAULT_PORT;
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: could not read active helper port for profile; using default port", e);
+            return MultiplayerHelperClient.DEFAULT_PORT;
+        }
+    }
+
+    private static Profile readProfileFile(SettingsAPI s, String fileName) {
+        if (s == null || fileName == null || !s.fileExistsInCommon(fileName)) return null;
+        try {
+            JSONObject o = s.readJSONFromCommon(fileName, false);
+            if (o == null || o.length() == 0) return null;
+            Object n = o.opt("displayName");
+            Object p = o.opt("portraitPath");
+            return new Profile(
+                    sanitizeDisplayName(n instanceof String ? (String) n : "", localCaptainName(), null),
+                    safePortrait(p instanceof String ? (String) p : null));
+        } catch (Exception e) {
+            log.warn("Multiplayer: could not read player profile " + fileName + "; using default profile");
+            return null;
+        }
+    }
+
+    /** Returns the saved profile for the active helper port, reloading automatically if the claimed port changed. */
     public static synchronized Profile get() {
-        if (!loaded) return load();
+        int port = activeHelperPort();
+        if (!loaded || loadedPort != port) return loadForPort(port);
         return current;
     }
 
     public static synchronized Profile load() {
+        return loadForPort(activeHelperPort());
+    }
+
+    /** Loads the profile for a specific helper port, falling back to multiplayer_profile.json when port-specific storage does not exist yet. */
+    public static synchronized Profile loadForPort(int port) {
         loaded = true;
+        loadedPort = port;
         current = null;
         try {
             SettingsAPI s = Global.getSettings();
-            if (s == null || !s.fileExistsInCommon(FILE)) return null;
-            JSONObject o = s.readJSONFromCommon(FILE, false);
-            if (o == null) return null;
-            Object n = o.opt("displayName");
-            Object p = o.opt("portraitPath");
-            current = new Profile(
-                    sanitizeDisplayName(n instanceof String ? (String) n : "", localCaptainName(), null),
-                    safePortrait(p instanceof String ? (String) p : null));
+            if (s == null) return null;
+            String portFile = profileFileForPort(port);
+            Profile loadedProfile = readProfileFile(s, portFile);
+            if (loadedProfile == null && !FILE.equals(portFile)) {
+                loadedProfile = readProfileFile(s, FILE);
+            }
+            current = loadedProfile;
         } catch (Exception e) {
             log.warn("Multiplayer: could not read player profile; using default profile");
         }
         return current;
     }
 
-    /** Saves only the two public profile fields. Returns the saved profile, or the previous one if writing fails. */
+    /** Saves only the two public profile fields for the active helper port. Returns the saved profile, or the previous one if writing fails. */
     public static synchronized Profile save(String displayName, String portraitPath) {
-        Profile previous = get();
+        return saveForPort(activeHelperPort(), displayName, portraitPath);
+    }
+
+    /** Saves only the two public profile fields to the given helper port's profile file. */
+    public static synchronized Profile saveForPort(int port, String displayName, String portraitPath) {
+        Profile previous = loadForPort(port);
         Profile next = new Profile(sanitizeDisplayName(displayName, localCaptainName(), null), safePortrait(HumanPortraitBadgeController.unwrapOriginalPath(portraitPath)));
         try {
             JSONObject o = new JSONObject();
             o.put("displayName", next.displayName);
             o.put("portraitPath", HumanPortraitBadgeController.unwrapOriginalPath(next.portraitPath));
-            Global.getSettings().writeTextFileToCommon(FILE, o.toString(2));
+            Global.getSettings().writeTextFileToCommon(profileFileForPort(port), o.toString(2));
             current = next;
             loaded = true;
+            loadedPort = port;
             return next;
         } catch (Exception e) {
             log.warn("Multiplayer: could not save player profile");
@@ -317,6 +362,7 @@ public final class PlayerProfileConfig {
     /** Drops the in-memory copy and portrait cache so the next read reloads from settings/mods. */
     public static synchronized void reset() {
         loaded = false;
+        loadedPort = -1;
         current = null;
         cachedCatalog = null;
         cachedAllowed = null;

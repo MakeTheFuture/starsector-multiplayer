@@ -19,6 +19,7 @@ import com.fs.starfarer.api.combat.EngagementResultAPI;
 import com.fs.starfarer.api.fleet.CrewCompositionAPI;
 import com.fs.starfarer.api.fleet.FleetMemberAPI;
 import com.fs.starfarer.api.impl.campaign.FleetEncounterContext;
+import com.fs.starfarer.api.util.Misc;
 
 /**
  * Lightweight dialog that hosts a live Multiplayer battle (PvP or co-op join).
@@ -35,11 +36,84 @@ import com.fs.starfarer.api.impl.campaign.FleetEncounterContext;
 public final class LiveBattleDialogPlugin implements InteractionDialogPlugin {
     private static final Logger log = Global.getLogger(LiveBattleDialogPlugin.class);
 
+    static final String OPT_CONTINUE = "mp_pvp_summary_continue";
+
     private final BattleCreationContext ctx;
     private final boolean pvp;
     private final CampaignFleetAPI foe; // nplayer-ok: the single temporary opponent fleet of this 1v1 live battle dialog
     private InteractionDialogAPI dialog;
     private boolean started = false;
+    private boolean showingSummary = false;
+
+    /** Pure summary model for the PvP post-battle screen. */
+    public static final class PvpBattleSummary {
+        public final String headline;
+        public final String ownLine;
+        public final String foeLine;
+        public final String simulatedNote;
+
+        public PvpBattleSummary(String headline, String ownLine, String foeLine, String simulatedNote) {
+            this.headline = headline;
+            this.ownLine = ownLine;
+            this.foeLine = foeLine;
+            this.simulatedNote = simulatedNote;
+        }
+    }
+
+    /** Pure: determines whether an Own-Fleet co-op joiner exited early while allies/enemies are still fighting. */
+    public static boolean isEarlyCoopWithdrawal(boolean pvp, boolean coopBattleStillOngoing,
+                                                int ownRetreated, int foeSurviving) {
+        if (pvp) return false;
+        return coopBattleStillOngoing || (ownRetreated > 0 && foeSurviving > 0);
+    }
+
+    /** Pure: formats the post-battle outcome headline and casualty summary lines for PvP or Own-Fleet co-op joiners. */
+    public static PvpBattleSummary formatBattleSummary(boolean pvp,
+                                                       Boolean playerWon,
+                                                       boolean simulatedPvp,
+                                                       boolean withdrewEarly,
+                                                       int ownSurviving, int ownRetreated,
+                                                       int ownDisabled, int ownDestroyed, int ownCrewLost,
+                                                       String foeName, int foeSurviving, int foeDisabled, int foeDestroyed) {
+        boolean sim = pvp && simulatedPvp;
+        String headline;
+        if (!pvp && withdrewEarly) {
+            headline = "Withdrew from Battle";
+        } else if (Boolean.TRUE.equals(playerWon)) {
+            headline = pvp ? (sim ? "Simulated PvP Victory" : "PvP Victory") : "Victory";
+        } else if (Boolean.FALSE.equals(playerWon)) {
+            headline = pvp ? (sim ? "Simulated PvP Defeat" : "PvP Defeat") : "Defeat";
+        } else {
+            headline = pvp ? (sim ? "Simulated PvP Battle Complete" : "PvP Battle Complete") : "Battle Complete";
+        }
+        String retreatedPart = ownRetreated > 0 ? (" (" + ownRetreated + " retreated)") : "";
+        String ownLine = "Your fleet: " + Math.max(0, ownSurviving) + " surviving" + retreatedPart + ", "
+                + Math.max(0, ownDisabled) + " disabled, " + Math.max(0, ownDestroyed) + " destroyed"
+                + (!sim && ownCrewLost > 0 ? (" (" + ownCrewLost + " crew lost)") : "") + ".";
+        String defaultFoe = pvp ? "Opponent fleet" : "Enemy fleet";
+        String opp = (foeName == null || foeName.trim().isEmpty()) ? defaultFoe : foeName.trim();
+        String foeLine = opp + ": " + Math.max(0, foeSurviving) + " surviving, "
+                + Math.max(0, foeDisabled) + " disabled, " + Math.max(0, foeDestroyed) + " destroyed.";
+        String extraNote;
+        if (sim) {
+            extraNote = "Simulated PvP: your fleet, crew, and combat readiness will be restored when you continue.";
+        } else if (!pvp && withdrewEarly) {
+            extraNote = "Your teammates can continue the battle without interruption.";
+        } else {
+            extraNote = "";
+        }
+        return new PvpBattleSummary(headline, ownLine, foeLine, extraNote);
+    }
+
+    /** Pure: formats the PvP post-battle outcome headline and casualty summary lines. */
+    public static PvpBattleSummary formatPvpSummary(Boolean playerWon,
+                                                    boolean simulatedPvp,
+                                                    int ownSurviving, int ownDisabled, int ownDestroyed, int ownCrewLost,
+                                                    String foeName, int foeSurviving, int foeDisabled, int foeDestroyed) {
+        return formatBattleSummary(true, playerWon, simulatedPvp, false,
+                ownSurviving, 0, ownDisabled, ownDestroyed, ownCrewLost,
+                foeName, foeSurviving, foeDisabled, foeDestroyed);
+    }
 
     public LiveBattleDialogPlugin(BattleCreationContext ctx, boolean pvp, CampaignFleetAPI foe) {
         this.ctx = ctx;
@@ -62,13 +136,20 @@ public final class LiveBattleDialogPlugin implements InteractionDialogPlugin {
         }
     }
 
-    public void optionSelected(String optionText, Object optionData) {}
+    public void optionSelected(String optionText, Object optionData) {
+        if (showingSummary && OPT_CONTINUE.equals(optionData) && dialog != null) {
+            showingSummary = false;
+            dialog.dismiss();
+        }
+    }
+
     public void optionMousedOver(String optionText, Object optionData) {}
     public void advance(float amount) {}
 
     public void backFromEngagement(EngagementResultAPI battleResult) {
+        int crewLost = 0;
         try {
-            applyOwnLosses(battleResult);
+            crewLost = applyOwnLosses(battleResult);
         } catch (RuntimeException e) {
             log.warn("Multiplayer: could not apply own battle losses", e);
         }
@@ -77,14 +158,96 @@ public final class LiveBattleDialogPlugin implements InteractionDialogPlugin {
             // Pursuit, ship recovery and salvage stay on the Host's campaign encounter dialog; the rider only
             // reports its ship state (hull, CR, destroyed) back to the Host.
             log.info("Multiplayer: rider post-battle | pursuit/recovery/salvage deferred to Host; rider dialog dismissed");
+            if (dialog != null) dialog.dismiss();
+            return;
         }
-        if (dialog != null) dialog.dismiss();
+        if (dialog != null) {
+            showBattleSummary(battleResult, crewLost);
+            return;
+        }
     }
 
-    private void applyOwnLosses(EngagementResultAPI result) {
-        if (result == null || Global.getSector() == null) return;
+    private void showBattleSummary(EngagementResultAPI result, int crewLost) {
+        showingSummary = true;
+        LiveCombatController lc = LiveCombatController.get();
+        boolean simulated = pvp && lc.isSimulatedPvp();
+        boolean coopOngoing = !pvp && lc.isCoopBattleStillOngoing();
+        CampaignFleetAPI me = Global.getSector() == null ? null : Global.getSector().getPlayerFleet();
+        Boolean playerWon = null;
+        EngagementResultForFleetAPI ownRes = null;
+        EngagementResultForFleetAPI foeRes = null;
+        if (result != null) {
+            try {
+                boolean won = result.didPlayerWin();
+                playerWon = Boolean.valueOf(won);
+                ownRes = won ? result.getWinnerResult() : result.getLoserResult();
+                foeRes = won ? result.getLoserResult() : result.getWinnerResult();
+            } catch (RuntimeException ignored) {}
+        }
+        int ownDisabled = ownRes != null && ownRes.getDisabled() != null ? ownRes.getDisabled().size() : 0;
+        int ownDestroyed = ownRes != null && ownRes.getDestroyed() != null ? ownRes.getDestroyed().size() : 0;
+        int ownRetreated = ownRes != null && ownRes.getRetreated() != null ? ownRes.getRetreated().size() : 0;
+        int ownSurviving = ownRes != null && ownRes.getDeployed() != null
+                ? Math.max(0, ownRes.getDeployed().size() - ownDisabled - ownDestroyed)
+                : (me != null && me.getFleetData() != null ? me.getFleetData().getNumMembers() : 0);
+        if (ownRes != null && ownRes.getReserves() != null) ownSurviving += ownRes.getReserves().size();
+        ownSurviving += ownRetreated;
+
+        int foeDisabled = foeRes != null && foeRes.getDisabled() != null ? foeRes.getDisabled().size() : 0;
+        int foeDestroyed = foeRes != null && foeRes.getDestroyed() != null ? foeRes.getDestroyed().size() : 0;
+        int foeSurviving = foeRes != null && foeRes.getDeployed() != null
+                ? Math.max(0, foeRes.getDeployed().size() - foeDisabled - foeDestroyed)
+                : (foe != null && foe.getFleetData() != null ? foe.getFleetData().getNumMembers() : 0);
+        if (foeRes != null && foeRes.getReserves() != null) foeSurviving += foeRes.getReserves().size();
+        if (foeRes != null && foeRes.getRetreated() != null) foeSurviving += foeRes.getRetreated().size();
+
+        boolean withdrewEarly = isEarlyCoopWithdrawal(pvp, coopOngoing, ownRetreated, foeSurviving);
+        // Never mark an ongoing co-op battle as finished when a joiner withdraws early; only stop local silent timers.
+        lc.markLocalBattleReturned(pvp || !withdrewEarly);
+
+        String foeName = foe != null && foe.getName() != null && !foe.getName().trim().isEmpty()
+                ? foe.getName().trim() : (pvp ? "Opponent Fleet" : "Enemy Fleet");
+        PvpBattleSummary summary = formatBattleSummary(pvp, playerWon, simulated, withdrewEarly,
+                ownSurviving, ownRetreated, ownDisabled, ownDestroyed, crewLost,
+                foeName, foeSurviving, foeDisabled, foeDestroyed);
+
+        try {
+            if (me != null && foe != null && dialog.getVisualPanel() != null) {
+                dialog.getVisualPanel().showFleetInfo("Your Fleet", me, foeName, foe);
+            }
+        } catch (RuntimeException ignored) {}
+        try {
+            if (dialog.getTextPanel() != null) {
+                dialog.getTextPanel().clear();
+                java.awt.Color headColor = withdrewEarly
+                        ? Misc.getHighlightColor()
+                        : (Boolean.TRUE.equals(playerWon)
+                                ? Misc.getPositiveHighlightColor()
+                                : (Boolean.FALSE.equals(playerWon) ? Misc.getNegativeHighlightColor() : Misc.getHighlightColor()));
+                dialog.getTextPanel().addPara(summary.headline, headColor);
+                dialog.getTextPanel().addPara(summary.ownLine);
+                dialog.getTextPanel().addPara(summary.foeLine);
+                if (!summary.simulatedNote.isEmpty()) {
+                    dialog.getTextPanel().addPara(summary.simulatedNote,
+                            simulated ? Misc.getPositiveHighlightColor() : Misc.getTextColor());
+                }
+            }
+            if (dialog.getOptionPanel() != null) {
+                dialog.getOptionPanel().clearOptions();
+                dialog.getOptionPanel().addOption("Continue", OPT_CONTINUE);
+                dialog.setOptionOnEscape("Continue", OPT_CONTINUE);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: could not display PvP post-battle summary; dismissing dialog", e);
+            showingSummary = false;
+            dialog.dismiss();
+        }
+    }
+
+    private int applyOwnLosses(EngagementResultAPI result) {
+        if (result == null || Global.getSector() == null) return 0;
         CampaignFleetAPI me = Global.getSector().getPlayerFleet();
-        if (me == null || me.getFleetData() == null) return;
+        if (me == null || me.getFleetData() == null) return 0;
         List<FleetMemberAPI> lost = ownLostMembers(me.getFleetData().getMembersListCopy(),
                 lostOf(result.getWinnerResult()), lostOf(result.getLoserResult()));
         int crewLost = applyOwnCrewLosses(result, me, lost);
@@ -93,6 +256,7 @@ public final class LiveBattleDialogPlugin implements InteractionDialogPlugin {
         }
         log.info("Multiplayer: combat backFromEngagement | mode=" + (pvp ? "pvp" : "coop")
                 + " localLosses=" + lost.size() + " crewLosses=" + crewLost);
+        return crewLost;
     }
 
     /**

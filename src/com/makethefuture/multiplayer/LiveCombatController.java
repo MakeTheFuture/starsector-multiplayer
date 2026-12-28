@@ -1504,9 +1504,13 @@ public final class LiveCombatController {
         for (Long ts : lastShipsMsByPeer.values()) {
             if (ts != null && ts.longValue() > newestRemoteShipsMs) newestRemoteShipsMs = ts.longValue();
         }
-        if (phase == Phase.IN_BATTLE && !partnerLeft && now - newestRemoteShipsMs > PARTNER_SILENT_MS) {
-            partnerLeft = true;
-            note("Lost contact with your partner in battle. Your ships are back under your command.");
+        if (now - newestRemoteShipsMs > PARTNER_SILENT_MS) {
+            boolean alreadyFinished = battleId != null && !battleId.isEmpty() && recentlyFinishedBattleIds.contains(battleId);
+            String silentMsg = partnerSilentNotice(isPvp(), phase, partnerLeft, endMessage != null, alreadyFinished);
+            if (!silentMsg.isEmpty()) {
+                partnerLeft = true;
+                note(silentMsg);
+            }
         }
         // Keep re-advertising an active co-op battle while still in it (never after returning to the campaign map).
         if (linked && authority && !isPvp() && battleId != null && out != null
@@ -1549,6 +1553,47 @@ public final class LiveCombatController {
             return;
         }
         reset("");
+    }
+
+    /**
+     * Pure: returns the partner-silent warning text when a live combat peer goes silent mid-battle,
+     * or "" when no warning should be emitted (already ended, already left, or battle concluded).
+     */
+    public static String partnerSilentNotice(boolean pvp, Phase phase, boolean partnerLeft,
+                                             boolean hasEndMessage, boolean battleAlreadyFinished) {
+        if (phase != Phase.IN_BATTLE || partnerLeft || hasEndMessage || battleAlreadyFinished) return "";
+        if (pvp) return "Lost contact with your PvP opponent in battle.";
+        return "Lost contact with your partner in battle. Your ships are back under your command.";
+    }
+
+    /** True when a co-op battle is still actively running (no CB_END received yet). */
+    public synchronized boolean isCoopBattleStillOngoing() {
+        return !isPvp() && phase == Phase.IN_BATTLE && endMessage == null;
+    }
+
+    /** Called when local combat exits back to the post-battle summary dialog so partner-silent timers stop firing. */
+    public synchronized void markLocalBattleReturned() {
+        markLocalBattleReturned(true);
+    }
+
+    /**
+     * Called when local combat exits back to the post-battle summary dialog.
+     * When markBattleFinished is false (e.g. a co-op joiner withdrew early), suppresses local
+     * partner-silent timers without marking the shared battle finished so teammates continue undisturbed.
+     */
+    public synchronized void markLocalBattleReturned(boolean markBattleFinished) {
+        if (markBattleFinished) {
+            if (phase == Phase.IN_BATTLE) {
+                phase = Phase.ENDED;
+                phaseSinceMs = System.currentTimeMillis();
+            }
+            if (battleId != null && !battleId.isEmpty()) {
+                recordFinishedBattle(battleId);
+            }
+        } else {
+            // Suppress local partner-silent warnings while reading the summary screen without ending the battle for allies.
+            partnerLeft = true;
+        }
     }
 
     /** Back to idle after the battle screen closed and results were applied. */

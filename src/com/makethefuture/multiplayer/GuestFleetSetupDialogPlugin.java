@@ -48,12 +48,15 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
     static final String OPT_PREV = "mp_guest_prev";
     static final String OPT_NEXT = "mp_guest_next";
     static final String SAVE_PREFIX = "mp_guest_save:";
+    static final String PRESET_PREFIX = "mp_guest_preset:";
     static final int SAVES_PER_PAGE = 6;
 
     private InteractionDialogAPI dialog;
     private boolean pickingSave = false;
+    private boolean pickingPreset = false;
     private int page = 0;
     private boolean decided = false;
+    private List<StarterShipCatalog.StarterShip> presets = new ArrayList<StarterShipCatalog.StarterShip>();
     private final List<MultiplayerHelperClient.Save> saves = new ArrayList<MultiplayerHelperClient.Save>();
 
     private volatile String importSaveName = "";
@@ -80,6 +83,7 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
 
     private void showMain() {
         pickingSave = false;
+        pickingPreset = false;
         text().clear();
         options().clearOptions();
         text().addPara(welcomeHeading(MultiplayerSession.get().getLobbyName()), Misc.getHighlightColor());
@@ -133,8 +137,26 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
 
     public boolean wasDecided() { return decided; }
 
+    private void showStarterPresets() {
+        pickingPreset = true;
+        pickingSave = false;
+        presets = StarterShipCatalog.discoverOrFallback();
+        text().clear();
+        options().clearOptions();
+        text().addPara(START_FRESH, Misc.getHighlightColor());
+        text().addPara("Pick a starting fleet preset.");
+        for (int i = 0; i < presets.size(); i++) {
+            StarterShipCatalog.StarterShip p = presets.get(i);
+            String label = p.shortTitle() + " - " + p.shipSummary() + " (" + p.creditsText() + ")";
+            options().addOption(label, PRESET_PREFIX + i, p.label);
+        }
+        options().addOption(BACK, OPT_BACK_SAVES);
+        dialog.setOptionOnEscape(BACK, OPT_BACK_SAVES);
+    }
+
     private void showSaves() {
         pickingSave = true;
+        pickingPreset = false;
         text().clear();
         options().clearOptions();
         text().addPara(IMPORT, Misc.getHighlightColor());
@@ -232,9 +254,23 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
         } else if (OPT_BACK_SAVES.equals(id)) {
             showOwnFleet();
         } else if (OPT_FRESH.equals(id)) {
-            decided = true;
-            GuestFleetController.get().chooseStartFresh();
-            dialog.dismiss();
+            List<StarterShipCatalog.StarterShip> found = StarterShipCatalog.discoverOrFallback();
+            if (found.size() > 1) {
+                showStarterPresets();
+            } else {
+                decided = true;
+                GuestFleetController.get().chooseStartFresh(found.isEmpty() ? "" : found.get(0).optionId);
+                dialog.dismiss();
+            }
+        } else if (pickingPreset && id.startsWith(PRESET_PREFIX)) {
+            try {
+                int i = Integer.parseInt(id.substring(PRESET_PREFIX.length()));
+                if (i >= 0 && i < presets.size()) {
+                    decided = true;
+                    GuestFleetController.get().chooseStartFresh(presets.get(i).optionId);
+                    dialog.dismiss();
+                }
+            } catch (NumberFormatException ignored) {}
         } else if (OPT_CLONE.equals(id)) {
             decided = true;
             GuestFleetController.get().chooseCloneHost();
