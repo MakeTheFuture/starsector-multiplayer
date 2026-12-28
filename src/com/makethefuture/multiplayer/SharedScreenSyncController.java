@@ -50,6 +50,9 @@ public final class SharedScreenSyncController {
     private final HostDialogMirrorBridge hostDialogBridge = new HostDialogMirrorBridge();
 
     private RiderMirroredDialogPlugin activeRiderDialogPlugin = null;
+    private DialogSnapshot latestRiderSnapshot = null;
+    private boolean riderOptedOutOfCurrentDialogue = false;
+    private int optedOutDialogSessionId = 0;
     private CoreUITabId lastObservedRiderTab = null;
     private InteractionDialogAPI lastHostDialog = null;
     private final Set<String> lastMirroredRiders = new LinkedHashSet<String>();
@@ -62,6 +65,8 @@ public final class SharedScreenSyncController {
 
     public synchronized void reset() {
         activeRiderDialogPlugin = null;
+        latestRiderSnapshot = null;
+        clearRiderDialogueOptOut();
         lastObservedRiderTab = null;
         lastHostDialog = null;
         lastMirroredRiders.clear();
@@ -78,6 +83,8 @@ public final class SharedScreenSyncController {
     /** Clears rider dialogue mirror state when a live combat join/launch dismisses the mirrored dialog. */
     public synchronized void clearRiderMirroredDialogForCombat() {
         activeRiderDialogPlugin = null;
+        latestRiderSnapshot = null;
+        clearRiderDialogueOptOut();
         screenGuard.setInMirroredDialogue(false);
     }
 
@@ -213,6 +220,9 @@ public final class SharedScreenSyncController {
                     || (scraped != null && !scraped.fingerprint.equals(hostDialogBridge.getLastFingerprint()));
 
             if (dialogChanged && scraped != null) {
+                if (dlg != lastHostDialog && lastHostDialog != null) {
+                    dialogueState.markNewDialogSession();
+                }
                 lastHostDialog = dlg;
                 hostDialogBridge.commitScrapedDialog(scraped);
                 boolean npcHold = NpcMirrorController.get().isLocalNpcDialogHoldActive();
@@ -395,7 +405,8 @@ public final class SharedScreenSyncController {
                 if (s == Surface.MARKET_TRADE && !entityId.isEmpty()
                         && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
                     screenGuard.setHostInMarket(entityId, detail);
-                    if (activeRiderDialogPlugin != null && ui.getCurrentInteractionDialog() != null
+                    if (!riderOptedOutOfCurrentDialogue && activeRiderDialogPlugin != null
+                            && ui.getCurrentInteractionDialog() != null
                             && ui.getCurrentCoreTab() != CoreUITabId.CARGO) {
                         activeRiderDialogPlugin.openSharedMarketScreen(sector, entityId, detail);
                     } else if (ui.getCurrentCoreTab() == CoreUITabId.CARGO) {
@@ -418,6 +429,26 @@ public final class SharedScreenSyncController {
                 DialogSnapshot snap = DialogSnapshot.fromMessage(m);
                 if (snap == null) continue;
                 if (snap.active && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
+                    latestRiderSnapshot = snap;
+                    if (riderOptedOutOfCurrentDialogue) {
+                        if (snap.getDialogSessionId() == optedOutDialogSessionId) {
+                            if (snap.isMarketScreenOpen()) {
+                                screenGuard.setHostInMarket(snap.marketId, snap.activeSubmarketId);
+                            } else {
+                                screenGuard.setHostInDialogue(snap.epoch, snap.entityId);
+                            }
+                            if (activeRiderDialogPlugin != null) {
+                                activeRiderDialogPlugin.storeHiddenSnapshot(snap);
+                            } else {
+                                activeRiderDialogPlugin = new RiderMirroredDialogPlugin(snap);
+                            }
+                            continue;
+                        }
+                        clearRiderDialogueOptOut();
+                        activeRiderDialogPlugin = null;
+                        log.info("Multiplayer: new Host dialogue cleared rider step-out | session="
+                                + snap.getDialogSessionId());
+                    }
                     if (snap.isMarketScreenOpen()) {
                         screenGuard.setHostInMarket(snap.marketId, snap.activeSubmarketId);
                     } else {
@@ -426,13 +457,7 @@ public final class SharedScreenSyncController {
                     if (activeRiderDialogPlugin == null || ui.getCurrentInteractionDialog() == null) {
                         if (ui.getCurrentCoreTab() == null) {
                             activeRiderDialogPlugin = new RiderMirroredDialogPlugin(snap);
-                            SectorEntityToken target = snap.entityId.isEmpty() ? null : sector.getEntityById(snap.entityId);
-                            if (target == null && snap.hasMarket() && sector.getEconomy() != null) {
-                                MarketAPI mkt = sector.getEconomy().getMarket(snap.marketId);
-                                if (mkt != null) target = mkt.getPrimaryEntity();
-                            }
-                            if (target == null) target = sector.getPlayerFleet();
-                            ui.showInteractionDialog(activeRiderDialogPlugin, target);
+                            ui.showInteractionDialog(activeRiderDialogPlugin, resolveDialogTarget(sector, snap));
                             screenGuard.setInMirroredDialogue(true);
                         } else {
                             // Rider currently has a CoreUITab open; store plugin so closing the tab restores it
@@ -442,10 +467,13 @@ public final class SharedScreenSyncController {
                         activeRiderDialogPlugin.applySnapshot(snap);
                     }
                 } else {
+                    boolean wasSteppedOut = riderOptedOutOfCurrentDialogue;
+                    clearRiderDialogueOptOut();
+                    latestRiderSnapshot = null;
                     screenGuard.setHostInCampaignMap();
                     screenGuard.setInMirroredDialogue(false);
                     if (activeRiderDialogPlugin != null) {
-                        activeRiderDialogPlugin.applySnapshot(snap);
+                        if (!wasSteppedOut) activeRiderDialogPlugin.applySnapshot(snap);
                         activeRiderDialogPlugin = null;
                     }
                 }
@@ -461,7 +489,108 @@ public final class SharedScreenSyncController {
         }
     }
 
+    private static SectorEntityToken resolveDialogTarget(SectorAPI sector, DialogSnapshot snap) {
+        SectorEntityToken target = snap.entityId.isEmpty() ? null : sector.getEntityById(snap.entityId);
+        if (target == null && snap.hasMarket() && sector.getEconomy() != null) {
+            MarketAPI mkt = sector.getEconomy().getMarket(snap.marketId);
+            if (mkt != null) target = mkt.getPrimaryEntity();
+        }
+        return target == null ? sector.getPlayerFleet() : target;
+    }
+
+    synchronized void onRiderStepOut(RiderMirroredDialogPlugin plugin) {
+        if (plugin == null || plugin != activeRiderDialogPlugin) return;
+        DialogSnapshot snap = plugin.getCurrentSnapshot();
+        if (snap == null || !snap.active) return;
+        riderOptedOutOfCurrentDialogue = true;
+        optedOutDialogSessionId = snap.getDialogSessionId();
+        latestRiderSnapshot = snap;
+        screenGuard.setInMirroredDialogue(false);
+        log.info("Multiplayer: rider stepped out of mirrored dialogue | session=" + optedOutDialogSessionId
+                + " entity=" + snap.entityId);
+    }
+
+    private void clearRiderDialogueOptOut() {
+        riderOptedOutOfCurrentDialogue = false;
+        optedOutDialogSessionId = 0;
+    }
+
+    public synchronized boolean hasSteppedOutActiveDialogue() {
+        return riderOptedOutOfCurrentDialogue && latestRiderSnapshot != null && latestRiderSnapshot.active
+                && !LiveCombatGame.isLaunchOrCombatJoinActive();
+    }
+
+    /** Returns the Host's active dialogue entity under the cursor, or null. */
+    public synchronized SectorEntityToken steppedOutDialogueEntityAt(SectorAPI sector, float screenX, float screenY) {
+        if (!hasSteppedOutActiveDialogue() || sector == null || sector.getViewport() == null) return null;
+        CampaignUIAPI ui = sector.getCampaignUI();
+        if (ui == null || ui.getCurrentCoreTab() != null || ui.getCurrentInteractionDialog() != null
+                || ui.isShowingDialog() || ui.isShowingMenu()) return null;
+        DialogSnapshot snap = latestRiderSnapshot;
+        float wx = sector.getViewport().convertScreenXToWorldX(screenX);
+        float wy = sector.getViewport().convertScreenYToWorldY(screenY);
+        SectorEntityToken direct = snap.entityId.isEmpty() ? null : sector.getEntityById(snap.entityId);
+        SectorEntityToken primary = null;
+        if (snap.hasMarket() && sector.getEconomy() != null) {
+            MarketAPI market = sector.getEconomy().getMarket(snap.marketId);
+            if (market != null) primary = market.getPrimaryEntity();
+        }
+        SectorEntityToken hit = null;
+        float best = Float.MAX_VALUE;
+        for (SectorEntityToken ent : new SectorEntityToken[] { direct, primary }) {
+            if (ent == null || ent.getLocation() == null) continue;
+            if (sector.getCurrentLocation() != null && ent.getContainingLocation() != null
+                    && sector.getCurrentLocation() != ent.getContainingLocation()) continue;
+            float dx = wx - ent.getLocation().x;
+            float dy = wy - ent.getLocation().y;
+            float d2 = dx * dx + dy * dy;
+            float radius = Math.max(ent.getRadius() * 1.35f, 45f);
+            if (d2 <= radius * radius && d2 < best) {
+                best = d2;
+                hit = ent;
+            }
+        }
+        if (hit == null) return null;
+
+        // A click directly on a different, nearer entity remains an ordinary blocked rider click.
+        if (hit.getContainingLocation() != null && hit.getContainingLocation().getAllEntities() != null) {
+            for (SectorEntityToken other : hit.getContainingLocation().getAllEntities()) {
+                if (other == null || other == direct || other == primary || other == sector.getPlayerFleet()
+                        || other.getLocation() == null || !other.isAlive() || !other.isVisibleToPlayerFleet()) continue;
+                float dx = wx - other.getLocation().x;
+                float dy = wy - other.getLocation().y;
+                float d2 = dx * dx + dy * dy;
+                float r = other.getRadius();
+                if (r > 0f && d2 < r * r && d2 < best && best > hit.getRadius() * hit.getRadius()) {
+                    return null;
+                }
+            }
+        }
+        return hit;
+    }
+
+    public synchronized boolean reopenSteppedOutDialogueAt(SectorAPI sector, float screenX, float screenY) {
+        if (steppedOutDialogueEntityAt(sector, screenX, screenY) == null) return false;
+        CampaignUIAPI ui = sector.getCampaignUI();
+        DialogSnapshot snap = latestRiderSnapshot;
+        RiderMirroredDialogPlugin plugin = new RiderMirroredDialogPlugin(snap);
+        if (activeRiderDialogPlugin != null) activeRiderDialogPlugin.transferSuggestionTagsTo(plugin);
+        if (!ui.showInteractionDialog(plugin, resolveDialogTarget(sector, snap))) {
+            log.warn("Multiplayer: could not reopen mirrored dialogue | session=" + snap.getDialogSessionId());
+            return false;
+        }
+        activeRiderDialogPlugin = plugin;
+        clearRiderDialogueOptOut();
+        screenGuard.setInMirroredDialogue(true);
+        log.info("Multiplayer: rider reopened mirrored dialogue from map | session=" + snap.getDialogSessionId()
+                + " entity=" + snap.entityId);
+        return true;
+    }
+
     private void tickRiderScreenGuard(SectorAPI sector, CampaignUIAPI ui) {
+        if (riderOptedOutOfCurrentDialogue && LiveCombatGame.isLaunchOrCombatJoinActive()) {
+            clearRiderMirroredDialogForCombat();
+        }
         CoreUITabId nowTab = ui.getCurrentCoreTab();
         if (nowTab != lastObservedRiderTab) {
             if (nowTab != null) {
@@ -470,6 +599,12 @@ public final class SharedScreenSyncController {
             } else if (lastObservedRiderTab != null) {
                 TabId closed = VanillaScreenRefreshBridge.toProtocolTabId(lastObservedRiderTab);
                 RestoreAction action = screenGuard.onRiderCloseTab(closed);
+                if (riderOptedOutOfCurrentDialogue) {
+                    // Closing a local screen returns a stepped-out rider to the campaign view.
+                    screenGuard.setInMirroredDialogue(false);
+                    lastObservedRiderTab = nowTab;
+                    return;
+                }
                 if (action == RestoreAction.RESTORE_DIALOGUE && activeRiderDialogPlugin != null
                         && !LiveCombatGame.isLaunchOrCombatJoinActive()
                         && ui.getCurrentInteractionDialog() == null) {

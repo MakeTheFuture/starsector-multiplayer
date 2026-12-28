@@ -86,6 +86,26 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         syncCommDirectoryPopup(currentSnapshot);
     }
 
+    /** Keeps a stepped-out rider's stored dialogue current without opening any screen. */
+    void storeHiddenSnapshot(DialogSnapshot snapshot) {
+        if (currentSnapshot == null || snapshot == null || currentSnapshot.epoch != snapshot.epoch) {
+            localSelectedOptionId = null;
+            localSelectedCommDirPersonId = null;
+            activeSuggestionTags.clear();
+            activeSuggestionVoters.clear();
+        }
+        currentSnapshot = snapshot;
+    }
+
+    void transferSuggestionTagsTo(RiderMirroredDialogPlugin target) {
+        if (currentSnapshot == null || target.currentSnapshot == null
+                || currentSnapshot.epoch != target.currentSnapshot.epoch) return;
+        target.localSelectedOptionId = localSelectedOptionId;
+        target.localSelectedCommDirPersonId = localSelectedCommDirPersonId;
+        target.activeSuggestionTags.putAll(activeSuggestionTags);
+        target.activeSuggestionVoters.putAll(activeSuggestionVoters);
+    }
+
     public void applySnapshot(DialogSnapshot snapshot) {
         boolean sameEpoch = (this.currentSnapshot != null && snapshot != null
                 && this.currentSnapshot.epoch == snapshot.epoch);
@@ -331,10 +351,8 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
                     "Opens this station's live shared market screen alongside the Host and other riders.");
             rendered++;
         }
-        opts.addOption("Step out to Fleet / Refit / Cargo (Esc)", OPTION_CLOSE_TEMPORARILY,
-                new Color(180, 195, 210), "Closes this view temporarily. Pressing Esc from Fleet, Refit, or Cargo returns here.");
-        rendered++;
-        dialog.setOptionOnEscape("Step out to Fleet / Refit / Cargo (Esc)", OPTION_CLOSE_TEMPORARILY);
+        // Vanilla stores the Escape callback without rendering an option row.
+        dialog.setOptionOnEscape("", OPTION_CLOSE_TEMPORARILY);
         fitOptionsAboveBottomBar(opts, rendered);
     }
 
@@ -392,13 +410,28 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         return Global.getSettings() != null ? Misc.getGrayColor() : new Color(170, 175, 185);
     }
 
+    public boolean isCommDirectoryOpen() {
+        return activeCommDirDelegate != null && !activeCommDirDelegate.isDismissed();
+    }
+
+    /** Hides this mirrored dialogue locally without sending a vote to the Host. */
+    public void stepOutTemporarily() {
+        sharedMarketCoreOpen = false;
+        SharedScreenSyncController.get().onRiderStepOut(this);
+        if (activeCommDirDelegate != null) {
+            RiderCommDirectoryDelegate toClose = activeCommDirDelegate;
+            activeCommDirDelegate = null;
+            toClose.dismissFromHost();
+        }
+        if (dialog != null) dialog.dismiss();
+    }
+
     @Override
     public void optionSelected(String optionText, Object optionData) {
         if (optionData == null || currentSnapshot == null) return;
         String optId = String.valueOf(optionData);
         if (OPTION_CLOSE_TEMPORARILY.equals(optId)) {
-            sharedMarketCoreOpen = false;
-            if (dialog != null) dialog.dismiss();
+            stepOutTemporarily();
             return;
         }
         if (OPTION_OPEN_SHARED_MARKET.equals(optId)) {

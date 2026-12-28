@@ -46,9 +46,14 @@ public final class MultiplayerHotkeyListener implements CampaignInputListener {
         boolean linked = MultiplayerSession.get().isLinked();
         boolean openFlight = linked && isOpenCampaignFlight();
 
+        if (linked) handleRiderDialogueEscape(events);
+
         // Rider input guards: ability hotbar keys and ability bar clicks must be consumed before
         // the vanilla screen UI handles them; also map course clicks and right-click course releases.
-        if (linked) RiderInputGuards.processPreCore(events, openFlight);
+        if (linked) {
+            trackDialogueRightPress(events);
+            RiderInputGuards.processPreCore(events, openFlight);
+        }
         long now = System.currentTimeMillis();
 
         // 0.10.1: open-space right-click on a partner stand-in fleet starts our own follow
@@ -183,6 +188,61 @@ public final class MultiplayerHotkeyListener implements CampaignInputListener {
         }
     }
 
+    /**
+     * Vanilla binds Escape to some dialogue options, such as Cut the comm link and Leave.
+     * For a rider, Escape hides the mirrored dialogue instead of voting for that option.
+     */
+    private static void handleRiderDialogueEscape(List<InputEventAPI> events) {
+        if (MultiplayerChatUI.isOpen() || MultiplayerMenuUI.isMenuOpen()
+                || !RiderFleetController.get().isLocalRider()) return;
+        SectorAPI sector = Global.getSector();
+        CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
+        if (ui == null || ui.getCurrentCoreTab() != null || ui.isShowingMenu()) return;
+        com.fs.starfarer.api.campaign.InteractionDialogAPI dialog = ui.getCurrentInteractionDialog();
+        if (dialog == null || !(dialog.getPlugin() instanceof RiderMirroredDialogPlugin)) return;
+        RiderMirroredDialogPlugin plugin = (RiderMirroredDialogPlugin) dialog.getPlugin();
+        if (plugin.isCommDirectoryOpen() || plugin.isSharedMarketCoreOpen()) return;
+        for (InputEventAPI e : events) {
+            if (e == null || e.isConsumed() || !e.isKeyboardEvent() || !e.isKeyDownEvent()
+                    || e.getEventValue() != Keyboard.KEY_ESCAPE) continue;
+            boolean repeat = e.isRepeat();
+            e.consume();
+            if (!repeat && !dialog.isBeingDismissed2()) {
+                plugin.stepOutTemporarily();
+            }
+        }
+    }
+
+    private static boolean rightPressTracked = false;
+    private static int rightPressX = 0;
+    private static int rightPressY = 0;
+    private static boolean consumeDialogueLeftRelease = false;
+    private static boolean consumeDialogueRightRelease = false;
+
+    /** Records right-button presses so a right-drag camera pan does not reopen a dialogue. */
+    private static void trackDialogueRightPress(List<InputEventAPI> events) {
+        for (InputEventAPI e : events) {
+            if (e != null && e.isMouseEvent() && e.isRMBDownEvent()) {
+                rightPressTracked = true;
+                rightPressX = e.getX();
+                rightPressY = e.getY();
+            }
+        }
+    }
+
+    static boolean deferDialogueRightClick(InputEventAPI e) {
+        if (!rightPressTracked) return false;
+        rightPressTracked = false;
+        int dx = e.getX() - rightPressX;
+        int dy = e.getY() - rightPressY;
+        if (dx * dx + dy * dy > 100) return false;
+        SharedScreenSyncController sync = SharedScreenSyncController.get();
+        if (!sync.hasSteppedOutActiveDialogue()) return false;
+        if (sync.steppedOutDialogueEntityAt(Global.getSector(), e.getX(), e.getY()) == null) return false;
+        consumeDialogueRightRelease = true;
+        return true;
+    }
+
     public void processCampaignInputPreFleetControl(List<InputEventAPI> events) {
         if (events == null || events.isEmpty()) return;
         // 0.9.0: Full foreground keyboard authority while chat box is open — never leak keys to Starsector.
@@ -195,12 +255,40 @@ public final class MultiplayerHotkeyListener implements CampaignInputListener {
             return;
         }
         boolean rider = RiderFleetController.get().isLocalRider();
-        if (!rider) return;
+        if (!rider) {
+            consumeDialogueLeftRelease = false;
+            consumeDialogueRightRelease = false;
+            return;
+        }
+        for (InputEventAPI e : events) {
+            if (e == null || !e.isMouseEvent()) continue;
+            if (consumeDialogueLeftRelease && e.isLMBUpEvent()) {
+                consumeDialogueLeftRelease = false;
+                e.consume();
+            }
+            if (consumeDialogueRightRelease && e.isRMBUpEvent()) {
+                consumeDialogueRightRelease = false;
+                if (!e.isConsumed() && isOpenCampaignFlight()) {
+                    SharedScreenSyncController.get().reopenSteppedOutDialogueAt(Global.getSector(), e.getX(), e.getY());
+                }
+                e.consume();
+            }
+        }
         boolean openFlight = isOpenCampaignFlight();
         if (!openFlight) return;
         for (InputEventAPI e : events) {
             if (e == null || e.isConsumed()) continue;
             boolean isLeftMouse = (e.isMouseDownEvent() || e.isMouseUpEvent()) && e.getEventValue() == 0;
+            if (isLeftMouse && e.isMouseDownEvent()) {
+                consumeDialogueLeftRelease = false;
+                SharedScreenSyncController sync = SharedScreenSyncController.get();
+                if (sync.hasSteppedOutActiveDialogue()
+                        && sync.reopenSteppedOutDialogueAt(Global.getSector(), e.getX(), e.getY())) {
+                    e.consume();
+                    consumeDialogueLeftRelease = true;
+                    continue;
+                }
+            }
             // Rider trade initiation: left-clicking an Own Fleet player's stand-in opens the partner menu
             // directly, without moving the rider's fleet.
             if (isLeftMouse && RiderTradeLockController.get().onRiderLeftClick(Global.getSector(), e.getX(), e.getY(),

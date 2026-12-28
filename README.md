@@ -128,6 +128,8 @@ Every game you host appears in the public Lobby Browser and also has a room code
 | **Alt + P** | Ping your current location on the campaign map for all teammates (open flight only). |
 | **Alt + B** | Send a Distress Beacon at your current location for all teammates (open flight only). |
 
+When you ride in the Host's fleet, press **Escape** in a shared conversation to return to the campaign map. You'll stay there until you click the station, planet, or fleet the Host is interacting with, or until the Host opens a new conversation or starts a battle. Choosing **Leave** in the conversation itself suggests leaving to the Host.
+
 Clicking a teammate's fleet on the campaign map opens their menu: **Hail / Chat**, **Follow Partner**, **Trade**, and battle options.
 
 ## Settings

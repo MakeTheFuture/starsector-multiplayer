@@ -913,6 +913,12 @@ public final class SharedScreenSyncProtocol {
         public final String activePersonPortrait;
         public final boolean commDirOpen;
         public final List<CommDirEntrySnapshot> commDirEntries;
+        /** Stable for the lifetime of one Host interaction dialogue; 0 when no session is supplied. */
+        private int dialogSessionId = 0;
+
+        public int getDialogSessionId() {
+            return dialogSessionId;
+        }
 
         public DialogSnapshot(int epoch, boolean active, String entityId, String entityName,
                 String prompt, boolean npcDialogHold, List<String> paragraphs, List<DialogOption> options) {
@@ -964,6 +970,7 @@ public final class SharedScreenSyncProtocol {
             MultiplayerMessage m = new MultiplayerMessage(DIALOG_MIRROR_STATE);
             m.put("epoch", Integer.toString(epoch));
             m.put("active", active ? "1" : "0");
+            if (dialogSessionId != 0) m.put("dialogSessionId", Integer.toString(dialogSessionId));
             m.put("entityId", entityId);
             m.put("entityName", entityName);
             m.put("prompt", prompt);
@@ -1037,11 +1044,13 @@ public final class SharedScreenSyncProtocol {
                             m.getInt("cdImp" + i, 0) != 0));
                 }
             }
-            return new DialogSnapshot(epoch, active, m.get("entityId", ""), m.get("entityName", ""),
+            DialogSnapshot decoded = new DialogSnapshot(epoch, active, m.get("entityId", ""), m.get("entityName", ""),
                     m.get("prompt", ""), m.getInt("hold", 0) != 0, paras, opts,
                     m.get("marketId", ""), m.get("submarketId", ""),
                     m.get("apId", ""), m.get("apName", ""), m.get("apPort", ""),
                     cdOpen, cdEntries);
+            decoded.dialogSessionId = Math.max(0, m.getInt("dialogSessionId", 0));
+            return decoded;
         }
     }
 
@@ -1061,8 +1070,15 @@ public final class SharedScreenSyncProtocol {
      */
     public static final class DialogueMirrorState {
         private int currentEpoch = 0;
+        private int dialogSessionId = 0;
+        private boolean newDialogSession = false;
         private boolean active = false;
         private DialogSnapshot snapshot = null;
+
+        /** The Host opened a different interaction dialogue, possibly between two polls. */
+        public synchronized void markNewDialogSession() {
+            newDialogSession = true;
+        }
         private final Map<String, DialogOption> optionById = new LinkedHashMap<String, DialogOption>();
         private final Set<String> commDirOptionIds = new LinkedHashSet<String>();
         // peerId -> optionId (one active suggestion per rider per dialog epoch)
@@ -1089,6 +1105,10 @@ public final class SharedScreenSyncProtocol {
                 String activePersonId, String activePersonName, String activePersonPortrait,
                 boolean commDirOpen, List<CommDirEntrySnapshot> commDirEntries) {
             currentEpoch++;
+            if (!active || newDialogSession) {
+                dialogSessionId = dialogSessionId == Integer.MAX_VALUE ? 1 : dialogSessionId + 1;
+                newDialogSession = false;
+            }
             active = true;
             peerSuggestedOption.clear();
             optionById.clear();
@@ -1106,6 +1126,7 @@ public final class SharedScreenSyncProtocol {
             snapshot = new DialogSnapshot(currentEpoch, true, entityId, entityName, prompt,
                     npcDialogHold, paragraphs, options, marketId, activeSubmarketId,
                     activePersonId, activePersonName, activePersonPortrait, commDirOpen, commDirEntries);
+            snapshot.dialogSessionId = dialogSessionId;
             return currentEpoch;
         }
 
@@ -1119,6 +1140,7 @@ public final class SharedScreenSyncProtocol {
                     snapshot.prompt, snapshot.npcDialogHold, snapshot.paragraphs, snapshot.options, mId, sId,
                     snapshot.activePersonId, snapshot.activePersonName, snapshot.activePersonPortrait,
                     snapshot.commDirOpen, snapshot.commDirEntries);
+            snapshot.dialogSessionId = dialogSessionId;
             return true;
         }
 
@@ -1153,6 +1175,7 @@ public final class SharedScreenSyncProtocol {
                     snapshot.marketId, snapshot.activeSubmarketId,
                     snapshot.activePersonId, snapshot.activePersonName, snapshot.activePersonPortrait,
                     commDirOpen, list);
+            snapshot.dialogSessionId = dialogSessionId;
             return true;
         }
 
@@ -1188,6 +1211,7 @@ public final class SharedScreenSyncProtocol {
             commDirOptionIds.clear();
             snapshot = new DialogSnapshot(currentEpoch, false, "", "", "", false,
                     Collections.<String>emptyList(), Collections.<DialogOption>emptyList());
+            snapshot.dialogSessionId = dialogSessionId;
         }
 
         public synchronized int getCurrentEpoch() {

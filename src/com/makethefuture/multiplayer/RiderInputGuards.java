@@ -192,6 +192,9 @@ public final class RiderInputGuards {
                 continue;
             }
             if (shouldBlockRightClickRelease(rider, openFlight, rightUp)) {
+                // Let a right-click on the Host's active dialogue entity pass through the UI
+                // to processCampaignInputPreFleetControl, which consumes it there.
+                if (MultiplayerHotkeyListener.deferDialogueRightClick(e)) continue;
                 // Partner stand-in follow is decided on right-click press, which is left untouched.
                 e.consume();
                 if (throttled(lastRightClickLogMs, now)) {
