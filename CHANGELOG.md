@@ -2,6 +2,12 @@
 
 All notable changes to **Multiplayer** for Starsector 0.98.5a-RC10.
 
+## 1.1.0
+
+### License
+
+- Switched the entire mod (all Java and Rust code, assets, and APIs) to **GNU AGPLv3** (`AGPL-3.0-or-later`, Copyright (c) 2026 MakeTheFuture) with a **Section 7 Starsector Linking Exception** allowing linking with Starsector and allowing other Starsector mods to call `MultiplayerSyncAPI`.
+
 ## 1.0.0
 
 The first public release of Multiplayer.

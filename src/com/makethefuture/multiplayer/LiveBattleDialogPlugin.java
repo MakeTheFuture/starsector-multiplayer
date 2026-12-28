@@ -202,6 +202,7 @@ public final class LiveBattleDialogPlugin implements InteractionDialogPlugin {
         if (foeRes != null && foeRes.getRetreated() != null) foeSurviving += foeRes.getRetreated().size();
 
         boolean withdrewEarly = isEarlyCoopWithdrawal(pvp, coopOngoing, ownRetreated, foeSurviving);
+        LiveCombatPlugin.flushFinalShipStatesIfActive();
         // Never mark an ongoing co-op battle as finished when a joiner withdraws early; only stop local silent timers.
         lc.markLocalBattleReturned(pvp || !withdrewEarly);
 

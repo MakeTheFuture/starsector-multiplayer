@@ -358,7 +358,11 @@ pub async fn route(app: &SharedApp, req: &Request) -> (u16, Value) {
             let key = body.get("key").and_then(|t| t.as_str()).unwrap_or("");
             let scoped = crate::extras::scoped_guest_key(&app.node_id(), key);
             let dir = crate::extras::fleet_store_dir(app.config.identity_file.as_deref(), &app.config.saves_dir);
-            (200, crate::extras::fleet_json(crate::extras::load_guest_fleet(&dir, &scoped)))
+            let loaded = crate::extras::load_guest_fleet(&dir, &scoped).or_else(|| {
+                crate::extras::legacy_fleet_store_dir(app.config.identity_file.as_deref())
+                    .and_then(|legacy| crate::extras::load_guest_fleet(&legacy, &scoped))
+            });
+            (200, crate::extras::fleet_json(loaded))
         }
         ("POST", "/save-fleet") => {
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));

@@ -3,7 +3,7 @@
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 STARSECTOR_DIR="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
-LOG_DIR="$STARSECTOR_DIR/logs-window-3"
+LOG_DIR="$STARSECTOR_DIR/saves/common/Multiplayer/logs/window-3"
 mkdir -p "$LOG_DIR"
 
 echo "Starting Multiplayer Helper (Third Window, port 19423)..."
@@ -16,7 +16,7 @@ sleep 1
 echo "Launching Starsector with isolated logs in $LOG_DIR..."
 cd "$STARSECTOR_DIR" || exit 1
 if [ -f "./starsector.sh" ]; then
-  sed "s|-Dcom\.fs\.starfarer\.settings\.paths\.logs=\.|-Dcom.fs.starfarer.settings.paths.logs=./logs-window-3|g" ./starsector.sh | sh -s -- "$@"
+  sed "s|-Dcom\.fs\.starfarer\.settings\.paths\.logs=\.|-Dcom.fs.starfarer.settings.paths.logs=./saves/common/Multiplayer/logs/window-3|g" ./starsector.sh | sh -s -- "$@"
 else
   echo "Could not find starsector.sh in $STARSECTOR_DIR"
   exit 1

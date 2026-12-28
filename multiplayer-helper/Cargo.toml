@@ -3,7 +3,7 @@ name = "multiplayer-helper"
 version = "1.1.0"
 edition = "2024"
 authors = ["MakeTheFuture"]
-license = "MIT"
+license = "AGPL-3.0-or-later"
 description = "Multiplayer Helper for the Multiplayer Starsector mod: public lobbies, room codes and save sharing over iroh."
 
 [lib]

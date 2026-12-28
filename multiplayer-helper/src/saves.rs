@@ -217,7 +217,7 @@ pub fn delete_temp_save_if_unmodified(save_dir: &Path, downloaded_mtime: std::ti
     fs::remove_dir_all(save_dir).is_ok()
 }
 
-/// Restores a previously backed-up save from `multiplayer-save-backups/<backup_name>`
+/// Restores a previously backed-up save from `saves/common/Multiplayer/save-backups/<backup_name>`
 /// back into `saves_dir/<folder>` if the destination does not already exist.
 /// Returns `Ok(true)` if restored, `Ok(false)` if skipped (target exists or backup missing).
 pub fn restore_backup_save(saves_dir: &Path, folder: &str, backup_name: &str) -> Result<bool> {
@@ -315,6 +315,9 @@ pub fn list_saves(saves_dir: &Path) -> Vec<SaveInfo> {
         let name = e.file_name().to_string_lossy().to_string();
         if name.starts_with('.') {
             continue; // hidden folders and our own temporary folders
+        }
+        if name.eq_ignore_ascii_case("common") {
+            continue; // Starsector's built-in shared mod-data folder, never a campaign save
         }
         if name.contains(".backup-") {
             continue; // safety copies left by older Multiplayer Helper versions
@@ -425,13 +428,13 @@ pub struct ExtractOutcome {
     pub backup: Option<String>,
 }
 
-/// Name of the folder next to the saves folder that keeps safety copies of saves replaced by a join.
-pub const BACKUP_DIR_NAME: &str = "multiplayer-save-backups";
+/// Relative folder inside saves/common/Multiplayer/ that keeps safety copies of saves replaced by a join.
+pub const BACKUP_DIR_NAME: &str = "save-backups";
 /// How many safety copies to keep in total (oldest removed first).
 pub const MAX_SAVE_BACKUPS: usize = 3;
 
-/// Folder that keeps safety copies: a sibling of the saves folder, so the saves folder itself
-/// never collects backup folders that would clutter the game's save lists.
+/// Folder that keeps safety copies inside Starsector's vanilla saves/common/Multiplayer/ tree,
+/// keeping both the Starsector install root and the game's save list clean.
 pub fn backup_dir_for(saves_dir: &Path) -> PathBuf {
     let abs = if saves_dir.is_absolute() {
         saves_dir.to_path_buf()
@@ -439,10 +442,7 @@ pub fn backup_dir_for(saves_dir: &Path) -> PathBuf {
         std::env::current_dir().map(|c| c.join(saves_dir)).unwrap_or_else(|_| saves_dir.to_path_buf())
     };
     let trimmed: PathBuf = abs.components().collect();
-    match trimmed.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.join(BACKUP_DIR_NAME),
-        _ => std::env::temp_dir().join(BACKUP_DIR_NAME),
-    }
+    trimmed.join("common").join("Multiplayer").join(BACKUP_DIR_NAME)
 }
 
 fn unique_backup_name(backup_dir: &Path, base: &str) -> String {
@@ -952,7 +952,7 @@ pub fn sweep_orphaned_incoming_dirs(saves_dir: &Path, max_age: std::time::Durati
 ///
 /// The archive is unpacked into a hidden temporary folder first and only moved into
 /// place when everything succeeded. If a folder with the same name already exists it is
-/// moved into the `multiplayer-save-backups` folder next to the saves folder instead of
+/// moved into `saves/common/Multiplayer/save-backups` instead of
 /// being overwritten, so no backup folder is ever left inside the saves folder.
 ///
 /// Only the four real save files are accepted, data is streamed to disk in 64 KB chunks
@@ -1503,7 +1503,7 @@ mod metadata_tests {
         fs::write(guest_src.join("descriptor.xml"), orig_desc).unwrap();
         let zip_bytes = zip_save(&root.join("guest_src"), folder).unwrap();
 
-        // Same-machine extract moves original to multiplayer-save-backups and extracts guest copy.
+        // Same-machine extract moves original to saves/common/Multiplayer/save-backups and extracts guest copy.
         let outcome = extract_save_zip(&zip_bytes, &saves_dir, folder).unwrap();
         assert_eq!(outcome.folder, folder);
         let backup_name = outcome.backup.expect("expected existing save to be backed up");

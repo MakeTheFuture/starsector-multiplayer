@@ -3,7 +3,7 @@
 //! Collects a snapshot of starsector.log, the rolling multiplayer-helper.log* files and
 //! mods/enabled_mods.json, adds a short session-summary.txt, scrubs room passwords, private
 //! keys, auth tokens and Starsector serial keys, and writes one timestamped .zip into a
-//! multiplayer-debug-bundles folder in the Starsector folder.
+//! saves/common/Multiplayer/debug-bundles folder.
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -19,8 +19,8 @@ pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_FORENSICS_BYTES: usize = 512 * 1024;
 /// File name inside the debug bundle zip for the 1.1.0 Crash Forensics timeline.
 pub const FORENSICS_ENTRY_NAME: &str = "forensics-timeline.jsonl";
-/// Folder (inside the Starsector folder) where bundles are saved.
-pub const BUNDLE_DIR_NAME: &str = "multiplayer-debug-bundles";
+/// Folder (inside saves/common/Multiplayer/) where debug bundles are saved.
+pub const BUNDLE_DIR_NAME: &str = "debug-bundles";
 const REDACTED: &str = "[removed]";
 const RECENT_EVENTS: usize = 40;
 
@@ -285,7 +285,7 @@ pub fn create_bundle_with_forensics(
         }
     }
     let root = src.game_root();
-    let dir = root.join(BUNDLE_DIR_NAME);
+    let dir = src.saves_dir.join("common").join("Multiplayer").join(BUNDLE_DIR_NAME);
     if let Ok(m) = fs::symlink_metadata(&dir)
         && !m.file_type().is_dir()
     {
@@ -303,12 +303,30 @@ pub fn create_bundle_with_forensics(
         return Err("The debug bundle target is not a normal file".to_string());
     }
 
-    let game_log = read_bounded(&root.join("starsector.log"));
+    let mut game_log_candidates: Vec<PathBuf> = vec![
+        root.join("starsector.log"),
+        root.join("starsector-core").join("starsector.log"),
+    ];
+    let multi_logs_dir = src.saves_dir.join("common").join("Multiplayer").join("logs");
+    for w in 1..=4 {
+        game_log_candidates.push(multi_logs_dir.join(format!("window-{w}")).join("starsector.log"));
+    }
+    let newest_log_path = game_log_candidates
+        .iter()
+        .filter(|p| p.is_file())
+        .max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok());
+    let game_log = newest_log_path.and_then(|p| read_bounded(p));
     let mut entries: Vec<(String, String)> = Vec::new();
     entries.push((
         "starsector.log".to_string(),
         game_log.clone().unwrap_or_else(|| "[starsector.log was not found]\n".to_string()),
     ));
+    for w in 1..=4 {
+        let wp = multi_logs_dir.join(format!("window-{w}")).join("starsector.log");
+        if let Some(t) = read_bounded(&wp) {
+            entries.push((format!("logs/window-{w}/starsector.log"), t));
+        }
+    }
     for n in 0..=crate::diag::LOG_KEEP {
         let file = if n == 0 { crate::diag::LOG_FILE_NAME.to_string() } else { format!("{}.{n}", crate::diag::LOG_FILE_NAME) };
         match read_bounded(&src.helper_log_dir.join(&file)) {

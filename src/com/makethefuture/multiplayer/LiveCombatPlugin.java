@@ -76,6 +76,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     private long lastMapSentMs = 0L;
     private boolean initialScanDone = false;
     private boolean sentEnd = false;
+    private boolean sentFinalShipState = false;
     private boolean concedeEnded = false;
     private boolean pvpOpponentHasDeployed = false;
     private boolean prematureEndGuardActive = false;
@@ -281,6 +282,8 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             if (s == player) {
                 if (riderTakeoverShips.contains(s) || pilotForcedRemote.contains(s)) {
                     remoteControlled.remove(s);
+                    pilotForcedRemote.remove(s);
+                    releaseMirroredShipForLocalControl(s);
                 }
                 restoreOriginalCaptainIfHostMirrored(s);
                 continue;
@@ -642,49 +645,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 latchLocalWeaponFiring(c);
             }
             if (session.isLinked() && now - lastSentMs >= LiveCombatController.SHIP_SYNC_INTERVAL_MS) {
-                lastSentMs = now;
-                List<ShipState> out = new ArrayList<ShipState>();
-                Set<String> seenLocalKeys = new HashSet<String>();
-                float localDp = 0f;
-                for (ShipAPI s : new ArrayList<ShipAPI>(engine.getShips())) {
-                    if (s == null || s.isShuttlePod() || s.getParentStation() != null || s.isStationModule()) continue;
-                    if (locallyControlled(s, c)) {
-                        String k = keyOf(s);
-                        seenLocalKeys.add(k);
-                        if (!deployedLocalKeys.contains(k)) {
-                            deployedLocalKeys.add(k);
-                            if (!s.isFighter() && s.isAlive() && !s.isHulk()) {
-                                sendReinforcementDeploy(s, c, session);
-                            }
-                        }
-                        if (!s.isFighter() && s.isAlive() && !s.isHulk() && s.getFleetMember() != null) {
-                            try { localDp += Math.max(0f, s.getFleetMember().getDeploymentPointsCost()); } catch (RuntimeException ignored) {}
-                        }
-                        ShipState captured = capture(s, c);
-                        String latched = latchedFiringBitsByKey.remove(k);
-                        if (latched != null && !latched.isEmpty()) {
-                            captured.firingBits = MirrorShipWeaponsSync.mergeFiringBits(captured.firingBits, latched);
-                            for (int wi = 0; wi < 30; wi++) {
-                                if (MirrorShipConditionSync.bitAt(captured.firingBits, wi)) captured.firing |= (1 << wi);
-                            }
-                        }
-                        if (latchedSystemActiveKeys.remove(k)) {
-                            captured.set(CombatProtocol.F_SYSTEM, true);
-                        }
-                        lastSentLocalState.put(k, captured);
-                        out.add(captured);
-                    }
-                }
-                // Replicate terminal destruction/disabled/retreat for any previously-deployed local ship that disappeared from engine.getShips().
-                appendMissingLocalTerminalStates(c, seenLocalKeys, out);
-                int myDpUsed = Math.round(localDp);
-                c.updateLocalDpUsed(myDpUsed);
-                initialScanDone = true;
-                for (com.makethefuture.multiplayer.net.MultiplayerMessage chunkMsg : CombatProtocol.shipsMessages(
-                        c.getBattleId(), session.getLocalPeerId(), c.getBattleEpoch(),
-                        myDpUsed, c.isLocalCombatSpeedVote(), now, out)) {
-                    session.send(chunkMsg);
-                }
+                sendLocalShipStates(c, session, now);
             }
             if (c.partnerLeft() || !session.isLinked()) {
                 releaseRemoteShips();
@@ -714,8 +675,11 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 advanceClaimVictory(c, session, now);
             }
             if (claimVictory.isAuthorityClaimSent()) sentEnd = true;
-            if (engine.isCombatOver() && !sentEnd && c.isAuthority() && session.isLinked()
-                    && c.getPhase() == LiveCombatController.Phase.IN_BATTLE) {
+            if (shouldFlushFinalShipStates(engine.isCombatOver(), sentFinalShipState, session.isLinked(), c.isInLiveBattle())) {
+                sentFinalShipState = true;
+                sendLocalShipStates(c, session, now);
+            }
+            if (shouldBroadcastCombatEnd(engine.isCombatOver(), sentEnd, c.isAuthority(), session.isLinked(), c.getPhase())) {
                 sentEnd = true;
                 CombatProtocol.Aftermath af = captureAftermath(c);
                 session.send(CombatProtocol.endMessage(c.getBattleId(), af));
@@ -739,6 +703,86 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             }
         } catch (RuntimeException e) {
             log.warn("Multiplayer: live battle sync error", e);
+        }
+    }
+
+    /** Pure: true when a combat player (authority OR non-authority) should flush a final CB_SHIPS snapshot immediately. */
+    public static boolean shouldFlushFinalShipStates(boolean combatOver, boolean alreadyFlushed,
+                                                     boolean linked, boolean inLiveBattle) {
+        return combatOver && !alreadyFlushed && linked && inLiveBattle;
+    }
+
+    /** Pure: true when a combat player is allowed to broadcast CB_END on combat exit (only battle authority; never a non-authority or early co-op leaver). */
+    public static boolean shouldBroadcastCombatEnd(boolean combatOver, boolean alreadySentEnd,
+                                                   boolean isAuthority, boolean linked,
+                                                   LiveCombatController.Phase phase) {
+        return combatOver && !alreadySentEnd && isAuthority && linked
+                && phase == LiveCombatController.Phase.IN_BATTLE;
+    }
+
+    /** Flushes one final local CB_SHIPS snapshot on combat exit (including early withdrawals) without sending a premature CB_END. */
+    public static void flushFinalShipStatesIfActive() {
+        LiveCombatPlugin p = activePlugin;
+        if (p == null) return;
+        p.flushFinalShipStatesNow();
+    }
+
+    void flushFinalShipStatesNow() {
+        if (!active || sentFinalShipState || engine == null) return;
+        MultiplayerSession session = MultiplayerSession.get();
+        LiveCombatController c = LiveCombatController.get();
+        if (session == null || !session.isLinked() || c == null || !c.isInLiveBattle()) return;
+        sentFinalShipState = true;
+        try {
+            sendLocalShipStates(c, session, System.currentTimeMillis());
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: could not flush final combat ship states on exit", e);
+        }
+    }
+
+    private void sendLocalShipStates(LiveCombatController c, MultiplayerSession session, long now) {
+        lastSentMs = now;
+        List<ShipState> out = new ArrayList<ShipState>();
+        Set<String> seenLocalKeys = new HashSet<String>();
+        float localDp = 0f;
+        for (ShipAPI s : new ArrayList<ShipAPI>(engine.getShips())) {
+            if (s == null || s.isShuttlePod() || s.getParentStation() != null || s.isStationModule()) continue;
+            if (locallyControlled(s, c)) {
+                String k = keyOf(s);
+                seenLocalKeys.add(k);
+                if (!deployedLocalKeys.contains(k)) {
+                    deployedLocalKeys.add(k);
+                    if (!s.isFighter() && s.isAlive() && !s.isHulk()) {
+                        sendReinforcementDeploy(s, c, session);
+                    }
+                }
+                if (!s.isFighter() && s.isAlive() && !s.isHulk() && s.getFleetMember() != null) {
+                    try { localDp += Math.max(0f, s.getFleetMember().getDeploymentPointsCost()); } catch (RuntimeException ignored) { log.debug("Multiplayer: could not read local ship DP cost", ignored); }
+                }
+                ShipState captured = capture(s, c);
+                String latched = latchedFiringBitsByKey.remove(k);
+                if (latched != null && !latched.isEmpty()) {
+                    captured.firingBits = MirrorShipWeaponsSync.mergeFiringBits(captured.firingBits, latched);
+                    for (int wi = 0; wi < 30; wi++) {
+                        if (MirrorShipConditionSync.bitAt(captured.firingBits, wi)) captured.firing |= (1 << wi);
+                    }
+                }
+                if (latchedSystemActiveKeys.remove(k)) {
+                    captured.set(CombatProtocol.F_SYSTEM, true);
+                }
+                lastSentLocalState.put(k, captured);
+                out.add(captured);
+            }
+        }
+        // Replicate terminal destruction/disabled/retreat for any previously-deployed local ship that disappeared from engine.getShips().
+        appendMissingLocalTerminalStates(c, seenLocalKeys, out);
+        int myDpUsed = Math.round(localDp);
+        c.updateLocalDpUsed(myDpUsed);
+        initialScanDone = true;
+        for (com.makethefuture.multiplayer.net.MultiplayerMessage chunkMsg : CombatProtocol.shipsMessages(
+                c.getBattleId(), session.getLocalPeerId(), c.getBattleEpoch(),
+                myDpUsed, c.isLocalCombatSpeedVote(), now, out)) {
+            session.send(chunkMsg);
         }
     }
 
@@ -1604,6 +1648,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 if (f != null) {
                     keys.remove(f);
                     remoteControlled.remove(f);
+                    MirrorShipConditionSync.clearMirrorHullDeathGuard(f);
                     try { engine.removeEntity(f); } catch (RuntimeException ignored) {}
                 }
             }
@@ -1726,6 +1771,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         }
         for (ShipAPI s : toRelease) {
             remoteControlled.remove(s);
+            pilotForcedRemote.remove(s);
             handShipBackToNativeAi(s);
             String k = keys.get(s);
             if (k != null && !k.isEmpty()) releasedPeerShipKeys.add(k);
@@ -1740,25 +1786,20 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         claimVictory.restore(engine, false);
         claimVictory.unhookDialogs();
         for (ShipAPI s : new ArrayList<ShipAPI>(remoteControlled)) {
-            try {
-                if (s != null) {
-                    MirrorShipConditionSync.clearSpuriousMalfunctionSuppression(s);
-                    MirrorShipConditionSync.clearMirrorHullDeathGuard(s);
-                    MirrorShipWeaponsSync.restoreCarrierLaunchBays(s);
-                    if (s.getAllWeapons() != null) {
-                        for (com.fs.starfarer.api.combat.WeaponAPI w : s.getAllWeapons()) {
-                            if (w != null) w.setSuspendAutomaticTurning(false);
-                        }
-                    }
-                    if (s.isAlive() && (s.getShipAI() == null || s.getShipAI() instanceof RemoteMirrorShipAI) && s != engine.getPlayerShip()) {
-                        s.resetDefaultAI();
-                    }
-                }
-            } catch (RuntimeException e) { /* ignore */ }
+            handShipBackToNativeAi(s);
         }
         remoteControlled.clear();
+        pilotForcedRemote.clear();
         mirroredFighterLastSeenMs.clear();
-        try { if (engine != null) engine.setDoNotEndCombat(false); } catch (RuntimeException ignored) {}
+        // Sweep every live ship/fighter in the engine so no lingering hull-death guard can ever leave a 1-HP immortal husk.
+        try {
+            if (engine != null && engine.getShips() != null) {
+                for (ShipAPI s : new ArrayList<ShipAPI>(engine.getShips())) {
+                    if (s != null) MirrorShipConditionSync.clearMirrorHullDeathGuard(s);
+                }
+            }
+        } catch (RuntimeException ignored) { log.debug("Multiplayer: could not sweep hull-death guards on release", ignored); }
+        try { if (engine != null) engine.setDoNotEndCombat(false); } catch (RuntimeException ignored) { log.debug("Multiplayer: could not clear doNotEndCombat on release", ignored); }
     }
 
     /** Pure: synthesizes a RosterShip for a combat-spawned ship/drone (e.g. station Ravelin) that has no FleetMemberAPI. */

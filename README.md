@@ -15,7 +15,7 @@ No port forwarding. No rented server. No save-file juggling. Start the Multiplay
 ![The Multiplayer button sits right on the main menu.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/01_main_menu.png)
 *The Multiplayer button sits right on the main menu.*
 
-**Version 1.0** for Starsector **0.98.5a-RC10** · MIT License · Full source bundled · Windows and Linux `x86_64`
+**Version 1.0** for Starsector **0.98.5a-RC10** · GNU AGPLv3 · Full source bundled · Windows and Linux `x86_64`
 
 ## Find a crew
 
@@ -233,7 +233,7 @@ If something goes wrong while playing Multiplayer, you can save a debug bundle a
 - **When to click it:** right after the problem happens, and **before** you restart Starsector. Starsector clears `starsector.log` each time it starts, so restarting first loses the details of the problem.
 - **What is saved:** one zip file containing a copy of `starsector.log`, the Multiplayer Helper's own logs, your list of enabled mods (`mods/enabled_mods.json`), and a short summary with the Multiplayer and Starsector versions, your operating system, your UI scale, whether you were hosting or joining, and the latest combat and sync events.
 - **Your privacy:** room passwords, private keys, login tokens and your Starsector serial key are removed from the bundle automatically.
-- **Where it is saved:** in a folder called `multiplayer-debug-bundles` inside your Starsector folder. When the bundle is saved, the Multiplayer window shows the full path of the zip file, so you can find it and attach it to your bug report.
+- **Where it is saved:** in `saves/common/Multiplayer/debug-bundles` inside your Starsector folder. When the bundle is saved, the Multiplayer window shows the full path of the zip file, so you can find it and attach it to your bug report.
 
 ## Changelog
 
@@ -264,7 +264,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full version history.
 
 ## License
 
-MIT License, Copyright (c) 2026 MakeTheFuture. See [LICENSE](LICENSE). Source is bundled in the download and on [GitHub](https://github.com/MakeTheFuture/starsector-multiplayer).
+Licensed under **GNU AGPLv3** (`AGPL-3.0-or-later`) with a **Section 7 Starsector Linking Exception** (allowing linking with Starsector and allowing other Starsector mods to call `MultiplayerSyncAPI`), Copyright (c) 2026 MakeTheFuture. See [LICENSE](LICENSE). Source is bundled in the download and on [GitHub](https://github.com/MakeTheFuture/starsector-multiplayer).
 
 ---
 

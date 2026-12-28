@@ -678,6 +678,7 @@ public final class LiveCombatGame {
             }
             log.info("Multiplayer: combat end | battleId=" + finishedBattleId
                     + " mode=" + (c.isPvp() ? "pvp" : "coop") + " reason=returned");
+            LiveCombatPlugin.flushFinalShipStatesIfActive();
             WorldDriftChecksumController.get().noteGraceWindow("combat-return");
             c.coopBattleOver(sender(), session.isLinked());
             c.finishBattle();

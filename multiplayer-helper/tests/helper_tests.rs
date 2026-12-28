@@ -172,7 +172,7 @@ fn existing_save_is_backed_up_not_overwritten() {
     let backup = out.backup.expect("older save should be kept as a backup");
     assert!(backup.starts_with("save_Same.backup-"));
     let bdir = saves::backup_dir_for(&dst);
-    assert!(!bdir.starts_with(&dst), "backups live outside the saves folder");
+    assert_eq!(bdir, dst.join("common").join("Multiplayer").join(saves::BACKUP_DIR_NAME), "backups live under saves/common/Multiplayer/save-backups");
     let old = std::fs::read_to_string(bdir.join(&backup).join("campaign.xml")).unwrap();
     assert!(old.contains("old"));
     let new = std::fs::read_to_string(dst.join("save_Same/campaign.xml")).unwrap();
@@ -200,7 +200,7 @@ fn repeated_joins_keep_saves_folder_clean_and_roll_backups() {
     make_save(&dst, "save_Roll", "old");
     let zip = saves::zip_save(&src, "save_Roll").unwrap();
     let bdir = saves::backup_dir_for(&dst);
-    assert_eq!(bdir, root.join(saves::BACKUP_DIR_NAME));
+    assert_eq!(bdir, dst.join("common").join("Multiplayer").join(saves::BACKUP_DIR_NAME));
     for i in 0..6 {
         let out = saves::extract_save_zip(&zip, &dst, "x").unwrap();
         assert!(out.backup.is_some(), "join {i} should keep the older save");

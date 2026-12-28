@@ -48,6 +48,7 @@ public final class SpaceEntitiesSyncController {
     private float pollTimer = 0f;
     private long seq = 0L;
     private final Map<String, String> lastContainerSig = new LinkedHashMap<String, String>();
+    private final Map<String, String> lastContainerCargoSig = new LinkedHashMap<String, String>();
     private final Map<String, String> lastMegaSig = new LinkedHashMap<String, String>();
     private String lastWormholeSig = "";
     private boolean hostileListenerRegistered = false;
@@ -70,6 +71,7 @@ public final class SpaceEntitiesSyncController {
         saving = false;
         pollTimer = 0f;
         lastContainerSig.clear();
+        lastContainerCargoSig.clear();
         lastMegaSig.clear();
         lastWormholeSig = "";
         knownWormholeIds.clear();
@@ -82,6 +84,7 @@ public final class SpaceEntitiesSyncController {
 
     public void triggerSnapshotForNewPeer() {
         lastContainerSig.clear();
+        lastContainerCargoSig.clear();
         lastMegaSig.clear();
         lastWormholeSig = "";
         pollTimer = POLL_INTERVAL_S;
@@ -266,10 +269,39 @@ public final class SpaceEntitiesSyncController {
         }
     }
 
+    /** Pure: true when an entity's current circular orbit matches the synced orbit track (allowing native OrbitAPI to advance smoothly). */
+    public static boolean sameOrbitTrack(String curFocusId, float curRadius, float curDays,
+                                         String targetFocusId, float targetRadius, float targetDays) {
+        if (curFocusId == null || curFocusId.isEmpty() || targetFocusId == null || targetFocusId.isEmpty()) return false;
+        return curFocusId.equals(targetFocusId)
+                && Math.abs(curRadius - targetRadius) <= 2f
+                && Math.abs(curDays - targetDays) <= 0.05f;
+    }
+
+    /**
+     * Pure: single-authority broadcast decision for containers.
+     * Host broadcasts on any signature change (orbit track, stationary location, or cargo).
+     * Guests broadcast a brand-new local pod once so Host adopts it, and thereafter ONLY when cargo changes — never fighting Host over pod position/orbit.
+     */
+    public static boolean shouldBroadcastContainer(boolean isHost, boolean alreadyKnown,
+                                                   String prevSig, String newSig,
+                                                   String prevCargoSig, String newCargoSig) {
+        if (isHost) {
+            return newSig != null && !newSig.equals(prevSig);
+        }
+        if (!alreadyKnown) return true;
+        return newCargoSig != null && !newCargoSig.equals(prevCargoSig);
+    }
+
+    /** Pure: only newly created pods or Host-authoritative updates may set a pod's orbit or location. */
+    public static boolean shouldApplyContainerMotion(boolean created, boolean fromHost) {
+        return created || fromHost;
+    }
+
     private void pollContainers(SectorAPI sector, MultiplayerSession session, String localId) {
         try {
             SharedFleetMirrorController.get().purgeBeforeContainerSync(sector, session);
-            Set<String> seen = new LinkedHashSet<String>();
+            boolean isHost = session.isHostSide();
             List<LocationAPI> locs = new ArrayList<LocationAPI>();
             if (sector.getPlayerFleet() != null && sector.getPlayerFleet().getContainingLocation() != null) {
                 locs.add(sector.getPlayerFleet().getContainingLocation());
@@ -278,11 +310,9 @@ public final class SpaceEntitiesSyncController {
                 String locId = LocalFleetState.locationId(loc);
                 for (CustomCampaignEntityAPI e : loc.getCustomEntities()) {
                     if (e == null || e.getId() == null) continue;
-                    String type = e.getCustomEntityType();
                     boolean isPods = isCargoPods(e);
                     boolean isAbandoned = isAbandonedStation(e);
                     if (!isPods && !isAbandoned) continue;
-                    seen.add(e.getId());
                     CargoAPI cargo = isPods ? e.getCargo() : getAbandonedStationCargo(e);
                     ContainerSnapshot snap = new ContainerSnapshot();
                     snap.entityId = e.getId();
@@ -290,11 +320,27 @@ public final class SpaceEntitiesSyncController {
                     snap.kind = isPods ? "pods" : "abandoned_station";
                     snap.x = e.getLocation() != null ? e.getLocation().x : 0f;
                     snap.y = e.getLocation() != null ? e.getLocation().y : 0f;
+                    if (isPods && e.getOrbit() != null && e.getOrbitFocus() != null) {
+                        String focusId = e.getOrbitFocus().getId();
+                        float period = e.getCircularOrbitPeriod();
+                        if (focusId != null && !focusId.isEmpty() && period > 0f) {
+                            snap.orbitFocusId = focusId;
+                            snap.orbitRadius = e.getCircularOrbitRadius();
+                            snap.orbitAngle = e.getCircularOrbitAngle();
+                            snap.orbitDays = period;
+                        }
+                    }
                     snap.removed = false;
                     snap.cargoEncoded = encodeCargo(cargo);
+                    snap.fromHost = isHost;
                     String sig = snap.signature();
-                    if (!sig.equals(lastContainerSig.get(e.getId()))) {
+                    String cargoSig = snap.cargoSignature();
+                    boolean alreadyKnown = lastContainerSig.containsKey(e.getId());
+                    if (shouldBroadcastContainer(isHost, alreadyKnown,
+                            lastContainerSig.get(e.getId()), sig,
+                            lastContainerCargoSig.get(e.getId()), cargoSig)) {
                         lastContainerSig.put(e.getId(), sig);
+                        lastContainerCargoSig.put(e.getId(), cargoSig);
                         session.send(SpaceEntitiesProtocol.buildContainerMsg(localId, ++seq, snap));
                     }
                 }
@@ -330,6 +376,9 @@ public final class SpaceEntitiesSyncController {
             target.applyContainer(snap);
             applied.add("id"); applied.add("loc"); applied.add("k"); applied.add("x");
             applied.add("y"); applied.add("rm"); applied.add("c");
+            if (snap.hasOrbit()) {
+                applied.add("of"); applied.add("or"); applied.add("oa"); applied.add("od");
+            }
         } else if (SpaceEntitiesProtocol.ENT_MEGA.equals(msg.type)) {
             for (MegaFlag f : SpaceEntitiesProtocol.decodeMegaMsg(msg)) {
                 target.applyMegaFlag(f);
@@ -457,6 +506,17 @@ public final class SpaceEntitiesSyncController {
         }
     }
 
+    private static SectorEntityToken resolveOrbitFocus(SectorAPI sector, LocationAPI loc, String focusId) {
+        if (focusId == null || focusId.isEmpty()) return null;
+        SectorEntityToken focus = sector == null ? null : sector.getEntityById(focusId);
+        if (focus == null && loc != null) {
+            for (SectorEntityToken c : loc.getAllEntities()) {
+                if (c != null && focusId.equals(c.getId())) { focus = c; break; }
+            }
+        }
+        return focus;
+    }
+
     private void applyContainer(SectorAPI sector, ContainerSnapshot snap) {
         if (snap == null || snap.entityId.isEmpty()) return;
         try {
@@ -468,6 +528,7 @@ public final class SpaceEntitiesSyncController {
                     existing.getContainingLocation().removeEntity(existing);
                 }
                 lastContainerSig.remove(snap.entityId);
+                lastContainerCargoSig.remove(snap.entityId);
                 return;
             }
             if ("pods".equals(snap.kind)) {
@@ -478,18 +539,44 @@ public final class SpaceEntitiesSyncController {
                     created = true;
                 }
                 SharedFleetMirrorController.get().noteSyncedCargoPod(snap.entityId);
-                existing.setLocation(snap.x, snap.y);
+                if (shouldApplyContainerMotion(created, snap.fromHost)) {
+                    if (snap.hasOrbit()) {
+                        SectorEntityToken focus = resolveOrbitFocus(sector, loc, snap.orbitFocusId);
+                        if (focus != null) {
+                            boolean curOrbit = existing.getOrbit() != null && existing.getOrbitFocus() != null
+                                    && existing.getOrbitFocus().getId() != null;
+                            boolean sameTrack = !created && curOrbit && sameOrbitTrack(
+                                    existing.getOrbitFocus().getId(), existing.getCircularOrbitRadius(),
+                                    existing.getCircularOrbitPeriod(),
+                                    snap.orbitFocusId, snap.orbitRadius, snap.orbitDays);
+                            if (!sameTrack) {
+                                existing.setCircularOrbit(focus, snap.orbitAngle, snap.orbitRadius, snap.orbitDays);
+                                if (existing.getOrbit() != null) existing.getOrbit().updateLocation();
+                            }
+                        } else {
+                            existing.setLocation(snap.x, snap.y);
+                        }
+                    } else {
+                        if (existing.getOrbit() != null) {
+                            existing.setOrbit(null);
+                        }
+                        existing.setLocation(snap.x, snap.y);
+                    }
+                }
                 CargoAPI cargo = existing.getCargo();
                 if (cargo != null) applyCargo(cargo, snap.cargoEncoded);
                 if (created) {
                     log.info("Multiplayer: cargo pods synced | id=" + snap.entityId + " loc=" + snap.locationId
-                            + " at=(" + Math.round(snap.x) + "," + Math.round(snap.y) + ")");
+                            + (snap.hasOrbit()
+                                    ? (" orbit=" + snap.orbitFocusId + "@" + Math.round(snap.orbitRadius) + "/" + Math.round(snap.orbitDays) + "d")
+                                    : (" at=(" + Math.round(snap.x) + "," + Math.round(snap.y) + ")")));
                 }
             } else if ("abandoned_station".equals(snap.kind) && existing instanceof CustomCampaignEntityAPI) {
                 CargoAPI cargo = getAbandonedStationCargo((CustomCampaignEntityAPI) existing);
                 if (cargo != null) applyCargo(cargo, snap.cargoEncoded);
             }
             lastContainerSig.put(snap.entityId, snap.signature());
+            lastContainerCargoSig.put(snap.entityId, snap.cargoSignature());
         } catch (RuntimeException e) {
             log.warn("Multiplayer: error applying container snapshot", e);
         }

@@ -3,7 +3,7 @@ setlocal
 title Starsector + Multiplayer Helper - Third Window (Port 19423)
 set "SCRIPT_DIR=%~dp0"
 for %%I in ("%SCRIPT_DIR%..\..\..\..") do set "GAME_DIR=%%~fI"
-set "LOG_NAME=logs-window-3"
+set "LOG_NAME=saves\common\Multiplayer\logs\window-3"
 set "LOG_DIR=%GAME_DIR%\%LOG_NAME%"
 if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"
 

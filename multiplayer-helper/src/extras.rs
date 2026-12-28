@@ -79,15 +79,19 @@ fn safe_key(key: &str) -> Result<String> {
     Ok(k)
 }
 
-/// Folder that keeps Guest fleets, next to the helper identity file.
-pub fn fleet_store_dir(identity_file: Option<&Path>, saves_dir: &Path) -> PathBuf {
-    if let Some(id) = identity_file
-        && let Some(parent) = id.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        return parent.join("guest-fleets");
+/// Folder that keeps Guest fleets inside Starsector's vanilla saves/common/Multiplayer/ tree.
+pub fn fleet_store_dir(_identity_file: Option<&Path>, saves_dir: &Path) -> PathBuf {
+    saves_dir.join("common").join("Multiplayer").join("guest-fleets")
+}
+
+/// Legacy pre-1.1.0 guest-fleets folder next to the helper identity file (fallback read only).
+pub fn legacy_fleet_store_dir(identity_file: Option<&Path>) -> Option<PathBuf> {
+    let id = identity_file?;
+    let parent = id.parent()?;
+    if parent.as_os_str().is_empty() {
+        return None;
     }
-    saves_dir.join("common").join("multiplayer-guest-fleets")
+    Some(parent.join("guest-fleets"))
 }
 
 /// Scopes a guest-fleet key with a short prefix of the helper's node id so multiple
@@ -438,6 +442,20 @@ mod tests {
         assert!(out.contains("ship|hammerhead|hammerhead_Support|0|ISS A|WS 001=lightmg|heavyarmor||0|0"), "{out}");
         assert!(out.contains("item|RESOURCES|supplies|179"), "{out}");
         assert!(out.contains("item|WEAPONS|railgun|2"), "{out}");
+    }
+
+    #[test]
+    fn runtime_dirs_live_under_saves_common_multiplayer() {
+        let root = std::env::temp_dir().join(format!("mp-gb298-dirs-{}", std::process::id()));
+        let saves = root.join("saves");
+        let id_file = root.join("helper").join("identity.key");
+        let fleets = fleet_store_dir(Some(&id_file), &saves);
+        assert_eq!(fleets, saves.join("common").join("Multiplayer").join("guest-fleets"));
+        assert_eq!(legacy_fleet_store_dir(Some(&id_file)), Some(root.join("helper").join("guest-fleets")));
+        assert_eq!(
+            crate::saves::backup_dir_for(&saves),
+            saves.join("common").join("Multiplayer").join("save-backups")
+        );
     }
 
     #[test]

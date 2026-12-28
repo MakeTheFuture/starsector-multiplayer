@@ -151,7 +151,7 @@ All mod classes live under `com.makethefuture.multiplayer` (protocol classes in 
    look-only mods that may differ.
 5. **Direct save loading (`DirectSaveLoader`):** the Guest loads the received save straight from the main menu through
    Starsector's own save-load flow, without restarting or copying files. Temporary joined saves are cleaned up if left
-   unmodified when the player leaves. Rolling save backups are kept in `multiplayer-save-backups/` outside `saves/`.
+   unmodified when the player leaves. Rolling save backups are kept in `saves/common/Multiplayer/save-backups/`.
 6. **Starting fleet:** the Guest picks **Fresh** (a light Wolf frigate with starter supplies, fuel and credits),
    **Import** (bring a fleet from one of their own saves, including exact vents, capacitors, hull mods, S-mods, D-mods,
    weapons and fighter wings, parsed by `multiplayer-helper/src/extras.rs`), **Clone** (a copy of the Host's fleet), or

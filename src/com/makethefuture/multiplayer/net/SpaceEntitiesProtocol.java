@@ -45,12 +45,32 @@ public final class SpaceEntitiesProtocol {
         public String locationId = "";
         public String kind = ""; // "pods" or "abandoned_station"
         public float x = 0f, y = 0f;
+        public String orbitFocusId = "";
+        public float orbitRadius = 0f;
+        public float orbitAngle = 0f;
+        public float orbitDays = 0f;
         public boolean removed = false;
         public String cargoEncoded = ""; // encoded MarketEconomyProtocol.CargoDelta list
+        public boolean fromHost = true;
 
+        public boolean hasOrbit() {
+            return orbitFocusId != null && !orbitFocusId.isEmpty() && orbitDays > 0f;
+        }
+
+        /** Authoritative signature: orbiting pods key on orbit track (not live x/y/angle) so vanilla OrbitAPI runs smoothly without re-snapping. */
         public String signature() {
+            if (hasOrbit()) {
+                return entityId + "|" + locationId + "|" + kind
+                        + "|orb:" + orbitFocusId + ":" + Math.round(orbitRadius) + ":" + Math.round(orbitDays * 10f)
+                        + "|" + (removed ? "1" : "0") + "|" + cargoEncoded;
+            }
             return entityId + "|" + locationId + "|" + kind + "|" + Math.round(x) + "|" + Math.round(y)
                     + "|" + (removed ? "1" : "0") + "|" + cargoEncoded;
+        }
+
+        /** Cargo-only signature used by Guests for already-synced pods so Guests never fight Host over pod position or orbit. */
+        public String cargoSignature() {
+            return entityId + "|" + locationId + "|" + kind + "|" + (removed ? "1" : "0") + "|" + cargoEncoded;
         }
     }
 
@@ -98,6 +118,12 @@ public final class SpaceEntitiesProtocol {
         m.put("k", c.kind);
         m.put("x", c.x);
         m.put("y", c.y);
+        if (c.hasOrbit()) {
+            m.put("of", c.orbitFocusId);
+            m.put("or", c.orbitRadius);
+            m.put("oa", c.orbitAngle);
+            m.put("od", c.orbitDays);
+        }
         m.put("rm", c.removed);
         m.put("c", c.cargoEncoded);
         return m;
@@ -111,8 +137,14 @@ public final class SpaceEntitiesProtocol {
         c.kind = m.get("k", "");
         c.x = m.getFloat("x", 0f);
         c.y = m.getFloat("y", 0f);
+        c.orbitFocusId = m.get("of", "");
+        c.orbitRadius = m.getFloat("or", 0f);
+        c.orbitAngle = m.getFloat("oa", 0f);
+        c.orbitDays = m.getFloat("od", 0f);
         c.removed = m.getBool("rm", false);
         c.cargoEncoded = m.get("c", "");
+        String origin = m.get("origin", "");
+        c.fromHost = origin.isEmpty() || "host".equals(origin);
         return c;
     }
 
