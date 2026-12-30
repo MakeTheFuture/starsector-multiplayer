@@ -22,7 +22,7 @@ import com.fs.starfarer.api.util.Misc;
 
 /**
  * 0.7.2: Synchronizes the campaign clock and planetary / jump-point / orbital-station angles
- * from the current world authority to all other connected players.
+ * from the Host to all other connected players.
  *
  * Prevents planet phase drift (such as Planet Garnir ending up on the opposite side of an
  * asteroid belt when one player pauses in a dialog/menu or joins after a delay).
@@ -59,13 +59,47 @@ public final class OrbitAndClockSyncController {
     private boolean wasLinked = false;
     private boolean forceNextClientClockSnap = false;
     private boolean wasLocalBlocked = false;
+    private int lastLinkEndSerial = 0;
+    private SectorAPI lastSector = null;
     private final com.makethefuture.multiplayer.net.RegionAuthorityModel.EpochTracker orbitEpochTracker = new com.makethefuture.multiplayer.net.RegionAuthorityModel.EpochTracker();
 
     private OrbitAndClockSyncController() {}
 
     /** Pure: returns true when the client's campaign clock should snap to the authority's timestamp. */
+    /** Missing or invalid timestamp. Starsector's campaign years are before 1970, so valid timestamps are negative. */
+    public static final long NO_TIMESTAMP = Long.MIN_VALUE;
+
+    public static boolean isValidTimestamp(long ts) {
+        // Keep a generous range around the game's calendar and reject malicious or malformed values.
+        return ts != NO_TIMESTAMP && ts >= MIN_TIMESTAMP && ts <= MAX_TIMESTAMP;
+    }
+
+    private static final long MIN_TIMESTAMP = new java.util.GregorianCalendar(1, 0, 1).getTimeInMillis();
+    private static final long MAX_TIMESTAMP = new java.util.GregorianCalendar(10000, 0, 1).getTimeInMillis();
+
+    public static long readTimestamp(MultiplayerMessage m) {
+        if (m == null) return NO_TIMESTAMP;
+        String raw = m.get("ts");
+        if (raw == null) return NO_TIMESTAMP;
+        try {
+            long ts = Long.parseLong(raw.trim());
+            return isValidTimestamp(ts) ? ts : NO_TIMESTAMP;
+        } catch (NumberFormatException e) {
+            return NO_TIMESTAMP;
+        }
+    }
+
+    static boolean isHostClockMessage(MultiplayerMessage m) {
+        if (m == null) return false;
+        String from = m.get("from", "");
+        String peer = m.get("peer", "");
+        return (from.isEmpty() || MultiplayerSession.HOST_PEER_ID.equals(from))
+                && (peer.isEmpty() || MultiplayerSession.HOST_PEER_ID.equals(peer))
+                && readTimestamp(m) != NO_TIMESTAMP;
+    }
+
     public static boolean shouldSnapClock(long localTs, long remoteTs, boolean forceImmediate) {
-        if (remoteTs <= 0L) return false;
+        if (!isValidTimestamp(remoteTs)) return false;
         if (forceImmediate) return localTs != remoteTs;
         return Math.abs(remoteTs - localTs) > CLOCK_DRIFT_THRESHOLD_MS;
     }
@@ -87,8 +121,55 @@ public final class OrbitAndClockSyncController {
         wasLinked = false;
         forceNextClientClockSnap = false;
         wasLocalBlocked = false;
+        lastSector = null;
         orbitCorrections.clear();
     }
+
+    /**
+     * 1.1.0 Row 4 (Mixed): Ride-Along co-pilots and Spectators follow the Host's campaign clock.
+     * While the Host is paused or blocked in a dialog they stay locked to the Host even if an
+     * Own-Fleet captain holds clock authority and keeps running.
+     */
+    public static boolean followerLockedToHost(boolean linked, boolean localRider, boolean localSpectator,
+                                               boolean hostPausedOrBlocked) {
+        return linked && (localRider || localSpectator) && hostPausedOrBlocked;
+    }
+
+    /** Pure: a locked follower accepts clock ticks only while the Host itself is the clock authority. */
+    public static boolean shouldApplyIncomingClock(boolean followerLocked, String clockAuthorityPeerId) {
+        if (!followerLocked) return true;
+        return clockAuthorityPeerId == null || clockAuthorityPeerId.isEmpty()
+                || MultiplayerSession.HOST_PEER_ID.equals(clockAuthorityPeerId);
+    }
+
+    /** True when the Host's last reported campaign status is paused or blocked (dialog, menu, combat...). */
+    public static boolean hostPausedOrBlocked(MultiplayerSession session) {
+        if (session == null) return false;
+        try {
+            for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
+                if (rp != null && MultiplayerSession.HOST_PEER_ID.equals(rp.id)) {
+                    if (LocalFleetState.isBlockingStatus(rp.status)) return true;
+                    MultiplayerMessage st = rp.lastState;
+                    return st != null && (st.getBool("busy", false) || st.getBool("paused", false));
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: could not read Host pause state for follower clock lock", e);
+        }
+        return false;
+    }
+
+    /** True when this client is a Ride-Along or Spectator that must stay locked to a paused/blocked Host. */
+    public static boolean localFollowerLockedToHost(MultiplayerSession session) {
+        if (session == null || session.isHostSide()) return false;
+        boolean rider = false;
+        try { rider = RiderFleetController.get().isLocalRider(); } catch (RuntimeException e) { log.warn("Multiplayer: rider check failed for follower clock lock", e); }
+        boolean spectator = false;
+        try { spectator = session.isLocalSpectator(); } catch (RuntimeException e) { log.warn("Multiplayer: spectator check failed for follower clock lock", e); }
+        return followerLockedToHost(session.isLinked(), rider, spectator, hostPausedOrBlocked(session));
+    }
+
+    private boolean followerPauseHeld = false;
 
     public void advance(SectorAPI sector, MultiplayerSession session, boolean localBlocked) {
         if (sector == null || session == null) return;
@@ -99,8 +180,11 @@ public final class OrbitAndClockSyncController {
             if (wasLinked) reset();
             return;
         }
-        if (!wasLinked) {
+        int linkEnd = session.getLinkEndSerial();
+        if (!wasLinked || lastSector != sector || lastLinkEndSerial != linkEnd) {
             wasLinked = true;
+            lastSector = sector;
+            lastLinkEndSerial = linkEnd;
             lastClockSendMs = 0L;
             lastOrbitSendMs = 0L;
             forceNextClientClockSnap = true;
@@ -113,7 +197,19 @@ public final class OrbitAndClockSyncController {
 
         long now = System.currentTimeMillis();
         // 0.7.3: Global campaign clock leader is independent of per-region authority.
-        if (session.isClockAuthority()) {
+        boolean followerLocked = localFollowerLockedToHost(session);
+        if (followerLocked) {
+            try { if (!sector.isPaused()) sector.setPaused(true); } catch (RuntimeException e) { log.warn("Multiplayer: could not hold follower paused with Host", e); }
+            followerPauseHeld = true;
+        } else if (followerPauseHeld) {
+            followerPauseHeld = false;
+            // Release only the pause this lock applied; local dialogs/menus keep vanilla pause.
+            if (!localBlocked && !CampaignSpeedAndPauseController.get().isSharedPaused()) {
+                try { if (sector.isPaused()) sector.setPaused(false); } catch (RuntimeException e) { log.warn("Multiplayer: could not release follower pause after Host resumed", e); }
+            }
+        }
+
+        if (session.isHostSide()) {
             session.drainClockSyncUpdates();
             broadcastClockIfDue(sector, session, now);
         } else {
@@ -134,16 +230,36 @@ public final class OrbitAndClockSyncController {
         }
     }
 
+    static MultiplayerMessage currentClockMessage(SectorAPI sector, boolean initial) {
+        if (sector == null) return null;
+        CampaignClockAPI clk = sector.getClock();
+        if (clk == null || !isValidTimestamp(clk.getTimestamp())) return null;
+        return MultiplayerProtocol.clockSyncMessage(
+                clk.getTimestamp(), clk.getCycle(), clk.getMonth(), clk.getDay())
+                .put("from", MultiplayerSession.HOST_PEER_ID)
+                .put("t", System.currentTimeMillis())
+                .put("spd", clk.getSecondsPerDay())
+                .put("paused", sector.isPaused())
+                .put("initial", initial);
+    }
+
+    /** Keeps the Host's clock available to guests while the Host is in tactical combat. */
+    public void advanceDuringCombat(SectorAPI sector, MultiplayerSession session) {
+        if (sector == null || session == null || !session.isLinked()) return;
+        if (session.isHostSide()) {
+            session.drainClockSyncUpdates();
+            broadcastClockIfDue(sector, session, System.currentTimeMillis());
+        } else {
+            applyIncomingClock(sector, session);
+        }
+    }
+
     private void broadcastClockIfDue(SectorAPI sector, MultiplayerSession session, long now) {
         if (now - lastClockSendMs < CLOCK_SYNC_INTERVAL_MS) return;
         lastClockSendMs = now;
         try {
-            CampaignClockAPI clk = sector.getClock();
-            if (clk == null) return;
-            MultiplayerMessage cm = MultiplayerProtocol.clockSyncMessage(
-                    clk.getTimestamp(), clk.getCycle(), clk.getMonth(), clk.getDay());
-            cm.put("t", System.currentTimeMillis()).put("spd", clk.getSecondsPerDay());
-            session.send(cm);
+            MultiplayerMessage cm = currentClockMessage(sector, false);
+            if (cm != null) session.send(cm);
         } catch (RuntimeException e) {
             log.warn("Multiplayer: clock sync send error", e);
         }
@@ -155,9 +271,10 @@ public final class OrbitAndClockSyncController {
         try {
             LinkedHashMap<String, StarSystemAPI> systems = collectOccupiedStarSystems(sector, session);
             for (Map.Entry<String, StarSystemAPI> entry : systems.entrySet()) {
+                if (!session.isRegionAuthorityForLocation(entry.getKey())) continue;
                 Map<String, Float> angles = captureSystemOrbitAngles(sector, entry.getValue());
                 if (!angles.isEmpty()) {
-                    String regId = session.getMyRegionId(entry.getKey());
+                    String regId = CustomEntitySyncController.regionIdForSnapshot(entry.getKey());
                     int ep = session.getRegionEpoch(regId);
                     MultiplayerMessage om = MultiplayerProtocol.orbitSyncMessage(entry.getKey(), MultiplayerProtocol.encodeOrbitAngles(angles));
                     if (!regId.isEmpty()) om.put("reg", regId).put("ep", ep);
@@ -172,29 +289,33 @@ public final class OrbitAndClockSyncController {
     private void applyIncomingClock(SectorAPI sector, MultiplayerSession session) {
         List<MultiplayerMessage> msgs = session.drainClockSyncUpdates();
         if (msgs.isEmpty()) return;
-        MultiplayerMessage latest = msgs.get(msgs.size() - 1);
-        long remoteTs = latest.getLong("ts", -1L);
-        int cy = latest.getInt("cy", -1);
-        int mo = latest.getInt("mo", -1);
-        int da = latest.getInt("da", -1);
-        if (remoteTs <= 0L) return;
+        MultiplayerMessage latest = null;
+        boolean initial = false;
+        for (MultiplayerMessage m : msgs) {
+            if (!isHostClockMessage(m)) continue;
+            latest = m;
+            initial |= m.getBool("initial", false);
+        }
+        if (latest == null) return;
+        long remoteTs = readTimestamp(latest);
         try {
             CampaignClockAPI clk = sector.getClock();
             if (clk == null) return;
-            // Half-RTT compensation: the packet spent about half a round trip in transit, so the authority's
-            // clock has moved on since it stamped the message. Without this, network jitter shows up as jumps.
+            // Half-RTT compensation: the packet spent about half a round trip in transit, so the Host's
+            // clock has moved on since it stamped the message.
             int ping = clockAuthorityPingMs(session);
             float spd = latest.getFloat("spd", 0f);
-            if (!(spd > 0f)) spd = clk.getSecondsPerDay();
-            boolean paused = false;
-            try { paused = sector.isPaused(); } catch (RuntimeException ignored) {}
-            long target = paused ? remoteTs : compensateClockForHalfRtt(remoteTs, ping, spd);
-            if (shouldSnapClock(clk.getTimestamp(), target, forceNextClientClockSnap)) {
-                if (cy > 0 && mo > 0 && da > 0) {
-                    clk.set(cy, mo, da);
-                }
-                if (clk.getCal() != null) {
-                    clk.getCal().setTimeInMillis(target);
+            if (!(spd > 0f) || Float.isInfinite(spd)) spd = clk.getSecondsPerDay();
+            boolean paused = latest.getBool("paused", sector.isPaused());
+            long target = paused || initial ? remoteTs : compensateClockForHalfRtt(remoteTs, ping, spd);
+            if (!isValidTimestamp(target)) return;
+            boolean force = forceNextClientClockSnap || initial;
+            if (shouldSnapClock(clk.getTimestamp(), target, force)) {
+                long before = clk.getTimestamp();
+                setClockTimestamp(clk, target);
+                if (force || Math.abs(target - before) > 86_400_000L) {
+                    log.info("Multiplayer: campaign clock aligned with Host | date=" + clk.getDateString()
+                            + " reason=" + (force ? "join-or-resync" : "periodic"));
                 }
             }
             forceNextClientClockSnap = false;
@@ -203,16 +324,29 @@ public final class OrbitAndClockSyncController {
         }
     }
 
+    /**
+     * Sets both the calendar and Starsector's separate campaign timestamp.
+     * CampaignClockAPI.set() uses a zero-based Calendar month and copies the calendar into that timestamp.
+     */
+    public static void setClockTimestamp(CampaignClockAPI clk, long target) {
+        if (clk == null || !isValidTimestamp(target)) return;
+        java.util.GregorianCalendar cal = clk.getCal();
+        if (cal == null) return;
+        cal.setTimeInMillis(target);
+        clk.set(cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH),
+                cal.get(java.util.Calendar.DAY_OF_MONTH));
+        if (cal.getTimeInMillis() != target) cal.setTimeInMillis(target);
+    }
+
     /** Ping (ms) to the clock leader, or -1 when unknown. */
+    static String currentClockAuthority(MultiplayerSession session) {
+        return MultiplayerSession.HOST_PEER_ID;
+    }
+
     static int clockAuthorityPingMs(MultiplayerSession session) {
         if (session == null) return -1;
         try {
-            String clkAuth = null;
-            {
-                com.makethefuture.multiplayer.net.RegionAuthorityModel.Snapshot snap = session.getRegionSnapshot();
-                if (snap != null) clkAuth = snap.clockAuthorityPeerId;
-            }
-            if (clkAuth == null || clkAuth.isEmpty()) clkAuth = session.getWorldAuthorityPeerId();
+            String clkAuth = MultiplayerSession.HOST_PEER_ID;
             for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
                 if (rp != null && clkAuth.equals(rp.id) && rp.pingMs >= 0) return rp.pingMs;
             }
@@ -226,7 +360,7 @@ public final class OrbitAndClockSyncController {
      * One in-game day is 86,400,000 calendar ms and lasts secondsPerDay real seconds (10 s at 1x).
      */
     public static long compensateClockForHalfRtt(long remoteTs, int pingMs, float secondsPerDay) {
-        if (remoteTs <= 0L || pingMs <= 0 || !(secondsPerDay > 0f)) return remoteTs;
+        if (!isValidTimestamp(remoteTs) || pingMs <= 0 || !(secondsPerDay > 0f) || Float.isInfinite(secondsPerDay)) return remoteTs;
         double calendarPerRealMs = 86_400_000.0 / ((double) secondsPerDay * 1000.0);
         double half = Math.min(pingMs, 2000) / 2.0;
         return remoteTs + Math.round(half * calendarPerRealMs);
@@ -323,15 +457,42 @@ public final class OrbitAndClockSyncController {
         return next;
     }
 
+    /** Discovery shared by all corrections in one pass; never retained across frames. */
+    private static final class OrbitLookup {
+        private final SectorAPI sector;
+        private final Map<String, LocationAPI> locations = new java.util.HashMap<String, LocationAPI>();
+        private final Map<LocationAPI, Map<String, SectorEntityToken>> entities =
+                new java.util.IdentityHashMap<LocationAPI, Map<String, SectorEntityToken>>();
+
+        OrbitLookup(SectorAPI sector) { this.sector = sector; }
+
+        LocationAPI location(String id) {
+            if (locations.containsKey(id)) return locations.get(id);
+            LocationAPI loc = PartnerFleetController.resolveLocation(sector, id);
+            locations.put(id, loc);
+            return loc;
+        }
+
+        SectorEntityToken entity(LocationAPI loc, String key) {
+            Map<String, SectorEntityToken> found = entities.get(loc);
+            if (found == null) {
+                found = discoverOrbitingEntities(sector, loc);
+                entities.put(loc, found);
+            }
+            return found.get(key);
+        }
+    }
+
     private void easeOrbitCorrections(SectorAPI sector, long now) {
         if (orbitCorrections.isEmpty()) return;
+        OrbitLookup lookup = new OrbitLookup(sector);
         for (String ck : new ArrayList<String>(orbitCorrections.keySet())) {
             OrbitCorrection c = orbitCorrections.get(ck);
             if (c == null || now - c.receivedMs > ORBIT_CORRECTION_MAX_AGE_MS) { orbitCorrections.remove(ck); continue; }
             try {
-                LocationAPI loc = PartnerFleetController.resolveLocation(sector, c.locId);
+                LocationAPI loc = lookup.location(c.locId);
                 if (!(loc instanceof StarSystemAPI)) { orbitCorrections.remove(ck); continue; }
-                SectorEntityToken token = discoverOrbitingEntities(sector, loc).get(c.key);
+                SectorEntityToken token = lookup.entity(loc, c.key);
                 if (token == null && !isPrefixedOrbitKey(c.key)) token = loc.getEntityById(c.key);
                 if (token == null || !hasSyncableOrbit(token)) { orbitCorrections.remove(ck); continue; }
                 float dtMs = Math.max(0L, now - c.lastEaseMs);
@@ -475,14 +636,15 @@ public final class OrbitAndClockSyncController {
         try {
             SectorAPI sector = Global.getSector();
             String id = e.getId();
+            OrbitLookup lookup = new OrbitLookup(sector);
             for (String ck : new ArrayList<String>(orbitCorrections.keySet())) {
                 OrbitCorrection c = orbitCorrections.get(ck);
                 if (c == null) { orbitCorrections.remove(ck); continue; }
                 boolean match = false;
                 try {
-                    LocationAPI loc = PartnerFleetController.resolveLocation(sector, c.locId);
+                    LocationAPI loc = lookup.location(c.locId);
                     if (loc != null) {
-                        SectorEntityToken token = discoverOrbitingEntities(sector, loc).get(c.key);
+                        SectorEntityToken token = lookup.entity(loc, c.key);
                         if (token == null && !isPrefixedOrbitKey(c.key)) token = loc.getEntityById(c.key);
                         match = token == e;
                     }
@@ -560,7 +722,7 @@ public final class OrbitAndClockSyncController {
      * moons, orbital stations, derelict and modded stations, relays, caches, debris and any other
      * modded orbital body, plus colony orbital station fleets. Mobile fleets and player/partner
      * stand-in fleets are skipped. Only the given system's own entity and fleet lists are read
-     * (no full-sector scan) and this runs only on the ~1.5 s orbit sync cadence.
+     * (no full-sector scan). Each orbit sync or correction pass discovers a system at most once.
      */
     static Map<String, SectorEntityToken> discoverOrbitingEntities(SectorAPI sector, LocationAPI loc) {
         Map<String, SectorEntityToken> out = new LinkedHashMap<String, SectorEntityToken>();

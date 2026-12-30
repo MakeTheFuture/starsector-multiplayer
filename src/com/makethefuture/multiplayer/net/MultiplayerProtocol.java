@@ -1,6 +1,7 @@
 package com.makethefuture.multiplayer.net;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -96,6 +97,8 @@ public final class MultiplayerProtocol {
         public String nodeId = "";
         /** Host: random in-memory id of the current hosting session (never saved). Empty on guest HELLOs. */
         public String sessionId = "";
+        /** Host-configured look-only mod IDs sent only in HELLO_ACK; never trusted from a Guest HELLO. */
+        public Set<String> cosmeticMods = Collections.emptySet();
 
         public MultiplayerMessage toMessage(String type) {
             MultiplayerMessage m = new MultiplayerMessage(type);
@@ -120,6 +123,9 @@ public final class MultiplayerProtocol {
             }
             if (nodeId != null && !nodeId.isEmpty()) m.put("nid", nodeId);
             if (sessionId != null && !sessionId.isEmpty()) m.put("sid", sessionId);
+            if (cosmeticMods != null && !cosmeticMods.isEmpty()) {
+                m.put("cosmeticMods", joinCosmeticMods(cosmeticMods));
+            }
             return m;
         }
 
@@ -143,6 +149,7 @@ public final class MultiplayerProtocol {
             h.riderShipId = h.spectator ? "" : m.get(RiderProtocol.KEY_RIDER_SHIP_ID, "");
             h.nodeId = m.get("nid", "");
             h.sessionId = m.get("sid", "");
+            h.cosmeticMods = splitCosmeticMods(m.get("cosmeticMods", ""));
             return h;
         }
     }
@@ -161,7 +168,7 @@ public final class MultiplayerProtocol {
         if (p.isEmpty()) return "";
         try {
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
-            byte[] d = md.digest((PASSWORD_SALT + p).getBytes("UTF-8"));
+            byte[] d = md.digest((PASSWORD_SALT + p).getBytes(java.nio.charset.StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder(d.length * 2);
             for (byte b : d) {
                 int v = b & 0xff;
@@ -171,8 +178,6 @@ public final class MultiplayerProtocol {
             return sb.toString();
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 not available", e);
-        } catch (java.io.UnsupportedEncodingException e) {
-            throw new IllegalStateException("UTF-8 not available", e);
         }
     }
 
@@ -250,6 +255,55 @@ public final class MultiplayerProtocol {
         return out;
     }
 
+    /** Maximum number of host-configured cosmetic mod exemptions accepted or advertised. */
+    public static final int MAX_COSMETIC_MODS = 64;
+    /** Maximum length of one cosmetic mod ID. */
+    public static final int MAX_COSMETIC_MOD_ID_LEN = 128;
+
+    /** Returns true when id is a valid non-core mod ID allowed in cosmeticMods. "multiplayer" can never be exempted. */
+    public static boolean isValidCosmeticModId(String id) {
+        if (id == null) return false;
+        String t = id.trim();
+        if (t.isEmpty() || t.length() > MAX_COSMETIC_MOD_ID_LEN) return false;
+        if ("multiplayer".equalsIgnoreCase(t)) return false;
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c < 0x20 || c == 0x7f || c == '@' || c == ';' || c == ',') return false;
+            if ((c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)) return false;
+        }
+        return true;
+    }
+
+    /** Normalizes, deduplicates, sorts and bounds cosmetic mod IDs; always strips "multiplayer" and invalid entries. */
+    public static Set<String> normalizeCosmeticMods(Collection<String> raw) {
+        if (raw == null || raw.isEmpty()) return Collections.emptySet();
+        TreeSet<String> sorted = new TreeSet<String>();
+        for (String s : raw) {
+            if (isValidCosmeticModId(s)) {
+                sorted.add(s.trim().toLowerCase(java.util.Locale.ROOT));
+                if (sorted.size() >= MAX_COSMETIC_MODS) break;
+            }
+        }
+        if (sorted.isEmpty()) return Collections.emptySet();
+        return Collections.unmodifiableSet(new java.util.LinkedHashSet<String>(sorted));
+    }
+
+    public static String joinCosmeticMods(Collection<String> ids) {
+        Set<String> clean = normalizeCosmeticMods(ids);
+        if (clean.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String id : clean) {
+            if (sb.length() > 0) sb.append(';');
+            sb.append(id);
+        }
+        return sb.toString();
+    }
+
+    public static Set<String> splitCosmeticMods(String s) {
+        if (s == null || s.trim().isEmpty()) return Collections.emptySet();
+        return normalizeCosmeticMods(splitMods(s));
+    }
+
     public static String modId(String entry) {
         int at = entry.lastIndexOf('@');
         return at < 0 ? entry : entry.substring(0, at);
@@ -278,13 +332,14 @@ public final class MultiplayerProtocol {
 
     public static ModDiff compareMods(List<String> local, List<String> remote, Set<String> cosmeticIds) {
         ModDiff d = new ModDiff();
+        Set<String> exempt = normalizeCosmeticMods(cosmeticIds);
         Map<String, String> l = toMap(local);
         Map<String, String> r = toMap(remote);
         Set<String> ids = new TreeSet<String>();
         ids.addAll(l.keySet());
         ids.addAll(r.keySet());
         for (String id : ids) {
-            boolean cosmetic = cosmeticIds != null && cosmeticIds.contains(id);
+            boolean cosmetic = exempt.contains(id.toLowerCase(java.util.Locale.ROOT));
             String lv = l.get(id);
             String rv = r.get(id);
             String note = null;
@@ -312,12 +367,18 @@ public final class MultiplayerProtocol {
         public final String hostVersion;
         public final String clientVersion;
         public final ModRowStatus status;
+        public final boolean cosmeticExempt;
 
         public ModCompareRow(String modId, String hostVersion, String clientVersion, ModRowStatus status) {
+            this(modId, hostVersion, clientVersion, status, false);
+        }
+
+        public ModCompareRow(String modId, String hostVersion, String clientVersion, ModRowStatus status, boolean cosmeticExempt) {
             this.modId = modId == null ? "" : modId;
             this.hostVersion = hostVersion == null ? "" : hostVersion;
             this.clientVersion = clientVersion == null ? "" : clientVersion;
             this.status = status;
+            this.cosmeticExempt = cosmeticExempt;
         }
     }
 
@@ -326,6 +387,16 @@ public final class MultiplayerProtocol {
      * Every mod on either side appears once, marked as MATCH, MISSING, EXTRA, or VERSION_MISMATCH.
      */
     public static List<ModCompareRow> buildAlphabeticalModComparison(List<String> hostMods, List<String> clientMods) {
+        return buildAlphabeticalModComparison(hostMods, clientMods, null);
+    }
+
+    /**
+     * Builds a complete, alphabetically sorted side-by-side comparison of Host mods vs. Client mods,
+     * tagging rows whose mod ID is exempted by the Host's cosmeticMods list.
+     */
+    public static List<ModCompareRow> buildAlphabeticalModComparison(List<String> hostMods, List<String> clientMods,
+                                                                     Collection<String> hostCosmeticMods) {
+        Set<String> exempt = normalizeCosmeticMods(hostCosmeticMods);
         Map<String, String> h = toMap(hostMods);
         Map<String, String> c = toMap(clientMods);
         List<String> ids = new ArrayList<String>();
@@ -347,7 +418,8 @@ public final class MultiplayerProtocol {
             else if (cv == null) st = ModRowStatus.MISSING;
             else if (!hv.equals(cv)) st = ModRowStatus.VERSION_MISMATCH;
             else st = ModRowStatus.MATCH;
-            out.add(new ModCompareRow(id, hv == null ? "" : hv, cv == null ? "" : cv, st));
+            boolean isExempt = exempt.contains(id.toLowerCase(java.util.Locale.ROOT));
+            out.add(new ModCompareRow(id, hv == null ? "" : hv, cv == null ? "" : cv, st, isExempt));
         }
         return out;
     }
@@ -358,16 +430,41 @@ public final class MultiplayerProtocol {
      */
     public static boolean isStrictModListMatch(String hostGameVer, String hostModVer, List<String> hostMods,
                                                String clientGameVer, String clientModVer, List<String> clientMods) {
+        return isStrictModListMatch(hostGameVer, hostModVer, hostMods, clientGameVer, clientModVer, clientMods, null);
+    }
+
+    /**
+     * Strict parity check with optional Host-configured cosmeticMods exemptions.
+     * Starsector version, Multiplayer version, and "multiplayer" itself are always strictly checked.
+     */
+    public static boolean isStrictModListMatch(String hostGameVer, String hostModVer, List<String> hostMods,
+                                               String clientGameVer, String clientModVer, List<String> clientMods,
+                                               Collection<String> hostCosmeticMods) {
         String hg = hostGameVer == null ? "" : hostGameVer.trim();
         String cg = clientGameVer == null ? "" : clientGameVer.trim();
         if (!hg.equals(cg)) return false;
         String hm = hostModVer == null ? "" : hostModVer.trim();
         String cm = clientModVer == null ? "" : clientModVer.trim();
         if (!hm.equals(cm)) return false;
-        for (ModCompareRow r : buildAlphabeticalModComparison(hostMods, clientMods)) {
-            if (r.status != ModRowStatus.MATCH) return false;
+        for (ModCompareRow r : buildAlphabeticalModComparison(hostMods, clientMods, hostCosmeticMods)) {
+            if (r.status != ModRowStatus.MATCH && !r.cosmeticExempt) return false;
         }
         return true;
+    }
+
+    /** Returns compact descriptions of mod differences allowed by the Host's cosmeticMods list. */
+    public static List<String> exemptedModDifferences(List<String> hostMods, List<String> clientMods,
+                                                      Collection<String> hostCosmeticMods) {
+        List<String> out = new ArrayList<String>();
+        for (ModCompareRow r : buildAlphabeticalModComparison(hostMods, clientMods, hostCosmeticMods)) {
+            if (!r.cosmeticExempt || r.status == ModRowStatus.MATCH) continue;
+            if (r.status == ModRowStatus.EXTRA) out.add(r.modId + " (guest extra)");
+            else if (r.status == ModRowStatus.MISSING) out.add(r.modId + " (guest missing)");
+            else if (r.status == ModRowStatus.VERSION_MISMATCH) {
+                out.add(r.modId + " (host=" + r.hostVersion + " guest=" + r.clientVersion + ")");
+            }
+        }
+        return out;
     }
 
     private static Map<String, String> toMap(List<String> mods) {
@@ -633,7 +730,8 @@ public final class MultiplayerProtocol {
     /** 0.7.3: Builds a REGION_TABLE message carrying the global clock leader and all active region authorities. */
     public static MultiplayerMessage regionTableMessage(RegionAuthorityModel.Snapshot snap) {
         return new MultiplayerMessage(REGION_TABLE)
-                .put("clk", snap == null ? RegionAuthorityModel.HOST_PEER_ID : snap.clockAuthorityPeerId)
+                .put("clk", RegionAuthorityModel.HOST_PEER_ID)
+                .put("wa", snap == null ? RegionAuthorityModel.HOST_PEER_ID : snap.worldAuthorityPeerId)
                 .put("r", RegionAuthorityModel.encodeRegions(snap));
     }
 }

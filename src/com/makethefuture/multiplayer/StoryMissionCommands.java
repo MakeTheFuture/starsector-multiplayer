@@ -1,8 +1,5 @@
 package com.makethefuture.multiplayer;
 
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.MethodType;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -33,7 +30,7 @@ public final class StoryMissionCommands extends BaseCommandPlugin {
     private static final String ADD_ABILITY = "com.fs.starfarer.api.impl.campaign.rulecmd.AddAbility";
     private static final long RESCAN_MS = 5000L;
 
-    private static Bridge bridge;
+    private static DialogueRuleDiscovery bridge;
     private static boolean unavailable;
     private static MultiplayerSession installedFor;
     private static boolean installedGuard;
@@ -78,9 +75,10 @@ public final class StoryMissionCommands extends BaseCommandPlugin {
         if (sector == null || sector.getRules() == null || unavailable) return;
         try {
             if (bridge == null) {
-                ClassLoader loader = sector.getRules().getClass().getClassLoader();
-                if (!hasRules(loader)) return;
-                bridge = new Bridge(loader);
+                bridge = DialogueRuleDiscovery.discover(sector.getRules());
+                if (bridge == null) return;
+                log.info("Multiplayer: story-guard discovered dialogue rules="
+                        + bridge.expressionClass.getName());
             }
             scan(guard);
         } catch (Throwable e) {
@@ -89,18 +87,6 @@ public final class StoryMissionCommands extends BaseCommandPlugin {
             uninstall();
             log.error("Multiplayer: story-guard could not attach to dialogue rules", e);
         }
-    }
-
-    private static boolean hasRules(ClassLoader loader) throws Throwable {
-        if (loader == null) loader = StoryMissionCommands.class.getClassLoader();
-        Class<?> c = Class.forName("com.fs.starfarer.campaign.rules.Rules", false, loader);
-        Object raw = MethodHandles.privateLookupIn(c, MethodHandles.lookup())
-                .findStaticGetter(c, "ô00000", Map.class).invoke();
-        if (!(raw instanceof Map)) return false;
-        for (Object group : ((Map<?, ?>) raw).values()) {
-            if (group instanceof Collection && !((Collection<?>) group).isEmpty()) return true;
-        }
-        return false;
     }
 
     private static void scan(boolean guard) throws Throwable {
@@ -257,58 +243,6 @@ public final class StoryMissionCommands extends BaseCommandPlugin {
                 CURRENT.set(this);
             }
             return value;
-        }
-    }
-
-    /** Access to the Starsector 0.98.5a-RC10 rule engine, which has no public API for listing rules. */
-    private static final class Bridge {
-        final Class<?> expressionClass;
-        final MethodHandle rules, getScript, setScript, commandClass, commandParams, expressionText;
-        final MethodHandle newExpression, setCommandClass;
-
-        Bridge(ClassLoader loader) throws ReflectiveOperationException {
-            if (loader == null) loader = StoryMissionCommands.class.getClassLoader();
-            Class<?> rulesClass = Class.forName("com.fs.starfarer.campaign.rules.Rules", false, loader);
-            expressionClass = Class.forName("com.fs.starfarer.campaign.rules.oOOO", false, loader);
-            if (!ExpressionAPI.class.isAssignableFrom(expressionClass)) {
-                throw new NoSuchMethodException("Unexpected dialogue expression class");
-            }
-            MethodHandles.Lookup rl = MethodHandles.privateLookupIn(rulesClass, MethodHandles.lookup());
-            rules = rl.findStaticGetter(rulesClass, "ô00000", Map.class);
-
-            Class<?> ruleClass = findRuleClass(loader);
-            MethodHandles.Lookup ruleLookup = MethodHandles.privateLookupIn(ruleClass, MethodHandles.lookup());
-            getScript = MethodHandles.publicLookup().findVirtual(ruleClass, "getScript", MethodType.methodType(List.class));
-            setScript = ruleLookup.findSetter(ruleClass, "Ò00000", List.class);
-
-            MethodHandles.Lookup pub = MethodHandles.publicLookup();
-            commandClass = pub.findVirtual(expressionClass, "getCommandClass", MethodType.methodType(String.class));
-            commandParams = pub.findVirtual(expressionClass, "getCommandParams", MethodType.methodType(List.class));
-            expressionText = pub.findVirtual(expressionClass, "getString", MethodType.methodType(String.class));
-            newExpression = pub.findConstructor(expressionClass, MethodType.methodType(void.class, String.class));
-            setCommandClass = MethodHandles.privateLookupIn(expressionClass, MethodHandles.lookup())
-                    .findSetter(expressionClass, "Ø00000", String.class);
-        }
-
-        private static Class<?> findRuleClass(ClassLoader loader) throws ReflectiveOperationException {
-            Class<?> rulesClass = Class.forName("com.fs.starfarer.campaign.rules.Rules", false, loader);
-            MethodHandles.Lookup rl = MethodHandles.privateLookupIn(rulesClass, MethodHandles.lookup());
-            Object raw;
-            try {
-                raw = rl.findStaticGetter(rulesClass, "ô00000", Map.class).invoke();
-            } catch (Throwable e) {
-                if (e instanceof Error && !(e instanceof LinkageError)) throw (Error) e;
-                throw new IllegalStateException("Could not read dialogue rules", e);
-            }
-            if (raw instanceof Map) {
-                for (Object group : ((Map<?, ?>) raw).values()) {
-                    if (!(group instanceof Collection)) continue;
-                    for (Object item : (Collection<?>) group) {
-                        if (item instanceof RuleAPI) return item.getClass();
-                    }
-                }
-            }
-            throw new ClassNotFoundException("No dialogue rules are loaded");
         }
     }
 }

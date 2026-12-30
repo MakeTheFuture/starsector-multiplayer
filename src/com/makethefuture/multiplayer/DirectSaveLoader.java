@@ -5,9 +5,11 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import org.apache.log4j.Logger;
 
+import com.fs.starfarer.api.GameState;
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.ui.ButtonAPI;
 import com.fs.starfarer.api.ui.UIComponentAPI;
@@ -44,6 +46,10 @@ public final class DirectSaveLoader {
     private static Class<?> titleWidgetClass;
     private static MethodHandle mhGetMainMenu;
     private static UIPanelAPI lastTitleScreen;
+    private static MethodHandle mhTitleGetScreenPanel;
+    private static Class<?> titleScreenPanelStateClass;
+    /** Optional test override returning the live TitleScreenState root panel (null in production). */
+    static volatile Supplier<UIPanelAPI> liveTitleScreenSupplierForTests = null;
 
     private DirectSaveLoader() {}
 
@@ -179,20 +185,13 @@ public final class DirectSaveLoader {
 
         try {
             Class<?> settingsCls = Class.forName("com.fs.starfarer.settings.StarfarerSettings");
-            // Windows ProGuard uses "o\u00D30000", Linux ProGuard uses "do.new".
-            String[] candidates = {"o\u00D30000", "do.new", "getSaveDir", "getSavesDir"};
-            String resolvedName = null;
-            for (String name : candidates) {
-                try {
-                    mhGetSavesDir = lookup.findStatic(settingsCls, name, MethodType.methodType(String.class));
-                    if (mhGetSavesDir != null) {
-                        resolvedName = name;
-                        break;
-                    }
-                } catch (NoSuchMethodException | IllegalAccessException ignored) {}
+            try {
+                mhGetSavesDir = GameDiscovery.savesDirectory(settingsCls);
+            } catch (ReflectiveOperationException ignored) {
+                mhGetSavesDir = null;
             }
-            if (resolvedName != null) {
-                log.info("Multiplayer: DirectSaveLoader resolved StarfarerSettings saves-dir handle (" + resolvedName + ")");
+            if (mhGetSavesDir != null) {
+                log.info("Multiplayer: DirectSaveLoader discovered StarfarerSettings saves-dir handle");
             } else {
                 log.info("Multiplayer: DirectSaveLoader StarfarerSettings saves-dir handle not matched; using com.fs.starfarer.settings.paths.saves property");
             }
@@ -207,37 +206,14 @@ public final class DirectSaveLoader {
      */
     private static synchronized void ensureCampaignManagerHandles(Object campaignState) {
         if (mhLoadByPath != null && mhLoadMostRecent != null) return;
-        MethodHandles.Lookup lookup = MethodHandles.publicLookup();
         try {
             Class<?> cgmCls = Class.forName("com.fs.starfarer.campaign.save.CampaignGameManager");
             Class<?>[] ifaces = campaignState.getClass().getInterfaces();
-            // Windows ProGuard uses "o00000", Linux ProGuard uses "super".
-            String[] methodNames = {"o00000", "super", "loadGame", "load"};
-
-            for (String mName : methodNames) {
-                for (Class<?> a : ifaces) {
-                    for (Class<?> b : ifaces) {
-                        if (a == b) continue;
-                        if (mhLoadByPath == null) {
-                            try {
-                                mhLoadByPath = lookup.findStatic(cgmCls, mName,
-                                        MethodType.methodType(String.class, String.class, a, b));
-                            } catch (NoSuchMethodException | IllegalAccessException ignored) {}
-                        }
-                        if (mhLoadMostRecent == null) {
-                            try {
-                                mhLoadMostRecent = lookup.findStatic(cgmCls, mName,
-                                        MethodType.methodType(String.class, a, b, boolean.class));
-                            } catch (NoSuchMethodException | IllegalAccessException ignored) {}
-                        }
-                        if (mhLoadByPath != null && mhLoadMostRecent != null) {
-                            log.info("Multiplayer: DirectSaveLoader resolved CampaignGameManager handles (" + mName + ")");
-                            return;
-                        }
-                    }
-                }
-            }
-            if (mhLoadByPath == null && mhLoadMostRecent == null) {
+            if (mhLoadByPath == null) mhLoadByPath = GameDiscovery.loadGame(cgmCls, ifaces, false);
+            if (mhLoadMostRecent == null) mhLoadMostRecent = GameDiscovery.loadGame(cgmCls, ifaces, true);
+            if (mhLoadByPath != null || mhLoadMostRecent != null) {
+                log.info("Multiplayer: DirectSaveLoader discovered CampaignGameManager handles");
+            } else {
                 log.info("Multiplayer: DirectSaveLoader could not match CampaignGameManager load method on " + ifaces.length + " interfaces");
             }
         } catch (Throwable t) {
@@ -253,9 +229,79 @@ public final class DirectSaveLoader {
      * {@code TitleWidget.getMainMenu()} via {@code MethodHandles} to step across Starsector's
      * non-UIPanelAPI border wrapper on the real title screen.
      */
+    /**
+     * Clears the cached title screen panel (called on campaign entry / controller reset so a
+     * previous {@code TitleScreenState} root panel can never linger across a Campaign -> Title round-trip).
+     */
+    public static void clearTitleScreenCache() {
+        lastTitleScreen = null;
+    }
+
+    /**
+     * Resolves the currently live {@code TitleScreenState} root {@link UIPanelAPI} from the running
+     * game via {@code AppDriver.getInstance().getCurrentState()}, with a fallback to
+     * {@link com.fs.starfarer.api.SettingsAPI#getScreenPanel()} while in {@link GameState#TITLE}.
+     */
+    public static UIPanelAPI resolveLiveTitleScreenPanel() {
+        Supplier<UIPanelAPI> testSupplier = liveTitleScreenSupplierForTests;
+        if (testSupplier != null) {
+            return testSupplier.get();
+        }
+        try {
+            ensureLoadHandles();
+            if (mhAppDriverInstance != null && mhGetCurrentState != null) {
+                Object driver = mhAppDriverInstance.invoke();
+                Object state = driver == null ? null : mhGetCurrentState.invoke(driver);
+                if (state != null && "com.fs.starfarer.title.TitleScreenState".equals(state.getClass().getName())) {
+                    MethodHandle getter = resolveTitleScreenPanelHandle(state.getClass());
+                    if (getter != null) {
+                        Object panel = getter.invoke(state);
+                        if (panel instanceof UIPanelAPI) {
+                            return (UIPanelAPI) panel;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            log.debug("Multiplayer: live TitleScreenState screenPanel lookup skipped: " + t.getClass().getSimpleName());
+        }
+        try {
+            if (Global.getCurrentState() == GameState.TITLE && Global.getSettings() != null) {
+                return Global.getSettings().getScreenPanel();
+            }
+        } catch (Throwable ex) { DiagnosticLog.warn(DirectSaveLoader.class, "reading title screen panel", ex); }
+        return null;
+    }
+
+    private static synchronized MethodHandle resolveTitleScreenPanelHandle(Class<?> stateClass) {
+        if (mhTitleGetScreenPanel != null && titleScreenPanelStateClass == stateClass) {
+            return mhTitleGetScreenPanel;
+        }
+        try {
+            MethodHandle mh = GameClassMetadata.zeroArg(stateClass, "getScreenPanel");
+            mhTitleGetScreenPanel = mh;
+            titleScreenPanelStateClass = stateClass;
+            return mh;
+        } catch (Throwable ex) {
+            DiagnosticLog.warn(DirectSaveLoader.class, "resolving title screen panel", ex);
+        }
+        return null;
+    }
+
     public static UIPanelAPI findMainMenuButtonPanel(UIPanelAPI screen) {
         if (screen == null) return null;
-        lastTitleScreen = screen;
+        UIPanelAPI found = findMainMenuButtonPanelInternal(screen);
+        if (found != null) {
+            UIPanelAPI live = resolveLiveTitleScreenPanel();
+            if (live == null || live == screen) {
+                lastTitleScreen = screen;
+            }
+        }
+        return found;
+    }
+
+    private static UIPanelAPI findMainMenuButtonPanelInternal(UIPanelAPI screen) {
+        if (screen == null) return null;
         // 1. Direct UIPanelAPI walk (works if a container is directly a UIPanelAPI, e.g. in tests).
         UIPanelAPI direct = findButtonPanelRecursive(screen, 0);
         if (direct != null) return direct;
@@ -286,23 +332,10 @@ public final class DirectSaveLoader {
         if (menuHandleAttempted) return;
         menuHandleAttempted = true;
         try {
-            titleWidgetClass = Class.forName("com.fs.starfarer.title.B");
-            // Windows 0.98.5a-RC10 obfuscates MainMenu as com.fs.starfarer.title.ooOO; Linux uses com.fs.starfarer.title.C.
-            String[] candidates = {
-                    "com.fs.starfarer.title.ooOO",
-                    "com.fs.starfarer.title.C"
-            };
-            for (String clsName : candidates) {
-                try {
-                    Class<?> mainMenuCls = Class.forName(clsName);
-                    mhGetMainMenu = MethodHandles.publicLookup().findVirtual(
-                            titleWidgetClass, "getMainMenu", MethodType.methodType(mainMenuCls));
-                    if (mhGetMainMenu != null) return;
-                } catch (Throwable ignored) {
-                    mhGetMainMenu = null;
-                }
-            }
-            titleWidgetClass = null;
+            Class<?> widget = Class.forName("com.fs.starfarer.title.B");
+            mhGetMainMenu = GameClassMetadata.zeroArg(widget, "getMainMenu");
+            titleWidgetClass = widget;
+            return;
         } catch (Throwable ignored) {
             titleWidgetClass = null;
             mhGetMainMenu = null;
@@ -388,22 +421,42 @@ public final class DirectSaveLoader {
      */
     public static boolean triggerVanillaNewGame(UIPanelAPI screen) {
         try {
-            UIPanelAPI menu = findMainMenuButtonPanel(screen);
-            if (menu == null) menu = findMainMenuButtonPanel(lastTitleScreen);
-            ButtonAPI button = findNewGameButton(menu, 0);
+            UIPanelAPI live = resolveLiveTitleScreenPanel();
+            ButtonAPI button = null;
+            UIPanelAPI matchedRoot = null;
+
+            // 1. Always search the live TitleScreenState root panel FIRST so a stale/detached
+            //    panel from before a Campaign -> Title round-trip can never hijack or fail the click.
+            if (live != null) {
+                button = findNewGameButton(findMainMenuButtonPanelInternal(live), 0);
+                if (button != null) matchedRoot = live;
+            }
+
+            // 2. Fallback to the caller-supplied panel if different from live.
+            if (button == null && screen != null && screen != live) {
+                button = findNewGameButton(findMainMenuButtonPanelInternal(screen), 0);
+                if (button != null) matchedRoot = screen;
+            }
+
+            // 3. Fallback to cached lastTitleScreen only when no live panel was resolved
+            //    (when live != null, lastTitleScreen == live was already searched in step 1).
+            if (button == null && live == null && lastTitleScreen != null && lastTitleScreen != screen) {
+                button = findNewGameButton(findMainMenuButtonPanelInternal(lastTitleScreen), 0);
+                if (button != null) matchedRoot = lastTitleScreen;
+            }
+
             if (button == null) {
                 log.info("Multiplayer: vanilla New Game button not found on the main menu");
                 return false;
             }
-            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-            Object listener = null;
-            try {
-                MethodHandle getListener = lookup.findVirtual(button.getClass(), "getListener",
-                        MethodType.methodType(Class.forName("com.fs.starfarer.ui.Objectsuper")));
-                listener = getListener.invoke(button);
-            } catch (Throwable t) {
-                listener = null;
+
+            // Only cache lastTitleScreen when the matched panel actually contains the live New Game button.
+            if (matchedRoot != null && (live == null || matchedRoot == live)) {
+                lastTitleScreen = matchedRoot;
             }
+
+            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+            Object listener = resolveButtonListener(button);
             if (listener == null) {
                 log.info("Multiplayer: vanilla New Game button has no reachable listener");
                 return false;
@@ -416,6 +469,15 @@ public final class DirectSaveLoader {
         } catch (Throwable t) {
             log.warn("Multiplayer: could not trigger vanilla New Game", t);
             return false;
+        }
+    }
+
+    private static Object resolveButtonListener(ButtonAPI button) {
+        try {
+            return GameClassMetadata.zeroArg(button.getClass(), "getListener").invoke(button);
+        } catch (Throwable ex) {
+            DiagnosticLog.warn(DirectSaveLoader.class, "resolving button listener", ex);
+            return null;
         }
     }
 

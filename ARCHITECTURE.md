@@ -78,7 +78,7 @@ tab's Helper Port field shows this window's configured port, and the line under 
 
 For several Starsector instances on one PC, start extra helpers with different ports and their own identity, e.g.
 `multiplayer-helper.exe --bridge-port 19422 --local-game-port 19425 --identity-file guest.key` (or the bundled
-second-, third- and fourth-window launchers in `helper/windows/` and `helper/linux/`), then set **Helper Port** in the other games. Guest fleets are
+launchers for windows 2, 3 and 4 (`start-helper-2`, `start-helper-3`, `start-helper-4`) in `helper/windows/` and `helper/linux/`), then set **Helper Port** in the other games. Guest fleets are
 stored per helper identity: the store folder sits next to the helper's identity file, and each key is prefixed with part
 of that helper's node id (`scoped_guest_key`), so several windows on one PC never overwrite each other's guest fleets.
 
@@ -131,7 +131,9 @@ All mod classes live under `com.makethefuture.multiplayer` (protocol classes in 
   The lobby listing, `HELLO`/`HELLO_ACK`, and `ROSTER` retain these wire fields and send them as enabled; receivers always
   apply the fixed rules.
 - **Reconnect:** a returning peer replaces its stale peer slot, and partner fleets left by the old connection are
-  removed so exactly one peer and one partner fleet remain.
+  removed so exactly one peer and one partner fleet remain. When the game is full, up to four additional sockets may
+  handshake briefly. A reconnect waits up to 1.5 seconds for the old socket to close; an active peer is never evicted
+  because another connection claims its node ID, and admitted players never exceed the player limit.
 - **Host kick and rejoin block:** host-only removal with confirmation, `KICK` notice to the removed player, system chat
   broadcast, and optional session block by helper node ID (`REJECT_BLOCKED`). The block list lasts for the hosted session.
 - **Room host leaves:** if the player hosting the room quits, the other players are disconnected cleanly, their local NPC fleets are
@@ -144,11 +146,17 @@ All mod classes live under `com.makethefuture.multiplayer` (protocol classes in 
 2. A Guest joins from the Lobby Browser, with a room code, or by Direct LAN address. Lobbies show a live Ping measured by
    background `iroh` ping probes (up to 4 concurrent, 3.5 s timeout, 30 s cache) that never block listing or game traffic.
 3. The Host's helper zips the Host save and transfers it to the Guest's helper, which places it in `saves/`.
-4. **Strict parity:** the helper compares the Starsector version, the Multiplayer version and the normalized enabled mod
-   list before joining, and the Host checks them again on `HELLO`. On a mismatch it replies `REJECT (reason=mod_mismatch)`
-   with the Host's sorted mod list, and the Guest sees the alphabetical side-by-side **Mod List Mismatch** window
-   (`ModMismatchDialog`) listing Missing, Extra and Version Mismatch entries. The join stops. `cosmeticMods` lists
-   look-only mods that may differ.
+4. **Strict parity & Host-controlled `cosmeticMods`:** the helper compares the Starsector version, the Multiplayer version
+   and the normalized enabled mod list before joining, and the Host checks them again on `HELLO`. On a mismatch it replies
+   `REJECT (reason=mod_mismatch)` with the Host's full sorted mod list (and any Host `cosmeticMods`), and the Guest sees
+   the alphabetical side-by-side **Compare Mods** table listing Missing, Extra and Version Mismatch entries. The join stops.
+   `cosmeticMods` (empty `[]` by default, bounded to 64 normalized mod IDs) is strictly **Host-controlled**: only the Host's
+   list counts across the lobby browser, helper handshake, `HELLO` re-check, Direct LAN, and rejoins; a Guest's own config or
+   wire payload can never widen it. Listed cosmetic mods may be missing, extra, or any version, while Starsector version,
+   Multiplayer version, and `multiplayer` itself remain strictly checked and cannot be exempted. Both sides always transmit
+   their full real mod lists; **Compare Mods** marks exempted rows as `(Allowed by host)` and displays the Host's full
+   allowed cosmetic mods list when non-empty (showing nothing extra when empty), and accepted joins with exemptions log one
+   compact line.
 5. **Direct save loading (`DirectSaveLoader`):** the Guest loads the received save straight from the main menu through
    Starsector's own save-load flow, without restarting or copying files. Temporary joined saves are cleaned up if left
    unmodified when the player leaves. Rolling save backups are kept in `saves/common/Multiplayer/save-backups/`.
@@ -181,8 +189,8 @@ hyperspace bubble/chunk (split dynamically by visual/sensor range `R` with hyste
 - **Ride-Along riders:** riders remain members of the shared fleet's region but never become region authority. If the Host is blocked and no independent Own-Fleet player can take over, the Host keeps authority.
 - **HUD feedback:** every player currently holding authority for their own region renders with a green `Location` in the
   Player List.
-- **Global clock:** the campaign date/time stays globally authoritative (Host, or next unblocked peer if the Host is
-  blocked) so all regions advance on one shared Sector clock.
+- **Global clock:** the campaign date/time stays globally authoritative under the Host, including while the Host is blocked
+  or in combat. World and region simulation can still be delegated to an unblocked Own-Fleet player.
 
 ### Host busy in combat
 
@@ -225,8 +233,8 @@ field and the Player List note show who currently holds it.
   in the same star system.
 - **Hyperspace (`HyperspaceSyncController`):** slipstreams, storms and jump point locations/destinations.
 - **Clock and orbits (`OrbitAndClockSyncController`):**
-  - The world authority broadcasts `CLOCK_SYNC` (calendar timestamp, cycle, month, day) on link, on new peer join and
-    every 1 second. Other clients snap their `CampaignClockAPI` when drift exceeds about 0.23 real seconds, and
+  - The Host broadcasts `CLOCK_SYNC` (calendar timestamp, cycle, month, day) on link, on new peer join and
+    periodically. Campaign timestamps before 1970 are negative and are valid; only a missing or malformed timestamp is ignored. Other clients snap their `CampaignClockAPI` when drift exceeds about 0.23 real seconds, and
     immediately on link or when returning from a blocking dialog, menu or battle.
   - Every ~1.5 seconds, each star system's region authority discovers every orbiting entity in its system (planets,
     moons, jump points, orbital and derelict stations, relays, caches, debris, colony orbital station fleets and modded
@@ -376,7 +384,7 @@ combat dialog such as deployment is open) and holds combat speed at 1.0 under th
   (`KIND_PVP_SIM`) snapshots both fleets before the battle and restores ships, hull, crew and CR afterwards. After Real
   PvP, each player's own crew losses are applied with vanilla's crew-loss calculation, while the opponent's copies are
   left unchanged. Concede is
-  available from the on-screen **Concede** button (`CB_CONCEDE`).
+  available from the on-screen **Concede** button (`CB_CONCEDE`), below Search & Destroy and Retreat in the tactical map.
 - **Campaign view of battles:** while a partner is actually in live combat, `LiveCombatGame` creates Starsector's own
   `BattleAPI` between the partner stand-in (anchored beside the enemy or colony station) and the enemy, showing the
   native crossed-swords icon. `pickBattleAutoresolverPlugin` returns a null autoresolver at `HIGHEST` priority for that
@@ -401,8 +409,9 @@ is asked whether to keep or remove the ship.
 - **Player List HUD (`MultiplayerHudPanel`):** top-right panel during open campaign flight. The summary line above the
   column headings reads `Players (N)`. Columns, left to right: Player, Status, Location, Distance (dotted-line icon),
   Credits (gold `$`), Supplies, Ships (ship icon) and Ping (hidden when the connection latency readout is off).
-  The room host's name carries a `[Host]` badge. Riders are listed as indented child rows (`└`) under the row of the
-  player whose fleet they ride in, with `Co-Pilot` in Status, and `Aboard` in Distance on the Host's own screen.
+  The room host's name carries a `[Host]` badge. `PlayerListOrder` sorts both this panel and the In-Session Players list the same way on every client:
+  Host, Own Fleet, Ride-Along, then Spectator, with case-insensitive alphabetical names and peer-id tie-breaking
+  within each group. Riders are shown indented with a co-pilot icon, with `Co-Pilot` in Status, and `Aboard` in Distance on the Host's own screen.
   A green `Location` marks a player currently holding region authority for their own region. Status shows activity cues
   (`Ready`, `Following`, `In Battle`, `Paused`, `>> Ready`, `>> Follow`, `>> 2x`), a red `SOS` distress badge and an
   amber `FUEL` badge below 20% fuel. Supplies show count and days left, coloured by days remaining. Clicking a

@@ -78,12 +78,20 @@ public final class SharedScreenSyncController {
     private String lastHostSubmarketId = "";
     private long lastHostPollMs = 0L;
     private long lastDeltaRevision = 0L;
+    private volatile boolean pendingDisconnectCleanup = false;
+    private int lastLinkSerial = -1;
+    private int lastAcceptedRiderEpoch = 0;
+    private int lastClosedRiderEpoch = 0;
+    private int lastUnexpectedCloseLoggedEpoch = 0;
 
     private SharedScreenSyncController() {}
 
     public synchronized void reset() {
         activeRiderDialogPlugin = null;
         latestRiderSnapshot = null;
+        pendingRiderDialogRetry = false;
+        riderStandaloneMarketId = "";
+        riderStandaloneMarketEntityId = "";
         clearRiderDialogueOptOut();
         lastObservedRiderTab = null;
         lastHostDialog = null;
@@ -92,10 +100,89 @@ public final class SharedScreenSyncController {
         lastHostSubmarketId = "";
         lastHostPollMs = 0L;
         lastDeltaRevision = 0L;
+        pendingDisconnectCleanup = false;
+        lastLinkSerial = -1;
+        lastAcceptedRiderEpoch = 0;
+        lastClosedRiderEpoch = 0;
+        lastUnexpectedCloseLoggedEpoch = 0;
         hostDialogBridge.reset();
         screenGuard.setHostInCampaignMap();
         screenGuard.setInMirroredDialogue(false);
         if (dialogueState.isActive()) dialogueState.closeDialog();
+    }
+
+    /**
+     * Thread-safe session-shutdown hook (may run off the game thread). Marks pending UI teardown
+     * so the next campaign game-thread tick cleanly dismisses any open mirrored Comm Directory and dialog.
+     */
+    public synchronized void onSessionDisconnect() {
+        pendingDisconnectCleanup = true;
+        latestRiderSnapshot = null;
+        pendingRiderDialogRetry = false;
+        clearRiderDialogueOptOut();
+        lastAcceptedRiderEpoch = 0;
+        lastClosedRiderEpoch = 0;
+        lastUnexpectedCloseLoggedEpoch = 0;
+        lastLinkSerial = -1;
+        lastHostDialog = null;
+        lastMirroredRiders.clear();
+        hostDialogBridge.reset();
+        screenGuard.setHostInCampaignMap();
+        screenGuard.setInMirroredDialogue(false);
+        if (dialogueState.isActive()) dialogueState.closeDialog();
+    }
+
+    /**
+     * Game-thread disconnect cleanup: dismisses any open mirrored Comm Directory popup first,
+     * then any open mirrored InteractionDialogAPI, and resets mirror & epoch state.
+     */
+    public synchronized void onCampaignDisconnect(SectorAPI sector) {
+        RiderMirroredDialogPlugin plugin = activeRiderDialogPlugin;
+        activeRiderDialogPlugin = null;
+        if (plugin != null) {
+            plugin.dismissForDisconnect();
+        }
+        if (sector != null && sector.getCampaignUI() != null) {
+            try {
+                InteractionDialogAPI cur = sector.getCampaignUI().getCurrentInteractionDialog();
+                if (cur != null && cur.getPlugin() instanceof RiderMirroredDialogPlugin) {
+                    RiderMirroredDialogPlugin curPlugin = (RiderMirroredDialogPlugin) cur.getPlugin();
+                    if (curPlugin != plugin) {
+                        curPlugin.dismissForDisconnect();
+                    }
+                    if (!cur.isBeingDismissed2()) {
+                        cur.dismiss();
+                    }
+                }
+            } catch (RuntimeException ex) {
+                log.debug("Multiplayer: disconnect mirrored dialog teardown error: " + ex);
+            }
+        }
+        latestRiderSnapshot = null;
+        pendingRiderDialogRetry = false;
+        riderStandaloneMarketId = "";
+        riderStandaloneMarketEntityId = "";
+        clearRiderDialogueOptOut();
+        lastObservedRiderTab = null;
+        lastHostDialog = null;
+        lastMirroredRiders.clear();
+        lastHostMarketId = "";
+        lastHostSubmarketId = "";
+        pendingDisconnectCleanup = false;
+        lastLinkSerial = -1;
+        lastAcceptedRiderEpoch = 0;
+        lastClosedRiderEpoch = 0;
+        lastUnexpectedCloseLoggedEpoch = 0;
+        hostDialogBridge.reset();
+        screenGuard.setHostInCampaignMap();
+        screenGuard.setInMirroredDialogue(false);
+        if (dialogueState.isActive()) dialogueState.closeDialog();
+    }
+
+    private boolean isMirroredDialogOpen(SectorAPI sector) {
+        if (sector == null || sector.getCampaignUI() == null) return false;
+        InteractionDialogAPI cur = sector.getCampaignUI().getCurrentInteractionDialog();
+        return cur != null && !cur.isBeingDismissed2() && cur.getPlugin() instanceof RiderMirroredDialogPlugin;
     }
 
     /** Clears rider dialogue mirror state when a live combat join/launch dismisses the mirrored dialog. */
@@ -150,11 +237,31 @@ public final class SharedScreenSyncController {
     /** Submits a Rider market trade transaction to the Host's AtomicMarketTradeArbitrator. */
     public void submitRiderMarketTrade(MultiplayerSession session, MarketTradeTxReq req) {
         if (session == null || req == null || !session.isLinked() || session.isHostSide()) return;
+        if (session.isLocalSpectator()) {
+            log.warn("Multiplayer [SECURITY]: blocked submitRiderMarketTrade in read-only Spectator Mode");
+            return;
+        }
         session.send(req.toMessage());
     }
 
     public void advance(SectorAPI sector, MultiplayerSession session) {
-        if (sector == null || session == null || !session.isLinked()) return;
+        if (sector == null || session == null) return;
+        if (!session.isLinked()) {
+            session.drainSharedScreenMessages();
+            if (pendingDisconnectCleanup || activeRiderDialogPlugin != null || isMirroredDialogOpen(sector)) {
+                onCampaignDisconnect(sector);
+            }
+            return;
+        }
+        int linkSerial = session.getLinkEndSerial();
+        if (pendingDisconnectCleanup || (lastLinkSerial != -1 && linkSerial != lastLinkSerial)) {
+            onCampaignDisconnect(sector);
+        }
+        if (lastLinkSerial != linkSerial) {
+            lastLinkSerial = linkSerial;
+            lastAcceptedRiderEpoch = 0;
+            lastClosedRiderEpoch = 0;
+        }
         CampaignUIAPI ui = sector.getCampaignUI();
         if (ui == null) return;
 
@@ -329,6 +436,7 @@ public final class SharedScreenSyncController {
                     snap.setVisualMetadata(scraped.visualKind, scraped.paragraphColors);
                     snap.setParagraphHighlights(scraped.paragraphHighlights);
                     snap.setActivePersonMeta(scraped.activePersonRank, scraped.activePersonPost, scraped.activePersonFactionId);
+                    snap.setActivePersonRel(scraped.hasActivePersonRel, scraped.activePersonRel);
                     snap.setPersonDisplayFlags(scraped.personMinimalMode, scraped.personWithRelBar);
                     if (snap.commDirOpen) {
                         log.info("Multiplayer: Host Comm Directory mirrored | epoch=" + snap.epoch
@@ -671,6 +779,20 @@ public final class SharedScreenSyncController {
             } else if (SharedScreenSyncProtocol.DIALOG_MIRROR_STATE.equals(m.type)) {
                 DialogSnapshot snap = DialogSnapshot.fromMessage(m);
                 if (snap == null) continue;
+                if (snap.epoch <= 0 || snap.epoch < lastAcceptedRiderEpoch) {
+                    log.debug("Multiplayer: ignored stale DIALOG_MIRROR_STATE epoch=" + snap.epoch
+                            + " (lastAccepted=" + lastAcceptedRiderEpoch + ")");
+                    continue;
+                }
+                if (snap.active && snap.epoch <= lastClosedRiderEpoch) {
+                    log.debug("Multiplayer: ignored active DIALOG_MIRROR_STATE for closed epoch=" + snap.epoch
+                            + " (lastClosed=" + lastClosedRiderEpoch + ")");
+                    continue;
+                }
+                lastAcceptedRiderEpoch = snap.epoch;
+                if (!snap.active) {
+                    lastClosedRiderEpoch = Math.max(lastClosedRiderEpoch, snap.epoch);
+                }
                 if (snap.active && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
                     latestRiderSnapshot = snap;
                     if (riderOptedOutOfCurrentDialogue) {
@@ -739,7 +861,8 @@ public final class SharedScreenSyncController {
                         activeRiderDialogPlugin.applySnapshot(snap);
                     }
                 } else {
-                    boolean keepRiderMarketOpen = ui.getCurrentCoreTab() == CoreUITabId.CARGO
+                    boolean keepRiderMarketOpen = !readOnlySpectator
+                            && ui.getCurrentCoreTab() == CoreUITabId.CARGO
                             && !LiveCombatGame.isLaunchOrCombatJoinActive()
                             && activeRiderDialogPlugin != null
                             && activeRiderDialogPlugin.getCurrentSnapshot() != null
@@ -932,6 +1055,11 @@ public final class SharedScreenSyncController {
     }
 
     private void tickRiderScreenGuard(SectorAPI sector, CampaignUIAPI ui, boolean readOnlySpectator) {
+        if (readOnlySpectator) {
+            SpectatorReadOnlyGuard.get().advance(sector, MultiplayerSession.get());
+        } else {
+            SpectatorReadOnlyGuard.get().restoreAll();
+        }
         if (riderOptedOutOfCurrentDialogue && LiveCombatGame.isLaunchOrCombatJoinActive()) {
             clearRiderMirroredDialogForCombat();
         }
@@ -973,6 +1101,20 @@ public final class SharedScreenSyncController {
                 pendingRiderDialogRetry = false;
                 screenGuard.setInMirroredDialogue(true);
                 log.info("Multiplayer: Rider mirrored dialogue retry succeeded | epoch=" + latestRiderSnapshot.epoch);
+            }
+        }
+        if (activeRiderDialogPlugin != null && latestRiderSnapshot != null && latestRiderSnapshot.active
+                && !riderOptedOutOfCurrentDialogue && riderStandaloneMarketId.isEmpty()
+                && !pendingRiderDialogRetry && ui.getCurrentCoreTab() == null
+                && !LiveCombatGame.isLaunchOrCombatJoinActive()) {
+            InteractionDialogAPI curNow = ui.getCurrentInteractionDialog();
+            if (curNow == null || curNow.getPlugin() != activeRiderDialogPlugin) {
+                if (latestRiderSnapshot.epoch != lastUnexpectedCloseLoggedEpoch) {
+                    lastUnexpectedCloseLoggedEpoch = latestRiderSnapshot.epoch;
+                    log.warn("Multiplayer: mirrored dialog closed unexpectedly | epoch=" + latestRiderSnapshot.epoch
+                            + " entity=" + latestRiderSnapshot.entityId
+                            + " role=" + (readOnlySpectator ? "spectator" : "rider"));
+                }
             }
         }
         CoreUITabId nowTab = ui.getCurrentCoreTab();

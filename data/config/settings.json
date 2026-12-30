@@ -2,7 +2,37 @@
   "idleWhileWindowNotVisible": false,
   "graphics": {
     "multiplayer": {
-      "emblem": "graphics/ui/multiplayer_emblem.png"
+      "emblem": "graphics/ui/multiplayer_emblem.png",
+      "mp_role_fleet": "graphics/ui/mp_role_fleet.png",
+      "mp_role_fleet_16x": "graphics/ui/mp_role_fleet_16x.png",
+      "mp_role_fleet_24x": "graphics/ui/mp_role_fleet_24x.png",
+      "mp_role_fleet_badge": "graphics/ui/mp_role_fleet_badge.png",
+      "mp_role_fleet_badge_16x": "graphics/ui/mp_role_fleet_badge_16x.png",
+      "mp_role_fleet_badge_24x": "graphics/ui/mp_role_fleet_badge_24x.png",
+      "mp_role_host": "graphics/ui/mp_role_host.png",
+      "mp_role_host_16x": "graphics/ui/mp_role_host_16x.png",
+      "mp_role_host_24x": "graphics/ui/mp_role_host_24x.png",
+      "mp_role_host_badge": "graphics/ui/mp_role_host_badge.png",
+      "mp_role_host_badge_16x": "graphics/ui/mp_role_host_badge_16x.png",
+      "mp_role_host_badge_24x": "graphics/ui/mp_role_host_badge_24x.png",
+      "mp_role_ride_along": "graphics/ui/mp_role_ride_along.png",
+      "mp_role_ride_along_16x": "graphics/ui/mp_role_ride_along_16x.png",
+      "mp_role_ride_along_24x": "graphics/ui/mp_role_ride_along_24x.png",
+      "mp_role_ride_along_badge": "graphics/ui/mp_role_ride_along_badge.png",
+      "mp_role_ride_along_badge_16x": "graphics/ui/mp_role_ride_along_badge_16x.png",
+      "mp_role_ride_along_badge_24x": "graphics/ui/mp_role_ride_along_badge_24x.png",
+      "mp_role_ship": "graphics/ui/mp_role_ship.png",
+      "mp_role_ship_16x": "graphics/ui/mp_role_ship_16x.png",
+      "mp_role_ship_24x": "graphics/ui/mp_role_ship_24x.png",
+      "mp_role_ship_badge": "graphics/ui/mp_role_ship_badge.png",
+      "mp_role_ship_badge_16x": "graphics/ui/mp_role_ship_badge_16x.png",
+      "mp_role_ship_badge_24x": "graphics/ui/mp_role_ship_badge_24x.png",
+      "mp_role_spectator": "graphics/ui/mp_role_spectator.png",
+      "mp_role_spectator_16x": "graphics/ui/mp_role_spectator_16x.png",
+      "mp_role_spectator_24x": "graphics/ui/mp_role_spectator_24x.png",
+      "mp_role_spectator_badge": "graphics/ui/mp_role_spectator_badge.png",
+      "mp_role_spectator_badge_16x": "graphics/ui/mp_role_spectator_badge_16x.png",
+      "mp_role_spectator_badge_24x": "graphics/ui/mp_role_spectator_badge_24x.png"
     }
   }
 }

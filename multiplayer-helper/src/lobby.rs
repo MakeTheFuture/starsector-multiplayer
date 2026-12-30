@@ -570,6 +570,26 @@ pub mod dht {
         public: [u8; 32],
     }
 
+    const DIRECTORY_MAX_BYTES: usize = 900;
+
+    /// The directory is a bootstrap list stored in one BEP44 record. Keep this
+    /// helper and as many of the most recent other members as fit. Dropping the
+    /// oldest entries lets new helpers register after restarts or when more than
+    /// ten helpers are online; gossip still carries every public lobby to all members.
+    pub(super) fn encode_directory(mut others: Vec<(String, u64)>, me: &str, now: u64) -> Result<Vec<u8>> {
+        others.retain(|(id, _)| id != me);
+        others.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut dir = vec![(me.to_string(), now)];
+        dir.extend(others.into_iter().take(19));
+        loop {
+            let v = serde_json::to_vec(&dir)?;
+            if v.len() < DIRECTORY_MAX_BYTES || dir.len() <= 1 {
+                return Ok(v);
+            }
+            dir.pop();
+        }
+    }
+
     impl DhtDiscovery {
         /// Starts DHT discovery. `bootstrap` None uses the public Mainline DHT.
         pub fn start(secret: &SecretKey, bootstrap: Option<Vec<String>>) -> Result<Self> {
@@ -654,35 +674,58 @@ pub mod dht {
 
         let dir_key = Self::directory_key();
         let dir_pub = dir_key.verifying_key().to_bytes();
-        let mut dir: Vec<(String, u64)> = Vec::new();
-        if let Some(item) = self
-            .dht
-            .get_mutable_most_recent(&dir_pub, Some(TOPIC_NAME.as_bytes()))
-            .await
-            && let Ok(list) = serde_json::from_slice::<Vec<(String, u64)>>(item.value())
+        // Concurrent writers can leave different copies on different DHT nodes.
+        // Merge recent copies so a lost update does not hide those members.
+        let mut copies: Vec<(i64, Vec<(String, u64)>)> = Vec::new();
         {
-            dir = list;
+            use tokio_stream::StreamExt;
+            let mut stream = self.dht.get_mutable(&dir_pub, Some(TOPIC_NAME.as_bytes()), None);
+            while let Some(item) = stream.next().await {
+                if let Ok(list) = serde_json::from_slice::<Vec<(String, u64)>>(item.value()) {
+                    copies.push((item.seq(), list));
+                }
+            }
         }
-        dir.retain(|(id, t)| now.saturating_sub(*t) < RECORD_MAX_AGE_MS && *id != me);
+        let latest_seq = copies.iter().map(|(seq, _)| *seq).max();
+        let mut merged: HashMap<String, u64> = HashMap::new();
+        for (seq, list) in &copies {
+            if latest_seq.is_some_and(|latest| latest.saturating_sub(*seq) > 180) {
+                continue;
+            }
+            for (id, t) in list {
+                if now.saturating_sub(*t) < RECORD_MAX_AGE_MS {
+                    let e = merged.entry(id.clone()).or_insert(*t);
+                    *e = (*e).max(*t);
+                }
+            }
+        }
+        let mut dir: Vec<(String, u64)> = merged
+            .into_iter()
+            .filter(|(id, _)| *id != me)
+            .collect();
+        dir.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         let member_ids: Vec<[u8; 32]> = dir
             .iter()
             .filter_map(|(id, _)| hex::decode(id).ok())
             .filter_map(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
             .collect();
-        dir.push((me.clone(), now));
-        dir.sort_by(|a, b| b.1.cmp(&a.1));
-        dir.truncate(20);
-        if let Ok(v) = serde_json::to_vec(&dir)
-            && v.len() < 900
-        {
-            let item = MutableItem::new(
-                dir_key,
-                &v,
-                (now / 1000) as i64,
-                Some(TOPIC_NAME.as_bytes()),
-            );
-            if let Err(e) = self.dht.put_mutable(item, None).await {
-                tracing::debug!("lobby directory update skipped: {e:?}");
+
+        // Avoid rewriting the shared record on every cycle when this helper is
+        // already listed. Fewer writes reduce conflicts between simultaneous helpers.
+        let recently_listed = copies
+            .iter()
+            .filter(|(seq, _)| Some(*seq) == latest_seq)
+            .any(|(_, list)| list.iter().any(|(id, t)| *id == me && now.saturating_sub(*t) < 120_000));
+        if !recently_listed {
+            match encode_directory(dir, &me, now) {
+                Ok(v) => {
+                    let seq = ((now / 1000) as i64).max(latest_seq.map(|s| s.saturating_add(1)).unwrap_or(0));
+                    let item = MutableItem::new(dir_key, &v, seq, Some(TOPIC_NAME.as_bytes()));
+                    if let Err(e) = self.dht.put_mutable(item, None).await {
+                        tracing::warn!("lobby directory update failed: {e:?}");
+                    }
+                }
+                Err(e) => tracing::warn!("lobby directory encode failed: {e:?}"),
             }
         }
 
@@ -707,17 +750,29 @@ pub mod dht {
             .take(MAX_MEMBERS)
             .cloned()
             .collect();
-        let rec = SelfRecord {
+        let mut rec = SelfRecord {
             t: now,
             addr: my_addr.clone(),
             members: known_addrs,
         };
-        if let Ok(value) = serde_json::to_vec(&rec)
-            && value.len() < 950
-        {
-            let item = MutableItem::new(self.key.clone(), &value, (now / 1000) as i64, Some(SALT_SELF));
-            if let Err(e) = self.dht.put_mutable(item, None).await {
-                tracing::debug!("lobby record publish skipped: {e:?}");
+        loop {
+            match serde_json::to_vec(&rec) {
+                Ok(value) if value.len() < 950 => {
+                    let item = MutableItem::new(self.key.clone(), &value, (now / 1000) as i64, Some(SALT_SELF));
+                    if let Err(e) = self.dht.put_mutable(item, None).await {
+                        tracing::warn!("lobby record publish failed: {e:?}");
+                    }
+                    break;
+                }
+                Ok(_) if rec.members.pop().is_some() => continue,
+                Ok(value) => {
+                    tracing::warn!("lobby record too large to publish ({} bytes)", value.len());
+                    break;
+                }
+                Err(e) => {
+                    tracing::warn!("could not encode lobby record: {e}");
+                    break;
+                }
             }
         }
 
@@ -727,4 +782,47 @@ pub mod dht {
         found
     }
     }
+
+#[cfg(test)]
+mod directory_tests {
+    use super::dht::encode_directory;
+
+    #[test]
+    fn full_directory_accepts_new_helper_and_evicts_oldest() {
+        let now = 1_798_454_054_000;
+        let old: Vec<(String, u64)> = (0..24)
+            .map(|i| (format!("{i:064x}"), now - 600_000 + i as u64))
+            .collect();
+        let me = format!("{:064x}", 100);
+        let bytes = encode_directory(old, &me, now).unwrap();
+        assert!(bytes.len() < 900);
+        let dir: Vec<(String, u64)> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(dir.len(), 10);
+        assert_eq!(dir[0], (me.clone(), now));
+        assert!(dir.iter().any(|(id, _)| *id == format!("{:064x}", 23)));
+        assert!(!dir.iter().any(|(id, _)| *id == format!("{:064x}", 0)));
+
+        // Every subsequent helper can still register itself.
+        for i in 101..120 {
+            let next = format!("{i:064x}");
+            let bytes = encode_directory(
+                serde_json::from_slice(&encode_directory(dir.clone(), &next, now + 1).unwrap()).unwrap(),
+                &next,
+                now + 1,
+            ).unwrap();
+            assert!(bytes.len() < 900);
+            let updated: Vec<(String, u64)> = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(updated.iter().filter(|(id, _)| *id == next).count(), 1);
+        }
+    }
+
+    #[test]
+    fn small_directory_keeps_all_members_without_duplicates() {
+        let me = "a".repeat(64);
+        let other = "b".repeat(64);
+        let bytes = encode_directory(vec![(me.clone(), 1), (other.clone(), 2)], &me, 3).unwrap();
+        let dir: Vec<(String, u64)> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(dir, vec![(me, 3), (other, 2)]);
+    }
+}
 }

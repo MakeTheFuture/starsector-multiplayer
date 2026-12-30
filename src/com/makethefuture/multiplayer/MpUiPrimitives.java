@@ -48,6 +48,8 @@ public final class MpUiPrimitives {
     public static final String ICON_MOD_MISMATCH = "graphics/ui/icons/codex_close_x.png";
     public static final String ICON_WARNING      = "graphics/icons/intel/important.png";
     public static final String ICON_INFO         = "graphics/ui/icons/fleettab/more_info.png";
+    /** Vanilla padlock (settings.json "locked_entry" / "checkmark_locked"), 20 x 20. */
+    public static final String ICON_PASSWORD_LOCK = "graphics/ui/buttons/lock20.png";
 
     // Verified vanilla icon sprites.
     public static final String ICON_CLOSE_X    = "graphics/ui/icons/codex_close_x.png";
@@ -289,6 +291,21 @@ public final class MpUiPrimitives {
                 && PlayerProfileConfig.isAllowedPortrait(path)) {
             sp = getSprite(PlayerProfileConfig.DEFAULT_PORTRAIT);
         }
+        return drawNativeSprite(sp, cx, cy, w, h, alpha);
+    }
+
+    /** Draws a Multiplayer sprite registered under graphics.multiplayer in settings.json. */
+    public static boolean drawRegisteredSprite(String path, float cx, float cy, float w, float h, float alpha) {
+        if (path == null || !path.startsWith("graphics/ui/") || !path.endsWith(".png")) return false;
+        String key = path.substring("graphics/ui/".length(), path.length() - ".png".length());
+        SpriteAPI sp = null;
+        try {
+            sp = Global.getSettings().getSprite("multiplayer", key);
+        } catch (RuntimeException ignored) {}
+        return drawNativeSprite(sp, cx, cy, w, h, alpha);
+    }
+
+    private static boolean drawNativeSprite(SpriteAPI sp, float cx, float cy, float w, float h, float alpha) {
         if (sp == null) return false;
         float oldW = sp.getWidth(), oldH = sp.getHeight(), oldAlpha = sp.getAlphaMult();
         java.awt.Color oldColor = sp.getColor();

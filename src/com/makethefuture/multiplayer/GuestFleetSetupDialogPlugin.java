@@ -63,6 +63,10 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
     private volatile boolean importDone = false;
     private volatile boolean importOk = false;
     private volatile String importFleet = "";
+    private volatile MultiplayerHelperClient.SaveReadResult importRead = null;
+    private String pickerSaveName = "";
+    private static final org.apache.log4j.Logger log =
+            com.fs.starfarer.api.Global.getLogger(GuestFleetSetupDialogPlugin.class);
 
     public void init(InteractionDialogAPI dialog) {
         this.dialog = dialog;
@@ -157,6 +161,18 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
     private void showSaves() {
         pickingSave = true;
         pickingPreset = false;
+        try {
+            MultiplayerHelperClient.Snapshot snap = MultiplayerHelperClient.session().snapshot();
+            if (snap != null && snap.saves != null) {
+                saves.clear();
+                for (MultiplayerHelperClient.Save s : snap.saves) {
+                    if (MultiplayerMenuUI.isSelectableSave(s)) saves.add(s);
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: could not refresh local saves for import | reason="
+                    + MultiplayerHelperClient.logValue(e.toString()));
+        }
         text().clear();
         options().clearOptions();
         text().addPara(IMPORT, Misc.getHighlightColor());
@@ -187,16 +203,26 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
         importDone = false;
         importOk = false;
         importFleet = "";
+        importRead = new MultiplayerHelperClient.SaveReadResult(importSaveName, "", "");
         text().clear();
         options().clearOptions();
         text().addPara("Reading ships from " + importSaveName + "...", Misc.getGrayColor());
-        MultiplayerHelperClient.readSaveFleet(importSaveName, new MultiplayerHelperClient.FleetCallback() {
-            @Override public void done(boolean ok, boolean found, String fleet) {
-                importOk = ok && found && fleet != null && !fleet.trim().isEmpty();
-                importFleet = fleet == null ? "" : fleet;
-                importDone = true;
-            }
-        });
+        try {
+            MultiplayerHelperClient.readSaveFleet(importSaveName, new MultiplayerHelperClient.SaveFleetCallback() {
+                @Override public void details(MultiplayerHelperClient.SaveReadResult result) {
+                    importRead = result;
+                }
+                @Override public void done(boolean ok, boolean found, String fleet) {
+                    importOk = ok && found && fleet != null && !fleet.trim().isEmpty();
+                    importFleet = fleet == null ? "" : fleet;
+                    importDone = true;
+                }
+            });
+        } catch (RuntimeException e) {
+            importRead = new MultiplayerHelperClient.SaveReadResult(importSaveName, "", "could not start reading the save: " + e.toString());
+            importOk = false;
+            importDone = true;
+        }
     }
 
     private void openImportShipPicker(final String rawFleet) {
@@ -204,7 +230,7 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
         final List<FleetMemberAPI> previews = GuestFleetController.materializePreviewShips(rawFleet, previewIndices);
         if (dialog == null || previews.isEmpty()) {
             decided = true;
-            GuestFleetController.get().chooseImportFiltered(rawFleet);
+            GuestFleetController.get().chooseImportFiltered(pickerSaveName, rawFleet);
             if (dialog != null) dialog.dismiss();
             return;
         }
@@ -231,7 +257,7 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
                             return;
                         }
                         decided = true;
-                        GuestFleetController.get().chooseImportFiltered(filtered);
+                        GuestFleetController.get().chooseImportFiltered(pickerSaveName, filtered);
                         if (dialog != null) dialog.dismiss();
                     }
                     @Override public void cancelledFleetMemberPicking() {
@@ -305,11 +331,18 @@ public final class GuestFleetSetupDialogPlugin implements InteractionDialogPlugi
     public void advance(float amount) {
         if (decided || importSaveName.isEmpty() || !importDone) return;
         String fleet = importFleet;
+        pickerSaveName = importSaveName;
         importSaveName = "";
         importDone = false;
         if (importOk && GuestFleetController.hasShips(fleet)) {
             openImportShipPicker(fleet);
         } else {
+            MultiplayerHelperClient.SaveReadResult read = importRead;
+            if (read == null) read = new MultiplayerHelperClient.SaveReadResult(pickerSaveName, "", "");
+            String reason = read.reason;
+            if (reason.isEmpty()) reason = importOk || !fleet.trim().isEmpty()
+                    ? "saved fleet contains no ships" : "Multiplayer Helper did not return the saved fleet";
+            log.warn("Multiplayer: saved-fleet import failed in fleet setup | " + read.logFields(reason));
             text().clear();
             text().addPara("Could not read the fleet from that save.", Misc.getNegativeHighlightColor());
             showSaves();

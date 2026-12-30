@@ -1042,6 +1042,29 @@ public final class SharedScreenSyncProtocol {
         return hasShortcut ? new VoteHighlightPlan(mask, colorIdx, Collections.<VoterEntry>emptyList(), true) : null;
     }
 
+    /** True when {@code rel} is a finite personal NPC reputation value within Starsector's [-1.0, 1.0] range. */
+    public static boolean isValidPersonRel(float rel) {
+        return !Float.isNaN(rel) && !Float.isInfinite(rel) && rel >= -1.0f && rel <= 1.0f;
+    }
+
+    /** Parses a wire personal NPC reputation value; returns null if missing, malformed, NaN/Infinite, or out of [-1, 1]. */
+    public static Float parsePersonRel(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (s.isEmpty()) return null;
+        try {
+            float v = WireCodec.parseFiniteFloat(s);
+            return isValidPersonRel(v) ? Float.valueOf(v) : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** Formats a validated personal NPC reputation value for wire transmission. */
+    public static String formatPersonRel(float rel) {
+        return String.format(java.util.Locale.US, "%.4f", Float.valueOf(rel));
+    }
+
     public static final class CommDirEntrySnapshot {
         public final String personId;
         public final String name;
@@ -1050,9 +1073,17 @@ public final class SharedScreenSyncProtocol {
         public final String factionName;
         public final String portraitSprite;
         public final boolean important;
+        public final boolean hasRelToPlayer;
+        public final float relToPlayer;
 
         public CommDirEntrySnapshot(String personId, String name, String rankAndPost,
                 String factionId, String factionName, String portraitSprite, boolean important) {
+            this(personId, name, rankAndPost, factionId, factionName, portraitSprite, important, false, 0f);
+        }
+
+        public CommDirEntrySnapshot(String personId, String name, String rankAndPost,
+                String factionId, String factionName, String portraitSprite, boolean important,
+                boolean hasRelToPlayer, float relToPlayer) {
             this.personId = personId == null ? "" : personId.trim();
             this.name = name == null ? "" : name.trim();
             this.rankAndPost = rankAndPost == null ? "" : rankAndPost.trim();
@@ -1060,6 +1091,13 @@ public final class SharedScreenSyncProtocol {
             this.factionName = factionName == null ? "" : factionName.trim();
             this.portraitSprite = portraitSprite == null ? "" : portraitSprite.trim();
             this.important = important;
+            if (hasRelToPlayer && isValidPersonRel(relToPlayer)) {
+                this.hasRelToPlayer = true;
+                this.relToPlayer = relToPlayer;
+            } else {
+                this.hasRelToPlayer = false;
+                this.relToPlayer = 0f;
+            }
         }
 
         public String voteOptionId() {
@@ -1172,7 +1210,8 @@ public final class SharedScreenSyncProtocol {
         private String activePersonRank = "";
         private String activePersonPost = "";
         private String activePersonFactionId = "";
-
+        private boolean hasActivePersonRel = false;
+        private float activePersonRel = 0f;
         public int getDialogSessionId() {
             return dialogSessionId;
         }
@@ -1229,6 +1268,24 @@ public final class SharedScreenSyncProtocol {
             this.activePersonRank = rankId == null ? "" : rankId.trim();
             this.activePersonPost = postId == null ? "" : postId.trim();
             this.activePersonFactionId = factionId == null ? "" : factionId.trim();
+        }
+
+        public boolean hasActivePersonRel() {
+            return hasActivePersonRel;
+        }
+
+        public float getActivePersonRel() {
+            return activePersonRel;
+        }
+
+        public void setActivePersonRel(boolean hasRel, float rel) {
+            if (hasRel && isValidPersonRel(rel)) {
+                this.hasActivePersonRel = true;
+                this.activePersonRel = rel;
+            } else {
+                this.hasActivePersonRel = false;
+                this.activePersonRel = 0f;
+            }
         }
 
         public DialogSnapshot(int epoch, boolean active, String entityId, String entityName,
@@ -1335,6 +1392,9 @@ public final class SharedScreenSyncProtocol {
             if (!activePersonRank.isEmpty()) m.put("apRank", activePersonRank);
             if (!activePersonPost.isEmpty()) m.put("apPost", activePersonPost);
             if (!activePersonFactionId.isEmpty()) m.put("apFac", activePersonFactionId);
+            if (hasActivePersonRel && isValidPersonRel(activePersonRel)) {
+                m.put("apRelVal", formatPersonRel(activePersonRel));
+            }
             if (personMinimalMode) m.put("apMin", "1");
             if (!personWithRelBar) m.put("apRel", "0");
             m.put("cdOpen", commDirOpen ? "1" : "0");
@@ -1349,6 +1409,9 @@ public final class SharedScreenSyncProtocol {
                 if (!c.factionName.isEmpty()) m.put("cdFnm" + i, c.factionName);
                 if (!c.portraitSprite.isEmpty()) m.put("cdPt" + i, c.portraitSprite);
                 if (c.important) m.put("cdImp" + i, "1");
+                if (c.hasRelToPlayer && isValidPersonRel(c.relToPlayer)) {
+                    m.put("cdRel" + i, formatPersonRel(c.relToPlayer));
+                }
             }
             if (!visualKind.isEmpty()) m.put("vk", visualKind);
             int pCount = Math.min(paragraphs.size(), MAX_PARAGRAPHS);
@@ -1409,6 +1472,7 @@ public final class SharedScreenSyncProtocol {
             for (int i = 0; i < cdCount; i++) {
                 String pid = m.get("cdId" + i, "");
                 if (!pid.isEmpty()) {
+                    Float cdRel = parsePersonRel(m.get("cdRel" + i, ""));
                     cdEntries.add(new CommDirEntrySnapshot(
                             pid,
                             m.get("cdNm" + i, ""),
@@ -1416,7 +1480,9 @@ public final class SharedScreenSyncProtocol {
                             m.get("cdFid" + i, ""),
                             m.get("cdFnm" + i, ""),
                             m.get("cdPt" + i, ""),
-                            m.getInt("cdImp" + i, 0) != 0));
+                            m.getInt("cdImp" + i, 0) != 0,
+                            cdRel != null,
+                            cdRel != null ? cdRel.floatValue() : 0f));
                 }
             }
             DialogSnapshot decoded = new DialogSnapshot(epoch, active, m.get("entityId", ""), m.get("entityName", ""),
@@ -1428,6 +1494,8 @@ public final class SharedScreenSyncProtocol {
             decoded.setVisualMetadata(m.get("vk", ""), pColors);
             decoded.setParagraphHighlights(pHighlights);
             decoded.setActivePersonMeta(m.get("apRank", ""), m.get("apPost", ""), m.get("apFac", ""));
+            Float apRel = parsePersonRel(m.get("apRelVal", ""));
+            decoded.setActivePersonRel(apRel != null, apRel != null ? apRel.floatValue() : 0f);
             decoded.setPersonDisplayFlags(m.getInt("apMin", 0) != 0, m.getInt("apRel", 1) != 0);
             return decoded;
         }
@@ -1515,13 +1583,13 @@ public final class SharedScreenSyncProtocol {
             String mId = marketId == null ? "" : marketId.trim();
             String sId = activeSubmarketId == null ? "" : activeSubmarketId.trim();
             if (mId.equals(snapshot.marketId) && sId.equals(snapshot.activeSubmarketId)) return false;
-            DialogSnapshot previousSnapshot = snapshot;
-            snapshot = new DialogSnapshot(snapshot.epoch, true, snapshot.entityId, snapshot.entityName,
-                    snapshot.prompt, snapshot.npcDialogHold, snapshot.paragraphs, snapshot.options, mId, sId,
-                    snapshot.activePersonId, snapshot.activePersonName, snapshot.activePersonPortrait,
-                    snapshot.commDirOpen, snapshot.commDirEntries);
+            DialogSnapshot prev = snapshot;
+            snapshot = new DialogSnapshot(prev.epoch, true, prev.entityId, prev.entityName,
+                    prev.prompt, prev.npcDialogHold, prev.paragraphs, prev.options, mId, sId,
+                    prev.activePersonId, prev.activePersonName, prev.activePersonPortrait,
+                    prev.commDirOpen, prev.commDirEntries);
             snapshot.dialogSessionId = dialogSessionId;
-            copySnapshotMetadata(previousSnapshot, snapshot);
+            copySnapshotMetadata(prev, snapshot);
             return true;
         }
 
@@ -1551,21 +1619,23 @@ public final class SharedScreenSyncProtocol {
                     it.remove();
                 }
             }
-            DialogSnapshot previousSnapshot = snapshot;
-            snapshot = new DialogSnapshot(snapshot.epoch, true, snapshot.entityId, snapshot.entityName,
-                    snapshot.prompt, snapshot.npcDialogHold, snapshot.paragraphs, snapshot.options,
-                    snapshot.marketId, snapshot.activeSubmarketId,
-                    snapshot.activePersonId, snapshot.activePersonName, snapshot.activePersonPortrait,
+            DialogSnapshot prev = snapshot;
+            snapshot = new DialogSnapshot(prev.epoch, true, prev.entityId, prev.entityName,
+                    prev.prompt, prev.npcDialogHold, prev.paragraphs, prev.options,
+                    prev.marketId, prev.activeSubmarketId,
+                    prev.activePersonId, prev.activePersonName, prev.activePersonPortrait,
                     commDirOpen, list);
             snapshot.dialogSessionId = dialogSessionId;
-            copySnapshotMetadata(previousSnapshot, snapshot);
+            copySnapshotMetadata(prev, snapshot);
             return true;
         }
 
         private static void copySnapshotMetadata(DialogSnapshot from, DialogSnapshot to) {
+            if (from == null || to == null) return;
             to.setVisualMetadata(from.getVisualKind(), from.getParagraphColors());
             to.setParagraphHighlights(from.getParagraphHighlights());
             to.setActivePersonMeta(from.getActivePersonRank(), from.getActivePersonPost(), from.getActivePersonFactionId());
+            to.setActivePersonRel(from.hasActivePersonRel(), from.getActivePersonRel());
             to.setPersonDisplayFlags(from.isPersonMinimalMode(), from.isPersonWithRelBar());
         }
 
@@ -1577,7 +1647,9 @@ public final class SharedScreenSyncProtocol {
                 if (!x.personId.equals(y.personId) || !x.name.equals(y.name)
                         || !x.rankAndPost.equals(y.rankAndPost)
                         || !x.portraitSprite.equals(y.portraitSprite)
-                        || x.important != y.important) {
+                        || x.important != y.important
+                        || x.hasRelToPlayer != y.hasRelToPlayer
+                        || (x.hasRelToPlayer && Math.abs(x.relToPlayer - y.relToPlayer) >= 0.0005f)) {
                     return false;
                 }
             }

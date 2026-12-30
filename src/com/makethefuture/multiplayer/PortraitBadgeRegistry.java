@@ -58,13 +58,22 @@ public final class PortraitBadgeRegistry {
 
     public static String keyFor(String path, PortraitBadgeCompositor.Role role) {
         if (!isValidPath(path) || role == null) return null;
-        return PREFIX + (role == PortraitBadgeCompositor.Role.HOST ? "host/" : "rider/") + path;
+        String prefix;
+        switch (role) {
+            case HOST: prefix = "host/"; break;
+            case RIDER: prefix = "rider/"; break;
+            case SHIP: prefix = "ship/"; break;
+            case FLEET: prefix = "fleet/"; break;
+            case SPECTATOR: prefix = "spectator/"; break;
+            default: return null;
+        }
+        return PREFIX + prefix + path;
     }
 
     /** Stateless, so it also works after the texture cache has been cleared. */
     public static String unwrap(String path) {
         if (!isSynthetic(path)) return path;
-        for (String role : new String[] {"host/", "rider/"}) {
+        for (String role : new String[] {"host/", "rider/", "ship/", "fleet/", "spectator/"}) {
             String prefix = PREFIX + role;
             if (path.startsWith(prefix)) {
                 String real = path.substring(prefix.length());

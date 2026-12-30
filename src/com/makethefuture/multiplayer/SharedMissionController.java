@@ -809,6 +809,14 @@ public final class SharedMissionController {
         // Detect locally owned missions & HubMissions that completed, failed, or were abandoned
         for (String oldId : new ArrayList<String>(ownedRecords.keySet())) {
             if (seenNow.contains(oldId)) continue;
+            IntelInfoPlugin current = ownedIntelRefs.get(oldId);
+            if (current instanceof BaseHubMission) {
+                BaseHubMission bhm = (BaseHubMission) current;
+                // A rule or dialog transition can hide an active mission briefly without ending it.
+                if (!bhm.isEnded() && !bhm.isEnding() && bhm.getResult() == null && im.hasIntel(current)) {
+                    continue;
+                }
+            }
             MissionRecord old = ownedRecords.remove(oldId);
             ownedSignatures.remove(oldId);
             ownedStageSeq.remove(oldId);

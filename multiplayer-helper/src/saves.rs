@@ -53,6 +53,9 @@ pub struct SaveInfo {
     pub ship_count: u32,
     #[serde(default)]
     pub campaign_id: String,
+    /// Only returned to join verification; normal save lists hide downloaded Host saves.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub temporary_host_save: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -201,17 +204,20 @@ fn extract_campaign_id_from_xml(xml: &str) -> String {
     String::new()
 }
 
+pub fn joined_save_was_modified(save_dir: &Path, downloaded_mtime: std::time::SystemTime) -> bool {
+    let Ok(cur_mtime) = fs::metadata(save_dir.join("campaign.xml")).and_then(|m| m.modified()) else { return false; };
+    match cur_mtime.duration_since(downloaded_mtime) {
+        Ok(d) => d.as_secs() > 2,
+        Err(_) => false,
+    }
+}
+
 /// Deletes a temporary joined-save folder if campaign.xml was never modified after download
 /// (i.e. the guest never pressed Save or Save & Exit). Returns true if deleted.
 pub fn delete_temp_save_if_unmodified(save_dir: &Path, downloaded_mtime: std::time::SystemTime) -> bool {
     let camp = save_dir.join("campaign.xml");
-    let Ok(meta) = fs::metadata(&camp) else { return false; };
-    let Ok(cur_mtime) = meta.modified() else { return false; };
-    let modified_after_download = match cur_mtime.duration_since(downloaded_mtime) {
-        Ok(d) => d.as_secs() > 2,
-        Err(_) => false,
-    };
-    if modified_after_download {
+    if fs::metadata(&camp).is_err() { return false; }
+    if joined_save_was_modified(save_dir, downloaded_mtime) {
         return false;
     }
     fs::remove_dir_all(save_dir).is_ok()
@@ -301,8 +307,77 @@ pub fn is_valid_save_dir(path: &Path) -> bool {
     path.join("campaign.xml").is_file() || path.join("descriptor.xml").is_file()
 }
 
+/// Written locally by the helper into a downloaded Host save. Host archives cannot contain this file.
+pub const TEMP_HOST_SAVE_MARKER: &str = ".multiplayer-temporary-host-save";
+
+pub fn is_temporary_host_save(save_dir: &Path) -> bool {
+    let legacy = save_dir.file_name().map(|n| n.to_string_lossy().starts_with("mp_join_")).unwrap_or(false);
+    // SECURITY-SIGNED-OFF: 2026-12-30 joins only the fixed marker file name onto an existing save directory
+    legacy || fs::symlink_metadata(save_dir.join(TEMP_HOST_SAVE_MARKER)).is_ok()
+}
+
+/// The guest's own save that a downloaded Host save set aside, if there was one.
+fn read_marker_bounded(marker: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(marker).ok()?;
+    if !meta.is_file() || meta.len() > 1024 {
+        return None;
+    }
+    let mut out = String::new();
+    use std::io::Read;
+    fs::File::open(marker).ok()?.take(1024).read_to_string(&mut out).ok()?;
+    Some(out)
+}
+
+fn original_local_backup(saves_dir: &Path, save_dir: &Path) -> Option<String> {
+    let marker = save_dir.join(TEMP_HOST_SAVE_MARKER);
+    let name = read_marker_bounded(&marker)?;
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', ':', '\0']) {
+        return None;
+    }
+    let backup = backup_dir_for(saves_dir).join(&name);
+    let meta = fs::symlink_metadata(&backup).ok()?;
+    if !meta.is_dir() || is_temporary_host_save(&backup) {
+        return None;
+    }
+    Some(name)
+}
+
+/// Resolves a save folder to the player's own save, never to a downloaded Host session copy.
+pub fn local_import_save_dir(saves_dir: &Path, save_name: &str) -> Result<PathBuf> {
+    check_save_name(save_name)?;
+    // SECURITY-SIGNED-OFF: 2026-12-30 save_name is checked by check_save_name on the previous line
+    let dir = saves_dir.join(save_name);
+    if !is_temporary_host_save(&dir) {
+        return Ok(dir);
+    }
+    if let Some(b) = original_local_backup(saves_dir, &dir) {
+        return Ok(backup_dir_for(saves_dir).join(b));
+    }
+    bail!("this is a temporary copy of the Host's save for the current multiplayer session")
+}
+
+/// Keeps a downloaded save as a normal local save after the player saved it themselves.
+pub fn keep_modified_joined_save(save_dir: &Path) -> Result<()> {
+    // SECURITY-SIGNED-OFF: 2026-12-30 joins only the fixed marker file name onto the session save directory
+    let marker = save_dir.join(TEMP_HOST_SAVE_MARKER);
+    match fs::remove_file(&marker) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("could not remove {}", marker.display())),
+    }
+}
+
 /// Lists save folders inside the saves directory, newest first.
 pub fn list_saves(saves_dir: &Path) -> Vec<SaveInfo> {
+    list_saves_inner(saves_dir, false)
+}
+
+/// Lists the actual save folders on disk for join verification, including downloaded Host saves.
+pub fn list_saves_for_join(saves_dir: &Path) -> Vec<SaveInfo> {
+    list_saves_inner(saves_dir, true)
+}
+
+fn list_saves_inner(saves_dir: &Path, include_temp: bool) -> Vec<SaveInfo> {
     let mut out = Vec::new();
     let Ok(rd) = fs::read_dir(saves_dir) else {
         return out;
@@ -322,6 +397,15 @@ pub fn list_saves(saves_dir: &Path) -> Vec<SaveInfo> {
         if name.contains(".backup-") {
             continue; // safety copies left by older Multiplayer Helper versions
         }
+        let temporary_host_save = include_temp && is_temporary_host_save(&p);
+        let p = if !include_temp && is_temporary_host_save(&p) {
+            match original_local_backup(saves_dir, &p) {
+                Some(b) => backup_dir_for(saves_dir).join(b),
+                None => continue,
+            }
+        } else {
+            p
+        };
         let valid = is_valid_save_dir(&p);
         let meta = if valid {
             read_descriptor_meta(&p, &name)
@@ -341,6 +425,7 @@ pub fn list_saves(saves_dir: &Path) -> Vec<SaveInfo> {
             portrait: meta.portrait,
             ship_count: meta.ship_count,
             campaign_id: meta.campaign_id,
+            temporary_host_save,
         });
     }
     out.sort_by(|a, b| b.last_modified.cmp(&a.last_modified).then(a.name.cmp(&b.name)));
@@ -472,8 +557,32 @@ fn prune_backups(backup_dir: &Path) {
         return;
     }
     dirs.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-    for (_, p) in dirs.into_iter().skip(MAX_SAVE_BACKUPS) {
-        let _ = fs::remove_dir_all(&p);
+    // Never prune a player's original save while a downloaded Host save stands in its place.
+    let mut protected: Vec<String> = Vec::new();
+    if let Some(saves_dir) = backup_dir.parent().and_then(Path::parent).and_then(Path::parent) {
+        if let Ok(entries) = fs::read_dir(saves_dir) {
+            for e in entries.flatten() {
+                if let Some(name) = read_marker_bounded(&e.path().join(TEMP_HOST_SAVE_MARKER)) {
+                    if !name.is_empty() {
+                        protected.push(name);
+                    }
+                }
+            }
+        }
+    }
+    let is_protected = |p: &PathBuf| p.file_name()
+        .map(|n| protected.iter().any(|b| b.as_str() == n.to_string_lossy())).unwrap_or(false);
+    let protected_count = dirs.iter().filter(|(_, p)| is_protected(p)).count();
+    let mut remaining = MAX_SAVE_BACKUPS.saturating_sub(protected_count);
+    for (_, p) in dirs {
+        if is_protected(&p) {
+            continue;
+        }
+        if remaining > 0 {
+            remaining -= 1;
+        } else {
+            let _ = fs::remove_dir_all(&p);
+        }
     }
 }
 
@@ -1072,15 +1181,31 @@ pub fn extract_save_zip(
 
         let target = saves_dir.join(&folder);
         let mut backup = None;
+        let mut original_backup: Option<String> = None;
+        let mut bdir_used: Option<PathBuf> = None;
         if target.exists() {
+            let was_temp = is_temporary_host_save(&target);
+            let prev_original = if was_temp {
+                original_local_backup(saves_dir, &target)
+            } else {
+                None
+            };
             let bdir = backup_dir_for(saves_dir);
             fs::create_dir_all(&bdir).context("could not set aside the older save")?;
             let b = unique_backup_name(&bdir, &folder);
             move_dir(&target, &bdir.join(&b)).context("could not set aside the older save")?;
-            prune_backups(&bdir);
+            original_backup = if was_temp { prev_original } else { Some(b.clone()) };
             backup = Some(b);
+            bdir_used = Some(bdir);
         }
         fs::rename(&content_root, &target)?;
+        let _ = fs::write(
+            target.join(TEMP_HOST_SAVE_MARKER),
+            original_backup.as_deref().unwrap_or(""),
+        );
+        if let Some(bdir) = bdir_used {
+            prune_backups(&bdir);
+        }
         LAST_UNPACKED_BYTES.store(actual_total, std::sync::atomic::Ordering::SeqCst);
         crate::diag::save_sync_summary(
             "received",

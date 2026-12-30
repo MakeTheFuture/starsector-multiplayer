@@ -66,6 +66,7 @@ public final class RiderTradeLockController {
      * stand-in fleet and was taken over (the caller consumes it so the fleet never moves).
      */
     public boolean onRiderLeftClick(SectorAPI sector, float screenX, float screenY, boolean down) {
+        if (MultiplayerSession.get().isLocalSpectator()) return false;
         if (sector == null || !RiderFleetController.get().isLocalRider()) return false;
         CampaignFleetAPI target = MultiplayerHotkeyListener.partnerFleetUnderCursor(sector, screenX, screenY);
         if (target == null) return false;
@@ -84,6 +85,7 @@ public final class RiderTradeLockController {
      * directly when they are in the same star system, under the same single-editor lock as a map click.
      */
     public boolean onRiderHudClick(SectorAPI sector, String targetPeerId, PartnerFleetRegistry registry) {
+        if (MultiplayerSession.get().isLocalSpectator()) return false;
         if (sector == null || targetPeerId == null || targetPeerId.isEmpty()) return false;
         if (!RiderFleetController.get().isLocalRider()) return false;
         MultiplayerSession session = MultiplayerSession.get();
@@ -155,6 +157,15 @@ public final class RiderTradeLockController {
         try {
             SectorAPI sector = Global.getSector();
             MultiplayerSession session = MultiplayerSession.get();
+            if (session != null && session.isLinked() && session.isLocalSpectator()) {
+                try {
+                    String text = SessionAuthorityPolicy.spectatorReadOnlyNotice();
+                    MultiplayerChatUI.recordSystemNotice(text);
+                    CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
+                    if (ui != null) ui.addMessage("Multiplayer: " + text, Misc_negative());
+                } catch (RuntimeException ignored) {}
+                return false;
+            }
             SharedFleetMirrorController mirror = SharedFleetMirrorController.get();
             if (sector == null || !mirror.sharedFleetActive(session)) return true;
             boolean rider = !session.isHostSide();
@@ -170,7 +181,14 @@ public final class RiderTradeLockController {
                     + " partner=" + partnerName + (lock == 0 ? " reason=lock-pending" : ""));
             return false;
         } catch (RuntimeException e) {
-            return true;
+            log.warn("Multiplayer: trade blocked because the shared fleet lock could not be verified | partner="
+                    + partnerName + " error=" + e);
+            try {
+                SharedFleetMirrorController.get().endTradeLock(Global.getSector(), false);
+            } catch (RuntimeException releaseError) {
+                log.warn("Multiplayer: could not release shared fleet lock after blocked trade | error=" + releaseError);
+            }
+            return false;
         }
     }
 

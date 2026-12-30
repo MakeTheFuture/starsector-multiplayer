@@ -53,6 +53,7 @@ public final class MapPingController {
     /** Drops a tactical waypoint or distress ping at the local player's fleet position and syncs it to teammates. */
     public MultiplayerQolProtocol.PingEntry sendLocalPing(SectorAPI sector, MultiplayerSession session, boolean distress, String label) {
         if (sector == null || session == null || !session.isLinked()) return null;
+        if (!session.isHostSide() && session.isLocalSpectator()) return null;
         CampaignFleetAPI me = sector.getPlayerFleet();
         if (me == null || me.getContainingLocation() == null || me.getLocation() == null) return null;
         long now = System.currentTimeMillis();

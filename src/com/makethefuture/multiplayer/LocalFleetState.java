@@ -227,6 +227,13 @@ public final class LocalFleetState {
                 }
             }
         } catch (RuntimeException ignored) {}
+        // Region handoff guard: report the location whose current NPC set + rosters are applied locally.
+        try {
+            String npcReadyLoc = NpcMirrorController.get().getNpcReadyLocationId();
+            if (npcReadyLoc != null && !npcReadyLoc.isEmpty()) {
+                m.put("npcReady", npcReadyLoc);
+            }
+        } catch (RuntimeException ignored) {}
         return m;
     }
 

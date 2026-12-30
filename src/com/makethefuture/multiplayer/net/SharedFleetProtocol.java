@@ -33,6 +33,8 @@ public final class SharedFleetProtocol {
     public static final String SHARED_FLEET_EDIT_PUSH = "SHARED_FLEET_EDIT_PUSH";
     /** Rider -> Host: the rider's trade with an Own Fleet player started ("active"=1) or ended ("active"=0). */
     public static final String RIDER_TRADE_HOLD = "RIDER_TRADE_HOLD";
+    /** Rider/Spectator -> Host: asks the Host to reconcile and re-broadcast a valid shared fleet snapshot. */
+    public static final String SHARED_FLEET_RESYNC_REQ = "SHARED_FLEET_RESYNC_REQ";
 
     public static final String HOST_PEER_ID = "host";
 
@@ -42,7 +44,15 @@ public final class SharedFleetProtocol {
         return FLEET_EDIT_LOCK_REQ.equals(type) || FLEET_EDIT_LOCK_GRANT.equals(type)
                 || FLEET_EDIT_LOCK_DENY.equals(type) || FLEET_EDIT_LOCK_RELEASE.equals(type)
                 || SHARED_FLEET_SYNC.equals(type) || SHARED_FLEET_EDIT_PUSH.equals(type)
-                || RIDER_TRADE_HOLD.equals(type);
+                || RIDER_TRADE_HOLD.equals(type) || SHARED_FLEET_RESYNC_REQ.equals(type);
+    }
+
+    /** Builds a Rider/Spectator -> Host resync request after a rejected snapshot so guests never freeze silently. */
+    public static MultiplayerMessage resyncRequestMessage(String fromPeer, String reason) {
+        return new MultiplayerMessage(SHARED_FLEET_RESYNC_REQ)
+                .put("to", HOST_PEER_ID)
+                .put("from", fromPeer == null ? "" : fromPeer)
+                .put("reason", reason == null ? "" : reason);
     }
 
     /** Player-facing notice shown to the Host while a rider holds the fleet edit lock. */
@@ -163,6 +173,17 @@ public final class SharedFleetProtocol {
         if (officerId == null || officerId.trim().isEmpty()) return false;
         String id = officerId.trim();
         return "@player".equals(id) || RiderProtocol.isRiderOfficerIdentity(id, null);
+    }
+
+    /**
+     * Pure: true only for regular hired AI officers that belong in FleetDataAPI.getOfficersCopy().
+     * Host commander ("@player"), any isPlayer() person, and cap-exempt Rider officers are NEVER
+     * eligible for a Guest's officer pool.
+     */
+    public static boolean isOfficerPoolEligible(String officerId, boolean isPlayer, boolean isRiderOfficer) {
+        if (isPlayer || isRiderOfficer) return false;
+        if (officerId == null || officerId.trim().isEmpty()) return true;
+        return !isNonPoolCaptainId(officerId);
     }
 
     /**
@@ -310,6 +331,25 @@ public final class SharedFleetProtocol {
     }
 
     /**
+     * Pure: validates a rider ship switch against Host flagship, other human riders' ships,
+     * AND the authoritative set of valid fleet ship IDs (blocking forged/non-existent ship IDs).
+     */
+    public static boolean isRiderShipSwitchAllowed(String targetShipId, String hostFlagshipId,
+                                                   java.util.Set<String> otherRiderShipIds,
+                                                   java.util.Set<String> validFleetShipIds) {
+        if (!isRiderShipSwitchAllowed(targetShipId, hostFlagshipId, otherRiderShipIds)) return false;
+        if (validFleetShipIds != null && !validFleetShipIds.isEmpty()) {
+            return validFleetShipIds.contains(targetShipId.trim());
+        }
+        return true;
+    }
+
+    /** Player-facing notice shown if a rider tries to reassign another player's ship or captain. */
+    public static String captainReassignBlockedNotice() {
+        return "You can't reassign a ship or captain controlled by another player.";
+    }
+
+    /**
      * Pure: detects whether a rider's Fleet-screen edit requested switching their piloted ship
      * (either by moving their own rider officer portrait onto another ship or by clicking Make Flagship).
      * Returns the target shipId, or "" when the rider stayed on their current ship.
@@ -417,6 +457,49 @@ public final class SharedFleetProtocol {
             }
         }
         return protectedIds;
+    }
+
+    /**
+     * Pure: protects non-pool human player OfficerRec entries ("@player" and other Riders' officers)
+     * in a Rider's edit snapshot from being deleted or tampered with by a malicious or glitched client.
+     * Returns the list of officer IDs that were restored from baseline.
+     */
+    public static List<String> protectHumanOfficers(Snapshot edited, Snapshot baseline, String editingRiderOfficerId) {
+        List<String> restored = new ArrayList<String>();
+        if (edited == null || baseline == null || baseline.officers == null) return restored;
+        String ownOff = editingRiderOfficerId == null ? "" : editingRiderOfficerId.trim();
+        java.util.Map<String, OfficerRec> baseProtected = new java.util.LinkedHashMap<String, OfficerRec>();
+        for (OfficerRec bo : baseline.officers) {
+            if (bo == null || bo.id == null || bo.id.trim().isEmpty()) continue;
+            String id = bo.id.trim();
+            if ("@player".equals(id) || (RiderProtocol.isRiderOfficerIdentity(id, null) && !id.equals(ownOff))) {
+                baseProtected.put(id, bo);
+            }
+        }
+        if (baseProtected.isEmpty()) return restored;
+        java.util.Map<String, Integer> editIndex = new java.util.LinkedHashMap<String, Integer>();
+        for (int i = 0; i < edited.officers.size(); i++) {
+            OfficerRec eo = edited.officers.get(i);
+            if (eo != null && eo.id != null && !eo.id.trim().isEmpty()) {
+                editIndex.put(eo.id.trim(), Integer.valueOf(i));
+            }
+        }
+        for (java.util.Map.Entry<String, OfficerRec> en : baseProtected.entrySet()) {
+            String id = en.getKey();
+            OfficerRec orig = en.getValue();
+            Integer idx = editIndex.get(id);
+            if (idx == null) {
+                edited.officers.add(copyOfficerRec(orig));
+                restored.add(id);
+            } else {
+                OfficerRec cur = edited.officers.get(idx.intValue());
+                if (!officerRecEquals(cur, orig)) {
+                    edited.officers.set(idx.intValue(), copyOfficerRec(orig));
+                    restored.add(id);
+                }
+            }
+        }
+        return restored;
     }
 
     // ------------------------------------------------------------------ lock
@@ -688,7 +771,10 @@ public final class SharedFleetProtocol {
             if (ho == null || safeStr(ho.id).isEmpty() || !seenOff.add(ho.id)) continue;
             OfficerRec bo = baseOff.get(ho.id);
             OfficerRec eo = editOff.get(ho.id);
-            if (bo != null && eo == null) {
+            if (isNonPoolCaptainId(ho.id)) {
+                // Non-pool human player officers ("@player" and cap-exempt rider officers) are Host-authoritative.
+                out.officers.add(copyOfficerRec(ho));
+            } else if (bo != null && eo == null) {
                 if (officerRecEquals(ho, bo)) continue;
                 out.officers.add(copyOfficerRec(ho));
             } else if (bo != null && eo != null && !officerRecEquals(eo, bo)) {
@@ -698,7 +784,7 @@ public final class SharedFleetProtocol {
             }
         }
         for (OfficerRec eo : riderEdited.officers) {
-            if (eo == null || safeStr(eo.id).isEmpty()) continue;
+            if (eo == null || safeStr(eo.id).isEmpty() || isNonPoolCaptainId(eo.id)) continue;
             if (!baseOff.containsKey(eo.id) && seenOff.add(eo.id)) {
                 out.officers.add(copyOfficerRec(eo));
             }

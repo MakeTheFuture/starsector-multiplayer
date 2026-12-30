@@ -677,12 +677,41 @@ public final class CombatProtocol {
         return m;
     }
 
-    /** Final hull, CR, and loss state of one ship at the end of a live battle. */
+    /** Authoritative terminal ship statuses carried in CB_END Aftermath. */
+    public static final String SHIP_STATUS_SURVIVING = "S";
+    public static final String SHIP_STATUS_RESERVE = "V";
+    public static final String SHIP_STATUS_RETREATED = "R";
+    public static final String SHIP_STATUS_DISABLED = "D";
+    public static final String SHIP_STATUS_DESTROYED = "X";
+
+    /** Normalizes a wire status code, falling back cleanly for legacy 4-field outcomes. */
+    public static String normalizeShipStatus(String raw, boolean lostFallback) {
+        if (SHIP_STATUS_SURVIVING.equals(raw) || SHIP_STATUS_RESERVE.equals(raw)
+                || SHIP_STATUS_RETREATED.equals(raw) || SHIP_STATUS_DISABLED.equals(raw)
+                || SHIP_STATUS_DESTROYED.equals(raw)) {
+            return raw;
+        }
+        return lostFallback ? SHIP_STATUS_DESTROYED : SHIP_STATUS_SURVIVING;
+    }
+
+    /** Final hull, CR, side, terminal status, and combat stats of one ship at the end of a live battle. */
     public static final class ShipOutcome {
         public String key = "";
         public float hull = 1f;
         public float cr = 0.7f;
         public boolean lost = false;
+        /** Authority side: 0 = Host/friendly side, 1 = Enemy/opponent side, -1 = legacy unknown. */
+        public int side = -1;
+        /** Terminal status: S=surviving/deployed, V=reserve, R=retreated, D=disabled, X=destroyed. */
+        public String status = "";
+        /** Hull or variant ID so destroyed ships removed from local fleets can still render in the summary panel. */
+        public String hullId = "";
+        /** Ship display name. */
+        public String name = "";
+        /** Total hull damage dealt by this ship in the engagement (from CombatDamageData). */
+        public float damageDealt = 0f;
+        /** Ships disabled/destroyed by this ship (optional). */
+        public int kills = 0;
     }
 
     /** Post-battle outcome sent by the authority in CB_END and applied back in campaign. */
@@ -691,6 +720,9 @@ public final class CombatProtocol {
         public long xp = 0L;
         public String enemyId = "";
         public boolean enemyDefeated = false;
+        public float totalDamageSide0 = 0f;
+        public float totalDamageSide1 = 0f;
+        public String outcomeCode = "";
         public final List<ShipOutcome> ships = new ArrayList<ShipOutcome>();
     }
 
@@ -700,8 +732,20 @@ public final class CombatProtocol {
         for (ShipOutcome o : list) {
             if (o == null) continue;
             if (sb.length() > 0) sb.append(';');
+            String st = normalizeShipStatus(o.status, o.lost);
             sb.append(esc(o.key)).append(',').append(WireCodec.ratio(o.hull)).append(',')
               .append(WireCodec.ratio(o.cr)).append(',').append(o.lost ? '1' : '0');
+            if (o.side >= 0 || (o.status != null && !o.status.isEmpty())
+                    || (o.hullId != null && !o.hullId.isEmpty())
+                    || (o.name != null && !o.name.isEmpty())
+                    || o.damageDealt > 0f || o.kills > 0) {
+                sb.append(',').append(o.side)
+                  .append(',').append(st)
+                  .append(',').append(esc(o.hullId))
+                  .append(',').append(esc(o.name))
+                  .append(',').append(Math.round(Math.max(0f, o.damageDealt)))
+                  .append(',').append(Math.max(0, o.kills));
+            }
         }
         return sb.toString();
     }
@@ -718,9 +762,28 @@ public final class CombatProtocol {
             o.hull = flt(f.get(1), 1f);
             o.cr = flt(f.get(2), 0.7f);
             o.lost = "1".equals(f.get(3));
+            if (f.size() >= 6) {
+                o.side = parseIntSafe(f.get(4), -1);
+                o.status = normalizeShipStatus(f.get(5), o.lost);
+                if (SHIP_STATUS_DISABLED.equals(o.status) || SHIP_STATUS_DESTROYED.equals(o.status)) {
+                    o.lost = true;
+                }
+            } else {
+                o.status = normalizeShipStatus("", o.lost);
+            }
+            if (f.size() >= 7) o.hullId = un(f.get(6));
+            if (f.size() >= 8) o.name = un(f.get(7));
+            if (f.size() >= 9) o.damageDealt = Math.max(0f, flt(f.get(8), 0f));
+            if (f.size() >= 10) o.kills = Math.max(0, parseIntSafe(f.get(9), 0));
             out.add(o);
         }
         return out;
+    }
+
+    private static int parseIntSafe(String raw, int fallback) {
+        if (raw == null || raw.isEmpty()) return fallback;
+        try { return Integer.parseInt(raw.trim()); }
+        catch (NumberFormatException e) { return fallback; }
     }
 
     public static MultiplayerMessage endMessage(String id, Aftermath a) {
@@ -731,6 +794,9 @@ public final class CombatProtocol {
             m.put("enemyId", a.enemyId == null ? "" : a.enemyId);
             m.put("defeated", a.enemyDefeated);
             m.put("detail", encodeOutcomes(a.ships));
+            if (a.totalDamageSide0 > 0f) m.put("dmg0", Math.round(a.totalDamageSide0));
+            if (a.totalDamageSide1 > 0f) m.put("dmg1", Math.round(a.totalDamageSide1));
+            if (a.outcomeCode != null && !a.outcomeCode.isEmpty()) m.put("outcome", a.outcomeCode);
         }
         return m;
     }
@@ -742,6 +808,9 @@ public final class CombatProtocol {
         a.xp = m.getLong("xp", 0L);
         a.enemyId = m.get("enemyId", "");
         a.enemyDefeated = m.getBool("defeated", false);
+        a.totalDamageSide0 = Math.max(0f, (float) m.getLong("dmg0", 0L));
+        a.totalDamageSide1 = Math.max(0f, (float) m.getLong("dmg1", 0L));
+        a.outcomeCode = m.get("outcome", "");
         a.ships.addAll(decodeOutcomes(m.get("detail", "")));
         return a;
     }

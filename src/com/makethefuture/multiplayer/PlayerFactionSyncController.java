@@ -11,6 +11,7 @@ import java.util.Set;
 import org.apache.log4j.Logger;
 
 import com.makethefuture.multiplayer.net.MultiplayerMessage;
+import com.makethefuture.multiplayer.net.SharedScreenSyncProtocol;
 import com.makethefuture.multiplayer.net.PlayerFactionProtocol;
 import com.makethefuture.multiplayer.net.PlayerFactionProtocol.FreelanceAdmin;
 import com.makethefuture.multiplayer.net.PlayerFactionProtocol.PlayerFactionSnapshot;
@@ -18,6 +19,7 @@ import com.makethefuture.multiplayer.net.PlayerFactionProtocol.ProdItem;
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.campaign.CampaignUIAPI;
 import com.fs.starfarer.api.campaign.CharacterDataAPI;
+import com.fs.starfarer.api.campaign.CoreUITabId;
 import com.fs.starfarer.api.campaign.FactionAPI;
 import com.fs.starfarer.api.campaign.FactionDoctrineAPI;
 import com.fs.starfarer.api.campaign.FactionProductionAPI;
@@ -140,6 +142,8 @@ public final class PlayerFactionSyncController {
             }
         }
 
+        if (!SessionAuthorityPolicy.canLocalPlayerMutateWorld(true, session.isLocalSpectator())) return;
+
         float dt = amount > 0f ? Math.min(amount, 0.5f) : 0.05f;
         pollTimer += dt;
         if (pollTimer < POLL_INTERVAL_S) return;
@@ -233,9 +237,16 @@ public final class PlayerFactionSyncController {
         if (pf.getKnownShips() != null) s.knownShips.addAll(pf.getKnownShips());
         if (pf.getKnownWeapons() != null) s.knownWeapons.addAll(pf.getKnownWeapons());
         if (pf.getKnownFighters() != null) s.knownFighters.addAll(pf.getKnownFighters());
-        // Filter out personal skill-granted hullmods so they never leak permanently onto teammates!
+        // Faction availability includes personal skill unlocks, which must not leak onto teammates.
         if (pf.getKnownHullMods() != null) {
             s.knownHullMods.addAll(PlayerFactionProtocol.filterSyncableHullMods(pf.getKnownHullMods(), getSkillUnlockedHullMods()));
+        }
+        // Character data stores permanently learned hullmods separately from skill unlocks.
+        // Share these even when the same hullmod (such as Heavy Armor) can also be unlocked by a skill.
+        CharacterDataAPI character = sector.getCharacterData();
+        if (character != null && character.getHullMods() != null) {
+            s.knownHullMods.addAll(PlayerFactionProtocol.filterSyncableHullMods(
+                    character.getHullMods(), Collections.<String>emptySet()));
         }
         if (pf.getKnownIndustries() != null) s.knownIndustries.addAll(pf.getKnownIndustries());
         if (pf.getPriorityShips() != null) s.priorityShips.addAll(pf.getPriorityShips());
@@ -305,11 +316,43 @@ public final class PlayerFactionSyncController {
                     if (notifyUnlocks) notifyBlueprintUnlock(sector, session, actor, resolveFighterName(id), false);
                 }
             }
-            Set<String> safeHullMods = PlayerFactionProtocol.filterSyncableHullMods(s.knownHullMods, getSkillUnlockedHullMods());
+            // Senders already exclude skill-only unlocks; retain permanently learned hullmods
+            // that overlap with skill unlocks.
+            CharacterDataAPI cd = sector.getCharacterData();
+            Set<String> safeHullMods = PlayerFactionProtocol.filterSyncableHullMods(
+                    s.knownHullMods, Collections.<String>emptySet());
+            List<String> learnedHullMods = new ArrayList<String>();
             for (String id : safeHullMods) {
+                boolean newlyLearned = false;
                 if (!pf.knowsHullMod(id)) {
                     pf.addKnownHullMod(id);
+                    newlyLearned = true;
+                }
+                if (cd != null) {
+                    // knowsHullMod() also returns true for personal skill unlocks. Persist the
+                    // shared unlock so it remains available if the receiver removes that skill.
+                    Set<String> stored = cd.getHullMods();
+                    boolean missing = stored != null ? !stored.contains(id) : !cd.knowsHullMod(id);
+                    if (missing) {
+                        cd.addHullMod(id);
+                        newlyLearned = true;
+                    }
+                }
+                if (newlyLearned) {
+                    learnedHullMods.add(id);
                     if (notifyUnlocks) notifyBlueprintUnlock(sector, session, actor, resolveHullModName(id), true);
+                }
+            }
+            if (!learnedHullMods.isEmpty()) {
+                log.info("Multiplayer: received learned hullmods from " + actor + ": " + learnedHullMods);
+                try {
+                    CampaignUIAPI ui = sector.getCampaignUI();
+                    if (ui != null && ui.getCurrentCoreTab() == CoreUITabId.REFIT
+                            && !VanillaScreenRefreshBridge.refreshOpenSurface(ui, SharedScreenSyncProtocol.Surface.REFIT)) {
+                        log.warn("Multiplayer: could not refresh open Refit screen after receiving learned hullmods");
+                    }
+                } catch (RuntimeException e) {
+                    log.warn("Multiplayer: error refreshing Refit screen after receiving learned hullmods", e);
                 }
             }
             for (String id : s.knownIndustries) {

@@ -42,6 +42,7 @@ final class SessionPresenceRoutes {
             from.lastState = m;
             from.status = m.get("status", "");
             from.loc = m.get("loc", from.loc);
+            from.npcReadyLoc = m.get("npcReady", "");
             from.x = m.getFloat("x", from.x);
             from.y = m.getFloat("y", from.y);
             from.fuelRatio = m.getFloat("fuel", from.fuelRatio);

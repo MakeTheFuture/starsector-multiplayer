@@ -28,7 +28,15 @@ import com.fs.starfarer.api.combat.ShipAIConfig;
 import com.fs.starfarer.api.combat.ShipAIPlugin;
 import com.fs.starfarer.api.combat.ShipAPI;
 import com.fs.starfarer.api.combat.ShipwideAIFlags;
+import java.awt.Color;
+import com.fs.starfarer.api.graphics.SpriteAPI;
+import com.fs.starfarer.api.ui.Alignment;
+import com.fs.starfarer.api.ui.ButtonAPI;
 import com.fs.starfarer.api.ui.CustomPanelAPI;
+import com.fs.starfarer.api.ui.CutStyle;
+import com.fs.starfarer.api.ui.Fonts;
+import com.fs.starfarer.api.ui.LabelAPI;
+import com.fs.starfarer.api.ui.PositionAPI;
 import com.fs.starfarer.api.ui.TooltipMakerAPI;
 import com.fs.starfarer.api.ui.UIPanelAPI;
 import com.fs.starfarer.api.characters.PersonAPI;
@@ -80,6 +88,45 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     private boolean concedeEnded = false;
     private boolean pvpOpponentHasDeployed = false;
     private boolean prematureEndGuardActive = false;
+    private boolean spectatorObserver = false;
+    private long lastSpectatorDeployDismissMs = 0L;
+    private long lastSpectatorDialogDismissMs = 0L;
+    private String boundBattleId = "";
+    private static final Set<String> priorScreenBattleIds = new HashSet<String>();
+
+    /** Pure action decision for a read-only spectator observer inside combat. */
+    public enum SpectatorCombatAction {
+        NONE,
+        DISMISS_DEPLOYMENT_DIALOG,
+        DISMISS_AND_END_COMBAT,
+        END_COMBAT
+    }
+
+    /**
+     * Pure: decides whether a spectator observer must dismiss an open deployment dialog and/or end local combat.
+     * Always returns NONE for non-spectators so normal players and riders are unaffected.
+     */
+    public static SpectatorCombatAction decideSpectatorCombatAction(boolean spectatorObserver,
+                                                                    boolean linked,
+                                                                    LiveCombatController.Phase phase,
+                                                                    boolean hasEndMessage,
+                                                                    boolean partnerLeft,
+                                                                    boolean showingDeploymentDialog,
+                                                                    boolean combatOver,
+                                                                    boolean alreadyEnded) {
+        if (!spectatorObserver) return SpectatorCombatAction.NONE;
+        boolean battleEndedOrReset = !linked || partnerLeft || hasEndMessage
+                || phase != LiveCombatController.Phase.IN_BATTLE;
+        if (battleEndedOrReset) {
+            boolean needEnd = !combatOver && !alreadyEnded;
+            if (showingDeploymentDialog) {
+                return needEnd ? SpectatorCombatAction.DISMISS_AND_END_COMBAT
+                        : SpectatorCombatAction.DISMISS_DEPLOYMENT_DIALOG;
+            }
+            return needEnd ? SpectatorCombatAction.END_COMBAT : SpectatorCombatAction.NONE;
+        }
+        return showingDeploymentDialog ? SpectatorCombatAction.DISMISS_DEPLOYMENT_DIALOG : SpectatorCombatAction.NONE;
+    }
     private final ClaimVictorySync claimVictory = new ClaimVictorySync();
     private final LiveCombatController.Sender claimSender = new LiveCombatController.Sender() {
         @Override public void send(MultiplayerMessage m) { MultiplayerSession.get().send(m); }
@@ -89,6 +136,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     private boolean loggedFirstMirrorSpawn = false;
     private CustomPanelAPI concedePanel = null;
     private UIPanelAPI concedeParent = null;
+    private final ConcedeTacticalLayout concedeLayout = new ConcedeTacticalLayout();
 
     /**
      * 0.7.6: Clean no-op ShipAIPlugin for remotely mirrored ships so Starsector never sees a null AI
@@ -107,15 +155,62 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         @Override public void setTargetOverride(ShipAPI ship) {}
     }
 
+    /** Battle ID that the active combat screen belongs to (empty if none bound yet). */
+    static String currentScreenBattleId() {
+        LiveCombatPlugin p = activePlugin;
+        return p == null ? "" : p.boundBattleId;
+    }
+
+    /** Binds the active combat screen to a battle announced or joined during this combat. */
+    static void bindCurrentScreenBattleId(String battleId) {
+        LiveCombatPlugin p = activePlugin;
+        if (p != null && battleId != null && !battleId.isEmpty()) {
+            p.boundBattleId = battleId;
+        }
+    }
+
     @Override
     public void init(CombatEngineAPI engine) {
+        LiveCombatPlugin prev = activePlugin;
+        if (prev != null && prev != this && prev.boundBattleId != null && !prev.boundBattleId.isEmpty()) {
+            if (priorScreenBattleIds.size() >= 64) priorScreenBattleIds.clear();
+            priorScreenBattleIds.add(prev.boundBattleId);
+        }
         this.engine = engine;
         activePlugin = this;
         LiveCombatController c = LiveCombatController.get();
         this.active = engine != null && engine.isInCampaign() && !engine.isSimulation() && !engine.isMission()
                 && MultiplayerSession.get().isLinked();
+        String cid = c == null ? null : c.getBattleId();
+        if (this.active && c != null && c.getPhase() != LiveCombatController.Phase.ENDED
+                && cid != null && !cid.isEmpty() && !priorScreenBattleIds.contains(cid)) {
+            this.boundBattleId = cid;
+        } else {
+            this.boundBattleId = "";
+        }
+        this.spectatorObserver = this.active && c != null && c.isLocalSpectatorObserver();
         if (this.active && c != null) {
             c.markBattleScreenActive();
+        }
+        if (this.spectatorObserver) {
+            try {
+                engine.setDoNotEndCombat(true);
+                engine.setCombatNotOverForAtLeast(2f);
+                prematureEndGuardActive = true;
+            } catch (RuntimeException e) {
+                log.warn("Multiplayer: spectator combat | could not hold empty local side open", e);
+            }
+            if (claimVictory.suppressDeploymentDialog(engine)) {
+                log.info("Multiplayer: spectator combat | suppressed initial deployment dialog battleId=" + c.getBattleId());
+            }
+        }
+    }
+
+    private boolean isShowingDeploymentDialog() {
+        try {
+            return engine != null && engine.getCombatUI() != null && engine.getCombatUI().isShowingDeploymentDialog();
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 
@@ -316,6 +411,8 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                     remoteControlled.remove(s);
                     releaseMirroredShipForLocalControl(s);
                 }
+            } else if (pilot.isEmpty() && s.getOwner() == 0 && !remoteControlled.contains(s)) {
+                try { s.setInvalidTransferCommandTarget(false); } catch (RuntimeException ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 clearing the transfer-command flag is best-effort on a ship that may already be gone
             } else if (riderTakeoverShips.contains(s) && spawnedPartner.contains(k)) {
                 // Rider left a Host-fleet ship it had taken over: back to the Host's mirrored AI ship.
                 riderTakeoverShips.remove(s);
@@ -342,6 +439,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             s.setHoldFire(false);
             s.setHoldFireOneFrame(false);
             s.setControlsLocked(false);
+            try { s.setInvalidTransferCommandTarget(false); } catch (RuntimeException ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 clearing the transfer-command flag is best-effort while releasing a mirrored ship
             if (s.getShipAI() instanceof RemoteMirrorShipAI) {
                 s.resetDefaultAI();
             }
@@ -598,6 +696,57 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         MultiplayerSession session = MultiplayerSession.get();
         HumanPortraitBadgeController.advanceCombat(engine, session);
         try {
+            String liveId = c.getBattleId();
+            if ((boundBattleId == null || boundBattleId.isEmpty())
+                    && liveId != null && !liveId.isEmpty()
+                    && c.getPhase() != LiveCombatController.Phase.ENDED
+                    && !priorScreenBattleIds.contains(liveId)) {
+                boundBattleId = liveId;
+            }
+            if (!spectatorObserver && c.isLocalSpectatorObserver()) {
+                spectatorObserver = true;
+            }
+            if (spectatorObserver) {
+                boolean deployDialogOpen = isShowingDeploymentDialog();
+                SpectatorCombatAction action = decideSpectatorCombatAction(
+                        true, session.isLinked(), c.getPhase(), c.getEndMessage() != null,
+                        c.partnerLeft(), deployDialogOpen, engine.isCombatOver(), concedeEnded);
+                if (action == SpectatorCombatAction.DISMISS_DEPLOYMENT_DIALOG
+                        || action == SpectatorCombatAction.DISMISS_AND_END_COMBAT) {
+                    long nowMs = System.currentTimeMillis();
+                    if (nowMs - lastSpectatorDeployDismissMs >= 250L) {
+                        lastSpectatorDeployDismissMs = nowMs;
+                        if (claimVictory.dismissDeploymentDialog(engine)) {
+                            log.info("Multiplayer: spectator combat | dismissed open deployment dialog phase=" + c.getPhase());
+                        }
+                    }
+                } else if (!deployDialogOpen) {
+                    lastSpectatorDeployDismissMs = 0L;
+                }
+                boolean spectatorBattleEnded = !session.isLinked() || c.partnerLeft() || c.getEndMessage() != null
+                        || c.getPhase() != LiveCombatController.Phase.IN_BATTLE;
+                long dialogNowMs = System.currentTimeMillis();
+                if (dialogNowMs - lastSpectatorDialogDismissMs >= 250L) {
+                    lastSpectatorDialogDismissMs = dialogNowMs;
+                    String closedDialog = claimVictory.dismissSpectatorDialog(engine, spectatorBattleEnded);
+                    if (closedDialog != null) {
+                        log.info("Multiplayer: spectator combat | closed vanilla dialog " + closedDialog
+                                + " battleEnded=" + spectatorBattleEnded + " phase=" + c.getPhase());
+                    }
+                }
+                if (action == SpectatorCombatAction.DISMISS_AND_END_COMBAT
+                        || action == SpectatorCombatAction.END_COMBAT) {
+                    concedeEnded = true;
+                    removeConcedePanel();
+                    releaseRemoteShips();
+                    try { engine.setDoNotEndCombat(false); } catch (RuntimeException ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 clearing the combat-end hold is best-effort before the spectator ends combat
+                    try { engine.setCombatNotOverFor(0f); } catch (RuntimeException ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 clearing the combat-not-over timer is best-effort before the spectator ends combat
+                    endCombatWithAuthoritativeWinner(c);
+                    log.info("Multiplayer: spectator combat | ended local combat phase=" + c.getPhase()
+                            + " linked=" + session.isLinked() + " partnerLeft=" + c.partnerLeft());
+                    return;
+                }
+            }
             c.markBattleScreenActive();
             LiveCombatGame.ensureCoopBattleAnnouncedInCombat(session, c, engine);
             stripPartnerMirrorReserves();
@@ -605,13 +754,37 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             broadcastHostDeployLineIfNeeded(c, session);
             suppressSyncedSideDeploymentMessages(c, session);
             boolean live = c.isInLiveBattle() || c.getPhase() == LiveCombatController.Phase.ENDED;
-            if (!live && !announced) return; // partner has not joined this battle (yet)
+            if (!live && !announced) {
+                if (c.isHostingForSpectators() && session.isLinked()) {
+                    long now = System.currentTimeMillis();
+                    LiveCombatGame.sendEnemyRosterIfNeeded(session, c);
+                    broadcastMapIfNeeded(c, session, now);
+                    latchLocalWeaponFiring(c);
+                    if (now - lastRosterSentMs >= 1000L) {
+                        sendRoster(c, session);
+                    }
+                    if (now - lastSentMs >= LiveCombatController.SHIP_SYNC_INTERVAL_MS) {
+                        sendLocalShipStates(c, session, now);
+                    }
+                    if (engine.isCombatOver() && !sentEnd) {
+                        sentEnd = true;
+                        c.noteAuthorityCombatOver(c.getBattleId());
+                        session.send(CombatProtocol.msg(CombatProtocol.CB_LEAVE, c.getBattleId())
+                                .put("from", session.getLocalPeerId()).put("why", "over"));
+                    }
+                }
+                return; // partner has not joined this battle (yet)
+            }
             if (!announced) {
                 announced = true;
-                rememberOwnShips();
-                sendRoster(c, session);
+                if (!spectatorObserver) {
+                    rememberOwnShips();
+                    sendRoster(c, session);
+                }
                 String battleBanner;
-                if (c.isPvp()) {
+                if (spectatorObserver) {
+                    battleBanner = "Multiplayer: Observing live battle as Spectator.";
+                } else if (c.isPvp()) {
                     battleBanner = c.isSimulatedPvp()
                             ? "Multiplayer: Simulated PvP Battle (ships and CR will be restored afterward). Click the Concede button to give up."
                             : "Multiplayer: Real PvP Battle - fight well! Click the Concede button to give up.";
@@ -628,7 +801,8 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             }
             boolean showingDialog = false;
             try { showingDialog = engine.isUIShowingDialog(); } catch (RuntimeException ignored) {}
-            if (shouldShowConcedeButton(c.isPvp(), c.isInLiveBattle(), showingDialog, engine.isCombatOver(), concedeEnded)) {
+            boolean tacticalOpen = engine.getCombatUI() != null && engine.getCombatUI().isShowingCommandUI();
+            if (shouldShowConcedeButton(c.isPvp(), c.isInLiveBattle(), showingDialog, engine.isCombatOver(), concedeEnded) && tacticalOpen) {
                 ensureConcedePanel();
             } else {
                 removeConcedePanel();
@@ -641,10 +815,10 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             } else if (session.isLinked() && !c.isAuthority()) {
                 applySyncedObjectiveOwners(c);
             }
-            if (session.isLinked()) {
+            if (session.isLinked() && !spectatorObserver) {
                 latchLocalWeaponFiring(c);
             }
-            if (session.isLinked() && now - lastSentMs >= LiveCombatController.SHIP_SYNC_INTERVAL_MS) {
+            if (session.isLinked() && !spectatorObserver && now - lastSentMs >= LiveCombatController.SHIP_SYNC_INTERVAL_MS) {
                 sendLocalShipStates(c, session, now);
             }
             if (c.partnerLeft() || !session.isLinked()) {
@@ -658,7 +832,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                     suppressUnmatchedJoinerEnemies(c);
                 }
                 updatePrematureCombatEndGuard(c);
-                if (session.isLinked() && c.isInLiveBattle() && remoteRosterMissing(c, session)
+                if (!spectatorObserver && session.isLinked() && c.isInLiveBattle() && remoteRosterMissing(c, session)
                         && now - lastRosterSentMs >= 1000L) {
                     sendRoster(c, session);
                 }
@@ -666,30 +840,41 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                         spawnPartnerShipsIfNeeded(c);
                 placeRiderAtBottomEdge(c, amount);
                 applyPartnerShips(c);
-                ensureLocalPlayerShipControl(c);
+                if (!spectatorObserver) {
+                    ensureLocalPlayerShipControl(c);
+                }
                 advanceRiderCombatParity(c, session);
                 reconcilePartnerDpCompensation();
                 updateDpStatusHud(c);
             }
-            if (!c.isPvp() && session.isLinked() && !c.partnerLeft()) {
+            if (!c.isPvp() && session.isLinked() && !c.partnerLeft() && !spectatorObserver) {
                 advanceClaimVictory(c, session, now);
             }
-            if (claimVictory.isAuthorityClaimSent()) sentEnd = true;
-            if (shouldFlushFinalShipStates(engine.isCombatOver(), sentFinalShipState, session.isLinked(), c.isInLiveBattle())) {
+            if (claimVictory.isAuthorityClaimSent()) {
+                sentEnd = true;
+                c.markAuthorityEndSent(c.getBattleId());
+            }
+            if (c.isAuthority() && engine.isCombatOver()) {
+                c.noteAuthorityCombatOver(c.getBattleId());
+            }
+            if (!spectatorObserver && shouldFlushFinalShipStates(engine.isCombatOver(), sentFinalShipState, session.isLinked(), c.isInLiveBattle())) {
                 sentFinalShipState = true;
                 sendLocalShipStates(c, session, now);
             }
             if (shouldBroadcastCombatEnd(engine.isCombatOver(), sentEnd, c.isAuthority(), session.isLinked(), c.getPhase())) {
                 sentEnd = true;
-                CombatProtocol.Aftermath af = captureAftermath(c);
-                session.send(CombatProtocol.endMessage(c.getBattleId(), af));
+                if (c.markAuthorityEndSent(c.getBattleId())) {
+                    CombatProtocol.Aftermath af = captureAftermath(c);
+                    c.recordAuthorityAftermath(af);
+                    session.send(CombatProtocol.endMessage(c.getBattleId(), af));
+                }
             }
             if (!c.isAuthority() && !concedeEnded && !c.isPvp()
                     && ClaimVictorySync.isClaimedEnd(c.getEndMessage())) {
                 concedeEnded = true;
                 claimVictory.restore(engine, true);
                 try { engine.setDoNotEndCombat(false); } catch (RuntimeException ex) { log.warn("Multiplayer: could not release combat-end guard after Claim Victory", ex); }
-                if (!claimVictory.finishClaimed(engine)) engine.endCombat(0f);
+                if (!claimVictory.finishClaimed(engine)) endCombatWithAuthoritativeWinner(c);
             }
             flushAttributionNotices(c);
             if (!c.isAuthority() && !concedeEnded && !engine.isCombatOver()
@@ -699,7 +884,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                     if (engine.getCombatUI() != null) engine.getCombatUI().addMessage(0, "Multiplayer: Battle ended.");
                 } catch (RuntimeException ignored) {}
                 try { engine.setDoNotEndCombat(false); } catch (RuntimeException ignored) {}
-                engine.endCombat(0f);
+                endCombatWithAuthoritativeWinner(c);
             }
         } catch (RuntimeException e) {
             log.warn("Multiplayer: live battle sync error", e);
@@ -717,7 +902,8 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                                                    boolean isAuthority, boolean linked,
                                                    LiveCombatController.Phase phase) {
         return combatOver && !alreadySentEnd && isAuthority && linked
-                && phase == LiveCombatController.Phase.IN_BATTLE;
+                && (phase == LiveCombatController.Phase.IN_BATTLE
+                    || phase == LiveCombatController.Phase.HOSTING_COOP);
     }
 
     /** Flushes one final local CB_SHIPS snapshot on combat exit (including early withdrawals) without sending a premature CB_END. */
@@ -728,7 +914,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
     }
 
     void flushFinalShipStatesNow() {
-        if (!active || sentFinalShipState || engine == null) return;
+        if (!active || spectatorObserver || sentFinalShipState || engine == null) return;
         MultiplayerSession session = MultiplayerSession.get();
         LiveCombatController c = LiveCombatController.get();
         if (session == null || !session.isLinked() || c == null || !c.isInLiveBattle()) return;
@@ -872,9 +1058,8 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         Class<?> cls = Class.forName("com.fs.starfarer.combat.tasks.CombatTaskManager", false,
                 player.getClass().getClassLoader());
         if (cls.isInstance(player)) {
-            java.lang.invoke.MethodHandle set = java.lang.invoke.MethodHandles
-                    .privateLookupIn(cls, java.lang.invoke.MethodHandles.lookup())
-                    .findSetter(cls, "private", boolean.class);
+            java.lang.invoke.MethodHandle set = GameClassMetadata.setter(cls.getClassLoader(),
+                    GameClassMetadata.backingField(cls, "isInFullRetreat", boolean.class), boolean.class);
             set.asType(java.lang.invoke.MethodType.methodType(void.class, Object.class, boolean.class))
                     .invokeExact((Object) player, retreat);
         }
@@ -1165,20 +1350,22 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
 
     public static String ownerPeerFromKey(String key, java.util.Collection<String> knownPeerIds) {
         if (isNonPeerShipKey(key)) return "";
+        // Fighter keys use the form "f_<peerId>_<owner>_<hull>_<seq>".
+        String k = key.startsWith("f_") ? key.substring(2) : key;
         String best = "";
         if (knownPeerIds != null) {
             for (String pid : knownPeerIds) {
                 if (pid == null || pid.isEmpty()) continue;
-                if (key.startsWith(pid + "_") && pid.length() > best.length()) best = pid;
+                if (k.startsWith(pid + "_") && pid.length() > best.length()) best = pid;
             }
         }
         if (!best.isEmpty()) return best;
-        if (key.startsWith("peer_")) {
-            int second = key.indexOf('_', 5);
-            if (second > 5) return key.substring(0, second);
+        if (k.startsWith("peer_")) {
+            int second = k.indexOf('_', 5);
+            if (second > 5) return k.substring(0, second);
         }
-        int u = key.indexOf('_');
-        return u > 0 ? key.substring(0, u) : "";
+        int u = k.indexOf('_');
+        return u > 0 ? k.substring(0, u) : "";
     }
 
     static String ownerPeerFromKey(String key, LiveCombatController c) {
@@ -1516,6 +1703,15 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 keys.put(s, r.key);
                 byKey.put(r.key, s);
                 remoteControlled.add(s);
+                if (side == 0) {
+                    try {
+                        LiveCombatController lc = LiveCombatController.get();
+                        String ownerPeer = ownerPeerFromKey(r.key, lc);
+                        if (lc != null && lc.isRiderPeer(ownerPeer)) {
+                            s.setInvalidTransferCommandTarget(true);
+                        }
+                    } catch (RuntimeException ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 marking a rider ship as an invalid transfer target is best-effort after spawn
+                }
                 if (!loggedFirstMirrorSpawn) {
                     loggedFirstMirrorSpawn = true;
                     log.info("Multiplayer: combat first_mirror_spawn | battleId=" + LiveCombatController.get().getBattleId()
@@ -1580,8 +1776,19 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                     }
                 }
             }
-            if (s == null && st.has(CombatProtocol.F_FIGHTER) && st.has(CombatProtocol.F_ALIVE)
-                    && !st.has(CombatProtocol.F_DESTROYED) && !st.has(CombatProtocol.F_DISABLED)
+            long recv = c.getPartnerShipRecvMs(st.key);
+            boolean isFighter = st.has(CombatProtocol.F_FIGHTER);
+            boolean fighterTerminal = isFighter
+                    && (st.has(CombatProtocol.F_DESTROYED) || st.has(CombatProtocol.F_DISABLED) || !st.has(CombatProtocol.F_ALIVE));
+            if (isFighter && !fighterTerminal && !isMirroredFighterFresh(recv, now, MIRRORED_FIGHTER_TTL_MS)) {
+                if (s != null) {
+                    mirroredFighterLastSeenMs.put(st.key, Long.valueOf(recv));
+                } else {
+                    c.removePartnerShip(st.key);
+                }
+                continue;
+            }
+            if (s == null && isFighter && !fighterTerminal
                     && st.hullOrWing != null && !st.hullOrWing.isEmpty()) {
                 int spawnSide = (localSide == 0 || localSide == 1) ? localSide : (pvp ? 1 : 0);
                 CombatFleetManagerAPI fm = engine.getFleetManager(spawnSide);
@@ -1590,10 +1797,13 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                     keys.put(s, st.key);
                     byKey.put(st.key, s);
                     remoteControlled.add(s);
-                    mirroredFighterLastSeenMs.put(st.key, Long.valueOf(now));
+                    mirroredFighterLastSeenMs.put(st.key, Long.valueOf(recv > 0L ? recv : now));
                 }
             }
-            if (s == null) continue;
+            if (s == null) {
+                if (fighterTerminal) c.removePartnerShip(st.key);
+                continue;
+            }
             if (s == engine.getPlayerShip()
                     || s == engine.getShipPlayerIsTransferringCommandFrom()
                     || s == engine.getShipPlayerIsTransferringCommandTo()
@@ -1608,13 +1818,12 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             }
             remoteControlled.add(s);
             installRemoteMirrorAi(s);
-            if (st.has(CombatProtocol.F_FIGHTER)) {
-                mirroredFighterLastSeenMs.put(st.key, Long.valueOf(now));
+            if (isFighter) {
+                mirroredFighterLastSeenMs.put(st.key, Long.valueOf(recv));
             }
             // Smooth interpolation: buffer timestamped samples (already in the local frame, so the PvP 180-degree
             // transform is preserved exactly) and render ~100 ms behind the newest sample.
             try {
-                long recv = c.getPartnerShipRecvMs(st.key);
                 Long prev = sampledRecvMs.get(st.key);
                 if (recv > 0L && (prev == null || prev.longValue() != recv)) {
                     sampledRecvMs.put(st.key, Long.valueOf(recv));
@@ -1635,20 +1844,32 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             } catch (RuntimeException e) {
                 // keep the battle running
             }
+            if (fighterTerminal) {
+                mirroredFighterLastSeenMs.remove(st.key);
+                sampledRecvMs.remove(st.key);
+                byKey.remove(st.key);
+                keys.remove(s);
+                remoteControlled.remove(s);
+                c.removePartnerShip(st.key);
+            }
         }
         // Expire dynamically spawned mirrored fighters that are no longer reported by the remote peer.
         if (!mirroredFighterLastSeenMs.isEmpty()) {
             List<String> stale = new ArrayList<String>();
             for (Map.Entry<String, Long> e : mirroredFighterLastSeenMs.entrySet()) {
-                if (now - e.getValue().longValue() > 2500L) stale.add(e.getKey());
+                if (!isMirroredFighterFresh(e.getValue().longValue(), now, MIRRORED_FIGHTER_TTL_MS)) stale.add(e.getKey());
             }
             for (String k : stale) {
                 mirroredFighterLastSeenMs.remove(k);
+                sampledRecvMs.remove(k);
+                c.removePartnerShip(k);
                 ShipAPI f = byKey.remove(k);
                 if (f != null) {
                     keys.remove(f);
                     remoteControlled.remove(f);
                     MirrorShipConditionSync.clearMirrorHullDeathGuard(f);
+                    MirrorShipGameAdapter.detachFighterOnTermination(engine, f);
+                    MirrorShipGameAdapter.clearStaleTargetsFor(engine, f);
                     try { engine.removeEntity(f); } catch (RuntimeException ignored) {}
                 }
             }
@@ -1663,6 +1884,26 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 engine.maintainStatusForPlayerShip("mp_coop_dp", null, "Co-op Deployment", summary, false);
             }
         } catch (RuntimeException ignored) {}
+    }
+
+    /** TTL before a mirrored fighter absent from CB_SHIPS is expired and removed from CombatEngine. */
+    public static final long MIRRORED_FIGHTER_TTL_MS = 2500L;
+
+    /**
+     * Pure: true when a mirrored fighter's latest CB_SHIPS packet receive timestamp is still within TTL.
+     * Always compare against the packet receive time from LiveCombatController (never the current frame's
+     * wall-clock time) so vanished fighters expire instead of remaining immortal at 1 HP.
+     */
+    public static boolean isMirroredFighterFresh(long lastRecvMs, long nowMs, long ttlMs) {
+        return lastRecvMs > 0L && (nowMs - lastRecvMs) <= ttlMs;
+    }
+
+    /**
+     * Pure: true when a previously-deployed local ship or fighter that vanished from engine.getShips()
+     * should emit a terminal ShipState to remote peers.
+     */
+    public static boolean shouldReplicateMissingLocalTerminalState(ShipState lastSent) {
+        return lastSent != null && lastSent.key != null && !lastSent.key.isEmpty();
     }
 
     /** Pure: never spawn fighters, station modules, or already-disabled/destroyed ships as standalone mirrors. */
@@ -1850,45 +2091,161 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
         } catch (RuntimeException e) { /* ignore */ }
     }
 
+    private void endCombatWithAuthoritativeWinner(LiveCombatController c) {
+        boolean localIsSide0 = !c.isPvp() || c.isAuthority();
+        com.fs.starfarer.api.mission.FleetSide winSide =
+                BattleSummaryReconciler.winningFleetSideForLocal(c.getLastBattleAftermath(), localIsSide0);
+        if (winSide != null) {
+            try {
+                engine.endCombat(0f, winSide);
+                return;
+            } catch (RuntimeException ex) { DiagnosticLog.warn(LiveCombatPlugin.class, "ending combat with a winning side; ending combat normally", ex); }
+        }
+        engine.endCombat(0f);
+    }
+
     private CombatProtocol.Aftermath captureAftermath(LiveCombatController c) {
         CombatProtocol.Aftermath af = new CombatProtocol.Aftermath();
         af.enemyId = LiveCombatGame.getActiveEnemyFleetId();
-        int aliveSide0 = 0, aliveSide1 = 0, destroyedEnemy = 0;
-        for (ShipAPI s : new ArrayList<ShipAPI>(engine.getShips())) {
-            if (s == null || s.isFighter() || s.isShuttlePod()) continue;
-            int side = authoritySide(s, c);
-            boolean alive = s.isAlive() && !s.isHulk() && !s.isRetreating();
-            if (side == 0 && alive) aliveSide0++;
-            if (side == 1) {
-                if (alive) aliveSide1++;
-                else destroyedEnemy++;
-            }
-            CombatProtocol.ShipOutcome o = new CombatProtocol.ShipOutcome();
-            o.key = keyOf(s);
-            o.hull = s.getMaxHitpoints() > 0f ? Math.max(0f, Math.min(1f, s.getHitpoints() / s.getMaxHitpoints())) : 0f;
-            o.cr = s.getCurrentCR();
-            o.lost = !s.isAlive() || s.isHulk();
-            af.ships.add(o);
+        Map<String, CombatProtocol.ShipOutcome> byKey = new LinkedHashMap<String, CombatProtocol.ShipOutcome>();
+        com.fs.starfarer.api.campaign.CombatDamageData dmgData = null;
+        try { dmgData = engine.getDamageData(); } catch (RuntimeException ex) { DiagnosticLog.warn(LiveCombatPlugin.class, "reading combat damage data", ex); }
+
+        // 1. Read all five authoritative vanilla buckets from CombatFleetManagerAPI for Side 0 and Side 1.
+        for (int localSide = 0; localSide <= 1; localSide++) {
+            CombatFleetManagerAPI fm = null;
+            try { fm = engine.getFleetManager(localSide); } catch (RuntimeException ex) { DiagnosticLog.warn(LiveCombatPlugin.class, "reading combat fleet manager", ex); }
+            if (fm == null) continue;
+            int authSide = (c.isPvp() && !c.isAuthority()) ? (1 - localSide) : localSide;
+            collectFleetManagerBucket(byKey, fm, authSide, fm.getReservesCopy(), CombatProtocol.SHIP_STATUS_RESERVE, dmgData);
+            collectFleetManagerBucket(byKey, fm, authSide, fm.getDeployedCopy(), CombatProtocol.SHIP_STATUS_SURVIVING, dmgData);
+            collectFleetManagerBucket(byKey, fm, authSide, fm.getRetreatedCopy(), CombatProtocol.SHIP_STATUS_RETREATED, dmgData);
+            collectFleetManagerBucket(byKey, fm, authSide, fm.getDisabledCopy(), CombatProtocol.SHIP_STATUS_DISABLED, dmgData);
+            collectFleetManagerBucket(byKey, fm, authSide, fm.getDestroyedCopy(), CombatProtocol.SHIP_STATUS_DESTROYED, dmgData);
         }
-        af.enemyDefeated = (aliveSide1 == 0 && (destroyedEnemy > 0 || aliveSide0 > 0));
-        af.winner = af.enemyDefeated ? "0" : (aliveSide0 == 0 ? "1" : "");
-        af.xp = destroyedEnemy * 500L;
+
+        // 2. Supplement with active engine ships (covers any spawned ship whose FleetMember wasn't in a bucket yet).
+        for (ShipAPI s : new ArrayList<ShipAPI>(engine.getShips())) {
+            if (s == null || s.isFighter() || s.isShuttlePod() || s.getParentStation() != null) continue;
+            String k = keyOf(s);
+            if (k == null || k.isEmpty()) continue;
+            int side = authoritySide(s, c);
+            CombatProtocol.ShipOutcome existing = byKey.get(k);
+            if (existing == null) {
+                existing = new CombatProtocol.ShipOutcome();
+                existing.key = k;
+                existing.side = side;
+                existing.status = (!s.isAlive() || s.isHulk())
+                        ? CombatProtocol.SHIP_STATUS_DESTROYED
+                        : (s.isRetreating() ? CombatProtocol.SHIP_STATUS_RETREATED : CombatProtocol.SHIP_STATUS_SURVIVING);
+                existing.lost = !s.isAlive() || s.isHulk();
+                byKey.put(k, existing);
+            }
+            existing.hull = s.getMaxHitpoints() > 0f ? Math.max(0f, Math.min(1f, s.getHitpoints() / s.getMaxHitpoints())) : existing.hull;
+            existing.cr = s.getCurrentCR();
+            if (existing.name.isEmpty() && s.getName() != null) existing.name = s.getName();
+            if (existing.hullId.isEmpty() && s.getHullSpec() != null && s.getHullSpec().getHullId() != null) {
+                existing.hullId = s.getHullSpec().getHullId();
+            }
+        }
+
+        int aliveSide0 = 0, aliveSide1 = 0, lostEnemy = 0;
+        float dmg0 = 0f, dmg1 = 0f;
+        for (CombatProtocol.ShipOutcome o : byKey.values()) {
+            af.ships.add(o);
+            String st = CombatProtocol.normalizeShipStatus(o.status, o.lost);
+            boolean activeOnField = CombatProtocol.SHIP_STATUS_SURVIVING.equals(st);
+            boolean lost = CombatProtocol.SHIP_STATUS_DISABLED.equals(st) || CombatProtocol.SHIP_STATUS_DESTROYED.equals(st);
+            if (o.side == 0) {
+                if (activeOnField) aliveSide0++;
+                dmg0 += Math.max(0f, o.damageDealt);
+            } else if (o.side == 1) {
+                if (activeOnField) aliveSide1++;
+                if (lost) lostEnemy++;
+                dmg1 += Math.max(0f, o.damageDealt);
+            }
+        }
+        af.totalDamageSide0 = dmg0;
+        af.totalDamageSide1 = dmg1;
+
+        int winSideId = -1;
+        try { winSideId = engine.getWinningSideId(); } catch (RuntimeException ex) { DiagnosticLog.warn(LiveCombatPlugin.class, "reading combat winning side", ex); }
+        if (winSideId == 0) {
+            af.winner = (c.isPvp() && !c.isAuthority()) ? "1" : "0";
+        } else if (winSideId == 1) {
+            af.winner = (c.isPvp() && !c.isAuthority()) ? "0" : "1";
+        } else {
+            boolean defeated = (aliveSide1 == 0 && (lostEnemy > 0 || aliveSide0 > 0));
+            af.winner = defeated ? "0" : (aliveSide0 == 0 ? "1" : "");
+        }
+        af.enemyDefeated = "0".equals(af.winner) || (aliveSide1 == 0 && (lostEnemy > 0 || aliveSide0 > 0));
+        af.outcomeCode = "0".equals(af.winner)
+                ? (aliveSide1 == 0 ? "BATTLE_PLAYER_WIN_TOTAL" : "BATTLE_PLAYER_WIN")
+                : ("1".equals(af.winner)
+                        ? (aliveSide0 == 0 ? "BATTLE_ENEMY_WIN_TOTAL" : "BATTLE_ENEMY_WIN")
+                        : "");
+        af.xp = lostEnemy * 500L;
         return af;
+    }
+
+    private void collectFleetManagerBucket(Map<String, CombatProtocol.ShipOutcome> byKey,
+                                           CombatFleetManagerAPI fm,
+                                           int authSide,
+                                           List<FleetMemberAPI> members,
+                                           String status,
+                                           com.fs.starfarer.api.campaign.CombatDamageData dmgData) {
+        if (members == null) return;
+        for (FleetMemberAPI m : members) {
+            if (m == null || m.isFighterWing()) continue;
+            String k = m.getId();
+            if (k == null || k.isEmpty()) continue;
+            CombatProtocol.ShipOutcome o = byKey.get(k);
+            if (o == null) {
+                o = new CombatProtocol.ShipOutcome();
+                o.key = k;
+                byKey.put(k, o);
+            }
+            o.side = authSide;
+            o.status = status;
+            o.lost = CombatProtocol.SHIP_STATUS_DISABLED.equals(status) || CombatProtocol.SHIP_STATUS_DESTROYED.equals(status);
+            if (m.getShipName() != null) o.name = m.getShipName();
+            if (m.getHullId() != null) o.hullId = m.getHullId();
+            try {
+                if (m.getStatus() != null) o.hull = m.getStatus().getHullFraction();
+                if (m.getRepairTracker() != null) o.cr = m.getRepairTracker().getCR();
+            } catch (RuntimeException ex) { DiagnosticLog.warn(LiveCombatPlugin.class, "reading ship condition for battle summary", ex); }
+            try {
+                ShipAPI s = fm.getShipFor(m);
+                if (s != null) {
+                    if (s.getMaxHitpoints() > 0f) {
+                        o.hull = Math.max(0f, Math.min(1f, s.getHitpoints() / s.getMaxHitpoints()));
+                    }
+                    o.cr = s.getCurrentCR();
+                }
+            } catch (RuntimeException ex) { DiagnosticLog.warn(LiveCombatPlugin.class, "reading deployed ship for battle summary", ex); }
+            if (dmgData != null) {
+                try {
+                    com.fs.starfarer.api.campaign.CombatDamageData.DealtByFleetMember dealt = dmgData.getDealtBy(m);
+                    if (dealt != null && dealt.getDamage() != null) {
+                        float total = 0f;
+                        for (com.fs.starfarer.api.campaign.CombatDamageData.DamageToFleetMember d : dealt.getDamage().values()) {
+                            if (d != null) total += Math.max(0f, d.hullDamage);
+                        }
+                        o.damageDealt = total;
+                    }
+                } catch (RuntimeException ex) { DiagnosticLog.warn(LiveCombatPlugin.class, "reading ship damage for battle summary", ex); }
+            }
+        }
     }
 
 
     /**
      * Pure bounds for the clickable PvP "Concede" button shown during live PvP combat.
-     * Positioned at bottom-right so it never overlaps the top-left/top-center vanilla combat message feed,
-     * the top-right Reinforcements/Deployment panel, the bottom-left ship HUD, or the bottom-center FPS readout
-     * across 100%, 125%, and 150% UI scaling.
+     * In native UI units, spanning from the left edge of Search & Destroy to the right edge of Retreat,
+     * below the Direct Orders label. Starsector applies the UI scale to these coordinates.
      */
     public static float[] computeConcedeButtonBounds(float screenW, float screenH) {
-        float w = 136f;
-        float h = 30f;
-        float x = Math.max(16f, screenW - w - 16f);
-        float y = 28f;
-        return new float[] {x, y, w, h};
+        return ConcedeTacticalLayout.bounds(screenW);
     }
 
     /**
@@ -1903,7 +2260,21 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
 
     private static final String CONCEDE_BUTTON_ID = "mp_concede";
 
+    private static Color safeSettingsColor(String key, Color fallback) {
+        try {
+            Color c = Global.getSettings().getColor(key);
+            if (c != null) return c;
+        } catch (RuntimeException ex) { DiagnosticLog.warn(LiveCombatPlugin.class, "reading UI color; using default color", ex); }
+        return fallback;
+    }
+
     private final class ConcedeButtonPlugin extends BaseCustomUIPanelPlugin {
+        private ButtonAPI button;
+
+        void setButton(ButtonAPI button) {
+            this.button = button;
+        }
+
         @Override public void buttonPressed(Object buttonId) {
             if (!CONCEDE_BUTTON_ID.equals(buttonId) || !active || engine == null || concedeEnded) return;
             LiveCombatController c = LiveCombatController.get();
@@ -1914,35 +2285,137 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 triggerLocalPvpConcede(c);
             }
         }
+
+        @Override public void render(float alphaMult) {
+            if (button == null || alphaMult <= 0f) return;
+            PositionAPI bp = button.getPosition();
+            if (bp == null) return;
+            float bx = bp.getX();
+            float by = bp.getY();
+            float bw = bp.getWidth();
+            float bh = bp.getHeight();
+            boolean highlighted = button.isHighlighted();
+
+            // Native SpriteAPI hollow 1px cyan octagonal tile outline (zero custom OpenGL).
+            try {
+                SpriteAPI borderSp = MpUiPrimitives.getSprite(ConcedeTacticalLayout.TILE_BORDER_SPRITE);
+                if (borderSp != null) {
+                    Color border = highlighted
+                            ? safeSettingsColor("widgetBorderColorBright", new Color(100, 220, 255))
+                            : safeSettingsColor("widgetBorderColorDark", new Color(100, 200, 255));
+                    borderSp.setSize(bw, bh);
+                    borderSp.setColor(border);
+                    borderSp.setNormalBlend();
+                    borderSp.setAlphaMult(alphaMult);
+                    borderSp.renderAtCenter(bx + bw * 0.5f, by + bh * 0.5f);
+                }
+            } catch (Throwable ex) { DiagnosticLog.warn(LiveCombatPlugin.class, "rendering concede tile border", ex); }
+
+            // Centered vanilla peace laurel icon (40x40 PNG with solid black backdrop -> additive blend).
+            try {
+                SpriteAPI sp = MpUiPrimitives.getSprite(ConcedeTacticalLayout.CONCEDE_ICON);
+                if (sp != null) {
+                    sp.setSize(ConcedeTacticalLayout.ICON_SIZE, ConcedeTacticalLayout.ICON_SIZE);
+                    sp.setColor(Color.WHITE);
+                    sp.setAdditiveBlend();
+                    sp.setAlphaMult(alphaMult);
+                    sp.renderAtCenter(bx + bw * 0.5f, by + bh * 0.5f);
+                    if (highlighted) {
+                        sp.setAlphaMult(alphaMult * 0.45f);
+                        sp.renderAtCenter(bx + bw * 0.5f, by + bh * 0.5f);
+                    }
+                }
+            } catch (Throwable ex) { DiagnosticLog.warn(LiveCombatPlugin.class, "rendering concede tile icon", ex); }
+        }
     }
 
     private void ensureConcedePanel() {
-        if (concedePanel != null) return;
+        CustomPanelAPI creating = null;
+        UIPanelAPI creatingParent = null;
         try {
             UIPanelAPI screen = Global.getSettings().getScreenPanel();
             if (screen == null) return;
             float sw = Global.getSettings().getScreenWidth();
-            float sh = Global.getSettings().getScreenHeight();
-            float[] b = computeConcedeButtonBounds(sw, sh);
-            CustomPanelAPI p = Global.getSettings().createCustom(b[2], b[3], new ConcedeButtonPlugin());
-            TooltipMakerAPI host = p.createUIElement(b[2], b[3], false);
-            MpUiPrimitives.addDestructiveButton(host, "Concede", CONCEDE_BUTTON_ID, b[2], b[3], 0f);
-            p.addUIElement(host).inBL(0f, 0f);
-            p.getPosition().inBL(b[0], b[1]);
-            screen.addComponent(p);
+            boolean tacticalOpen = engine.getCombatUI() != null && engine.getCombatUI().isShowingCommandUI();
+            if (!tacticalOpen) {
+                removeConcedePanel();
+                return;
+            }
+            UIPanelAPI parent = concedeLayout.prepare(screen, sw, tacticalOpen);
+            float[] b = concedeLayout.currentBounds(sw);
+            if (concedePanel != null) {
+                if (concedeParent == parent && ConcedeTacticalLayout.contains(parent, concedePanel)
+                        && Math.abs(concedePanel.getPosition().getWidth() - b[2]) < 0.5f
+                        && Math.abs(concedePanel.getPosition().getHeight() - b[3]) < 0.5f) {
+                    ConcedeTacticalLayout.place(concedePanel, parent, screen, b);
+                    return;
+                }
+                detachConcedePanel();
+            }
+            ConcedeButtonPlugin plugin = new ConcedeButtonPlugin();
+            CustomPanelAPI p = Global.getSettings().createCustom(b[2], b[3], plugin);
+            Color borderColor = safeSettingsColor("widgetBorderColorDark", new Color(100, 200, 255));
+            Color labelColor = safeSettingsColor("tooltipTitleAndLightHighlightColor", new Color(203, 245, 255));
+            Color hollowFill = new Color(10, 38, 48, 22);
+            // Separate 64x64 button host pinned flush to the section's right edge (matches com.fs.starfarer.combat.B.Y).
+            TooltipMakerAPI btnHost = p.createUIElement(ConcedeTacticalLayout.VANILLA_BUTTON,
+                    ConcedeTacticalLayout.VANILLA_BUTTON, false);
+            ButtonAPI btn = btnHost.addButton("", CONCEDE_BUTTON_ID, borderColor, hollowFill,
+                    Alignment.MID, CutStyle.ALL,
+                    ConcedeTacticalLayout.VANILLA_BUTTON, ConcedeTacticalLayout.VANILLA_BUTTON, 0f);
+            plugin.setButton(btn);
+            btnHost.addTooltipToPrevious(new TooltipMakerAPI.TooltipCreator() {
+                @Override public boolean isTooltipExpandable(Object tooltipParam) { return false; }
+                @Override public float getTooltipWidth(Object tooltipParam) { return 290f; }
+                @Override public void createTooltip(TooltipMakerAPI tooltip, boolean expanded, Object tooltipParam) {
+                    tooltip.addTitle("Concede PvP Battle");
+                    tooltip.addPara("Immediately end this PvP battle and forfeit to your opponent.", 6f);
+                }
+            }, TooltipMakerAPI.TooltipLocation.ABOVE);
+            p.addUIElement(btnHost).inBL(b[2] - ConcedeTacticalLayout.VANILLA_BUTTON, ConcedeTacticalLayout.LABEL_HEIGHT + ConcedeTacticalLayout.VANILLA_GAP);
+            // Right-aligned Orbitron 12 "Multiplayer" label pinned flush to the bottom-right of the section.
+            TooltipMakerAPI lblHost = p.createUIElement(b[2], ConcedeTacticalLayout.LABEL_HEIGHT, false);
+            lblHost.setParaFont(Fonts.ORBITRON_12);
+            LabelAPI sectionLabel = lblHost.addPara(ConcedeTacticalLayout.SECTION_LABEL, labelColor, 0f);
+            if (sectionLabel != null) {
+                sectionLabel.setAlignment(Alignment.BR);
+                sectionLabel.autoSizeToWidth(b[2]);
+            }
+            p.addUIElement(lblHost).inBL(0f, 0f);
+            parent.addComponent(p);
+            creating = p;
+            creatingParent = parent;
+            p.getPosition().inBL(b[0] - (parent.getPosition().getX() - screen.getPosition().getX()),
+                    b[1] - (parent.getPosition().getY() - screen.getPosition().getY()));
             concedePanel = p;
-            concedeParent = screen;
+            concedeParent = parent;
         } catch (RuntimeException e) {
-            log.debug("Multiplayer: could not create Concede button", e);
+            if (creating != null && creatingParent != null) {
+                try { creatingParent.removeComponent(creating); }
+                catch (RuntimeException cleanup) { log.debug("Multiplayer: could not remove incomplete Multiplayer section", cleanup); }
+            }
+            if (!concedeWarningLogged) {
+                concedeWarningLogged = true;
+                log.warn("Multiplayer: could not create Multiplayer Concede section", e);
+            }
         }
     }
 
-    private void removeConcedePanel() {
+    private boolean concedeWarningLogged = false;
+
+    private void detachConcedePanel() {
         try {
             if (concedePanel != null && concedeParent != null) concedeParent.removeComponent(concedePanel);
-        } catch (RuntimeException ignored) {}
+        } catch (RuntimeException e) {
+            log.debug("Multiplayer: could not remove Concede button", e);
+        }
         concedePanel = null;
         concedeParent = null;
+    }
+
+    private void removeConcedePanel() {
+        detachConcedePanel();
+        concedeLayout.restore();
     }
 
     @Override
@@ -2018,7 +2491,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
             CombatFleetManagerAPI fm1 = engine.getFleetManager(1);
             if (fm1 != null) fm1.setSuppressDeploymentMessages(true);
             for (ShipAPI s : new ArrayList<ShipAPI>(engine.getShips())) {
-                if (s == null || s.isFighter() || s.isShuttlePod()) continue;
+                if (s == null || s.isShuttlePod()) continue;
                 if (s.getOwner() == 1 && !remoteControlled.contains(s)) {
                     // Unregister from the enemy fleet manager first (removes it from the deployed list, refunds its
                     // deployment points and removes it and its modules from the battle). Removing the entity alone
@@ -2208,6 +2681,7 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 }
             }
         } catch (RuntimeException ignored) {}
+        List<String> finishedFighterKeys = new ArrayList<String>();
         for (String k : deployedLocalKeys) {
             ShipAPI liveShip = byKey.get(k);
             boolean handedToRemotePilot = liveShip != null && pilotForcedRemote.contains(liveShip)
@@ -2218,34 +2692,51 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
                 continue;
             }
             ShipState last = lastSentLocalState.get(k);
-            if (last == null || last.has(CombatProtocol.F_FIGHTER)) continue;
+            if (!shouldReplicateMissingLocalTerminalState(last)) continue;
+            boolean isFighter = last.has(CombatProtocol.F_FIGHTER);
             if (!missingLocalBroadcastsLeft.containsKey(k)) {
                 boolean retreated = false;
                 boolean disabled = false;
-                for (String rid : retreatedIds) {
-                    if (k.equals(rid) || k.endsWith("_" + rid)) { retreated = true; break; }
-                }
-                if (!retreated) {
-                    for (String did : disabledIds) {
-                        if (k.equals(did) || k.endsWith("_" + did)) { disabled = true; break; }
+                if (!isFighter) {
+                    for (String rid : retreatedIds) {
+                        if (k.equals(rid) || k.endsWith("_" + rid)) { retreated = true; break; }
+                    }
+                    if (!retreated) {
+                        for (String did : disabledIds) {
+                            if (k.equals(did) || k.endsWith("_" + did)) { disabled = true; break; }
+                        }
                     }
                 }
                 ShipState term = buildMissingShipTerminalState(last, retreated, disabled);
                 if (term != null) {
                     missingLocalTerminalStates.put(k, term);
-                    missingLocalBroadcastsLeft.put(k, Integer.valueOf(6));
-                    log.info("Multiplayer: replicating terminal state for local ship " + k
-                            + " (destroyed=" + term.has(CombatProtocol.F_DESTROYED)
-                            + ", disabled=" + term.has(CombatProtocol.F_DISABLED)
-                            + ", retreated=" + term.has(CombatProtocol.F_RETREATED) + ")");
+                    missingLocalBroadcastsLeft.put(k, Integer.valueOf(isFighter ? 3 : 6));
+                    if (!isFighter) {
+                        log.info("Multiplayer: replicating terminal state for local ship " + k
+                                + " (destroyed=" + term.has(CombatProtocol.F_DESTROYED)
+                                + ", disabled=" + term.has(CombatProtocol.F_DISABLED)
+                                + ", retreated=" + term.has(CombatProtocol.F_RETREATED) + ")");
+                    }
                 }
             }
             Integer left = missingLocalBroadcastsLeft.get(k);
             if (left != null && left.intValue() > 0) {
                 ShipState term = missingLocalTerminalStates.get(k);
                 if (term != null) out.add(term);
-                missingLocalBroadcastsLeft.put(k, Integer.valueOf(left.intValue() - 1));
+                int nextLeft = left.intValue() - 1;
+                missingLocalBroadcastsLeft.put(k, Integer.valueOf(nextLeft));
+                if (isFighter && nextLeft <= 0) {
+                    finishedFighterKeys.add(k);
+                }
+            } else if (isFighter) {
+                finishedFighterKeys.add(k);
             }
+        }
+        for (String fk : finishedFighterKeys) {
+            deployedLocalKeys.remove(fk);
+            lastSentLocalState.remove(fk);
+            missingLocalBroadcastsLeft.remove(fk);
+            missingLocalTerminalStates.remove(fk);
         }
     }
 
@@ -2328,9 +2819,12 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
 
             ShipAPI best = null;
             float bestDp = -1f;
+            String localPeerForControl = MultiplayerSession.get().getLocalPeerId();
             for (ShipAPI s : engine.getShips()) {
                 if (s == null || s.getOwner() != 0 || s.isFighter() || s.isShuttlePod() || s.getParentStation() != null) continue;
                 if (!s.isAlive() || s.isHulk() || remoteControlled.contains(s) || !isOwnShip(s)) continue;
+                String currentPilot = RiderCombatParity.get().effectivePilotOf(keyOf(s));
+                if (!currentPilot.isEmpty() && !currentPilot.equals(localPeerForControl)) continue;
                 FleetMemberAPI fm = s.getFleetMember();
                 if (fm != null && fm.isFlagship()) {
                     best = s;
@@ -2410,30 +2904,191 @@ public final class LiveCombatPlugin extends BaseEveryFrameCombatPlugin {
      * combat (e.g., PvP while waiting for the opponent to click Deploy and side 1 has 0 ships, or Co-op
      * joiner while authority is still driving the battle).
      */
+    private static final long RIDER_SHIP_GAP_GRACE_MS = 2000L;
+    private boolean hostRiderWatchHoldActive = false;
+    private long lastActiveRiderShipSeenMs = 0L;
+    private String lastActiveRiderWatchBattleId = "";
+
+    /**
+     * Pure: decides whether the Host should hold combat open for active Rider ships, applying a brief
+     * hysteresis grace (graceMs) for transient mirror gaps or shuttle-pod transfers while immediately
+     * releasing when enemies are defeated or when no non-silent Rider peer remains.
+     */
+    public static boolean shouldHoldHostForRiderShips(boolean hasActiveShip, boolean hasNonSilentRiderPeer,
+                                                      boolean enemiesRemaining, long nowMs,
+                                                      long lastSeenMs, long graceMs) {
+        if (!enemiesRemaining) return false;
+        if (hasActiveShip) return true;
+        if (!hasNonSilentRiderPeer || lastSeenMs <= 0L) return false;
+        return nowMs >= lastSeenMs && (nowMs - lastSeenMs) <= graceMs;
+    }
+
+    /**
+     * Pure: undeployed enemy reserves count as remaining enemies only during initial deployment before
+     * any enemy has ever deployed and while the enemy side is not in full retreat. Once any enemy has
+     * deployed and been defeated/retreated, enemies refusing to commit remaining reserves never pin combat.
+     */
+    public static boolean shouldCountEnemyReserves(boolean anyEnemyEverDeployed,
+                                                   boolean enemyInFullRetreat,
+                                                   boolean hasCombatReserves) {
+        return !anyEnemyEverDeployed && !enemyInFullRetreat && hasCombatReserves;
+    }
+
     public static boolean shouldPreventPrematureCombatEnd(boolean isPvp, boolean isAuthority,
                                                           boolean inLiveBattle, boolean concedeEnded,
                                                           boolean hasEndMessage, boolean partnerLeft,
                                                           boolean pvpOpponentHasDeployed,
                                                           boolean joinerHasMirroredEnemies) {
+        return shouldPreventPrematureCombatEnd(isPvp, isAuthority, inLiveBattle, concedeEnded,
+                hasEndMessage, partnerLeft, pvpOpponentHasDeployed, joinerHasMirroredEnemies,
+                false, false);
+    }
+
+    public static boolean shouldPreventPrematureCombatEnd(boolean isPvp, boolean isAuthority,
+                                                          boolean inLiveBattle, boolean concedeEnded,
+                                                          boolean hasEndMessage, boolean partnerLeft,
+                                                          boolean pvpOpponentHasDeployed,
+                                                          boolean joinerHasMirroredEnemies,
+                                                          boolean hostHasActiveRiderSharedShips,
+                                                          boolean enemiesRemaining) {
+        return shouldPreventPrematureCombatEnd(isPvp, isAuthority, inLiveBattle, concedeEnded,
+                hasEndMessage, partnerLeft, pvpOpponentHasDeployed, joinerHasMirroredEnemies,
+                hostHasActiveRiderSharedShips, enemiesRemaining, true);
+    }
+
+    public static boolean shouldPreventPrematureCombatEnd(boolean isPvp, boolean isAuthority,
+                                                          boolean inLiveBattle, boolean concedeEnded,
+                                                          boolean hasEndMessage, boolean partnerLeft,
+                                                          boolean pvpOpponentHasDeployed,
+                                                          boolean joinerHasMirroredEnemies,
+                                                          boolean hostHasActiveRiderSharedShips,
+                                                          boolean enemiesRemaining,
+                                                          boolean hostNeedsRiderWatchHold) {
         if (!inLiveBattle || concedeEnded || hasEndMessage || partnerLeft) return false;
         if (isPvp) {
             // Only while the opponent has not deployed yet: once their mirrored ships are on Side 1,
             // vanilla decides the end normally (a wiped side, retreat, or concede must still finish).
             return !pvpOpponentHasDeployed;
         }
+        if (isAuthority) {
+            // Hold combat open ONLY when the Host has no ship of its own left to use (not during
+            // normal battles where vanilla already keeps combat open, nor in sim / Claim Victory / full retreat).
+            return hostNeedsRiderWatchHold && hostHasActiveRiderSharedShips && enemiesRemaining;
+        }
         // Co-op joiner: authority owns combat end (CB_END), so keep combat alive until CB_END or partnerLeft.
-        return !isAuthority;
+        return true;
+    }
+
+    private boolean isRiderOwnedOrPilotedOnSide0(ShipAPI s, LiveCombatController c, long now) {
+        if (s == null || c == null) return false;
+        String k = keyOf(s);
+        String pilot = RiderCombatParity.get().effectivePilotOf(k);
+        if (!pilot.isEmpty() && c.isRiderPeer(pilot) && !c.isPeerSilent(pilot, now)) return true;
+        if (remoteControlled.contains(s)) {
+            String ownerPeer = ownerPeerFromKey(k, c);
+            if (c.isRiderPeer(ownerPeer) && !c.isPeerSilent(ownerPeer, now)) return true;
+        }
+        return false;
+    }
+
+    private boolean hostHasOwnControllableShipOnSide0(LiveCombatController c, long now) {
+        if (engine == null || c == null) return false;
+        for (ShipAPI s : engine.getShips()) {
+            if (s == null || s.getOwner() != 0 || s.isFighter() || s.isShuttlePod() || s.getParentStation() != null) continue;
+            if (!s.isAlive() || s.isHulk() || s.isExpired()) continue;
+            if (!isRiderOwnedOrPilotedOnSide0(s, c, now) && !remoteControlled.contains(s)) {
+                return true;
+            }
+        }
+        try {
+            CombatFleetManagerAPI fm0 = engine.getFleetManager(0);
+            if (fm0 != null && fm0.getReservesCopy() != null) {
+                for (FleetMemberAPI m : fm0.getReservesCopy()) {
+                    if (m != null && !m.isFighterWing() && !m.isMothballed()) return true;
+                }
+            }
+        } catch (RuntimeException ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 reserve lookup is best-effort; a failure treats side 0 reserves as absent
+        return false;
+    }
+
+    private boolean hasActiveRiderSharedFleetShipOnSide0(LiveCombatController c, long now) {
+        if (engine == null || c == null) return false;
+        for (ShipAPI s : engine.getShips()) {
+            if (s == null || s.getOwner() != 0 || s.isFighter() || s.isShuttlePod() || s.getParentStation() != null) continue;
+            if (!s.isAlive() || s.isHulk() || s.isExpired()) continue;
+            if (isRiderOwnedOrPilotedOnSide0(s, c, now)) return true;
+        }
+        return false;
+    }
+
+    private boolean hasRemainingEnemyCombatShips() {
+        if (engine == null) return false;
+        for (ShipAPI s : engine.getShips()) {
+            if (s == null || s.getOwner() != 1 || s.isFighter() || s.isShuttlePod() || s.getParentStation() != null) continue;
+            if (s.isAlive() && !s.isHulk() && !s.isExpired()) return true;
+        }
+        try {
+            CombatFleetManagerAPI fm1 = engine.getFleetManager(1);
+            if (fm1 != null) {
+                boolean anyEverDeployed = fm1.getAllEverDeployedCopy() != null && !fm1.getAllEverDeployedCopy().isEmpty();
+                boolean enemyInFullRetreat = fm1.getTaskManager(false) != null && fm1.getTaskManager(false).isInFullRetreat();
+                boolean hasCombatReserves = false;
+                if (fm1.getReservesCopy() != null) {
+                    for (FleetMemberAPI m : fm1.getReservesCopy()) {
+                        if (m != null && !m.isFighterWing() && !m.isMothballed()) {
+                            hasCombatReserves = true;
+                            break;
+                        }
+                    }
+                }
+                return shouldCountEnemyReserves(anyEverDeployed, enemyInFullRetreat, hasCombatReserves);
+            }
+        } catch (RuntimeException ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 enemy reserve lookup is best-effort; a failure treats remaining enemies as absent
+        return false;
     }
 
     private void updatePrematureCombatEndGuard(LiveCombatController c) {
         if (engine == null || c == null) return;
         try {
+            long now = System.currentTimeMillis();
+            String bid = c.getBattleId() == null ? "" : c.getBattleId();
+            if (!bid.equals(lastActiveRiderWatchBattleId)) {
+                lastActiveRiderWatchBattleId = bid;
+                lastActiveRiderShipSeenMs = 0L;
+                hostRiderWatchHoldActive = false;
+            }
+            boolean isSim = false;
+            boolean inFullRetreat = false;
+            try { isSim = engine.isSimulation(); } catch (RuntimeException ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 simulation probe is best-effort; a failure leaves isSim false
+            try {
+                CombatFleetManagerAPI fm0 = engine.getFleetManager(0);
+                inFullRetreat = fm0 != null && fm0.getTaskManager(false) != null && fm0.getTaskManager(false).isInFullRetreat();
+            } catch (RuntimeException ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 retreat probe is best-effort; a failure leaves inFullRetreat false
+            boolean hostNeedsWatchHold = c.isAuthority() && !c.isPvp() && !isSim
+                    && !claimVictory.isAuthorityClaimSent() && !inFullRetreat
+                    && !hostHasOwnControllableShipOnSide0(c, now);
+            boolean activeRiderShip = c.isAuthority() && !c.isPvp() && hasActiveRiderSharedFleetShipOnSide0(c, now);
+            if (activeRiderShip) lastActiveRiderShipSeenMs = now;
+            boolean nonSilentRider = c.isAuthority() && !c.isPvp() && c.hasNonSilentRiderPeer(now);
+            boolean enemiesRemaining = hostNeedsWatchHold
+                    && (activeRiderShip || (nonSilentRider && lastActiveRiderShipSeenMs > 0L))
+                    && hasRemainingEnemyCombatShips();
+            boolean hostHasRiders = shouldHoldHostForRiderShips(
+                    activeRiderShip, nonSilentRider, enemiesRemaining, now,
+                    lastActiveRiderShipSeenMs, RIDER_SHIP_GAP_GRACE_MS);
             boolean hold = shouldPreventPrematureCombatEnd(
                     c.isPvp(), c.isAuthority(), c.isInLiveBattle(), concedeEnded,
                     c.getEndMessage() != null, c.partnerLeft(), pvpOpponentHasDeployed,
-                    hasRemoteControlledOnSide1());
+                    hasRemoteControlledOnSide1(), hostHasRiders, enemiesRemaining, hostNeedsWatchHold);
+            boolean hostHold = hold && c.isAuthority() && !c.isPvp();
+            if (hostHold != hostRiderWatchHoldActive) {
+                hostRiderWatchHoldActive = hostHold;
+                log.info("Multiplayer: combat host_rider_watch | battleId=" + c.getBattleId()
+                        + " active=" + hostHold + " riderShips=" + hostHasRiders
+                        + " enemiesRemaining=" + enemiesRemaining);
+            }
             if (hold) {
-                if (c.isPvp()) {
+                if (c.isPvp() || c.isAuthority()) {
                     engine.setCombatNotOverForAtLeast(2f);
                     engine.setDoNotEndCombat(true);
                 } else {

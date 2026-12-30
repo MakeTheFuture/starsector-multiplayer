@@ -122,11 +122,12 @@ public final class MultiplayerJoinView {
 
         // Room-list column header bar aligned directly above rows
         float colBarH = 24f;
-        float colRoomW = Math.round(lw * 0.36f);
-        float colHostW = Math.round(lw * 0.24f);
-        float colPlW = Math.round(lw * 0.13f);
-        float colModW = Math.round(lw * 0.11f);
-        float colStatW = Math.max(60f, lw - colRoomW - colHostW - colPlW - colModW - 12f);
+        float colRoomW = Math.round(lw * 0.31f);
+        float colHostW = Math.round(lw * 0.21f);
+        float colPlW = Math.round(lw * 0.12f);
+        float colModW = Math.round(lw * 0.10f);
+        float colPingW = Math.round(lw * 0.13f);
+        float colStatW = Math.max(48f, lw - colRoomW - colHostW - colPlW - colModW - colPingW - 12f);
 
         CustomPanelAPI colHeader = Global.getSettings().createCustom(lw, colBarH, new BaseCustomUIPanelPlugin() {
             private PositionAPI pos;
@@ -157,6 +158,11 @@ public final class MultiplayerJoinView {
         hMod.addPara("Mods", MultiplayerMenuShared.COL_HEAD_TEXT, 2f);
         colHeader.addUIElement(hMod).inTL(cx, 3f);
         cx += colModW;
+
+        TooltipMakerAPI hPing = colHeader.createUIElement(colPingW, 20f, false);
+        hPing.addPara("Ping", MultiplayerMenuShared.COL_HEAD_TEXT, 2f);
+        colHeader.addUIElement(hPing).inTL(cx, 3f);
+        cx += colPingW;
 
         TooltipMakerAPI hStat = colHeader.createUIElement(colStatW, 20f, false);
         hStat.addPara("Status", MultiplayerMenuShared.COL_HEAD_TEXT, 2f);
@@ -249,11 +255,25 @@ public final class MultiplayerJoinView {
                 MultiplayerMenuShared.addHover(modTip, iconPanel, MultiplayerMenuShared.modCompatibilityTooltip(lb, modState));
                 rowBox.addUIElement(modTip).inTL(modX, 0f);
 
-                // Status column (Lock / Open)
-                TooltipMakerAPI cStat = rowBox.createUIElement(colStatW, 32f, false);
-                cStat.addPara(lb.hasPassword ? "Locked" : (modsOk ? "Open" : "Mods"),
-                        lb.hasPassword ? Misc.getHighlightColor() : (modsOk ? Misc.getPositiveHighlightColor() : Misc.getNegativeHighlightColor()), 6f);
-                rowBox.addUIElement(cStat).inTL(modX + colModW, 8f);
+                // Ping column (measured by the Multiplayer Helper; "--" until known)
+                TooltipMakerAPI cPing = rowBox.createUIElement(colPingW, 32f, false);
+                cPing.addPara(MultiplayerMenuUI.lobbyPingText(lb), MultiplayerMenuShared.SUB_TEXT, 6f);
+                rowBox.addUIElement(cPing).inTL(modX + colModW, 8f);
+
+                // Status column (vanilla padlock icon for password-protected games / Open / Mods)
+                float statX = modX + colModW + colPingW;
+                if (lb.hasPassword) {
+                    CustomPanelAPI lockPanel = MultiplayerMenuShared.addIconPanel(rowBox,
+                            MpUiPrimitives.ICON_PASSWORD_LOCK, statX + 4f, 14f, 20f);
+                    TooltipMakerAPI lockTip = rowBox.createUIElement(1f, 1f, false);
+                    MultiplayerMenuShared.addHover(lockTip, lockPanel, "Password required");
+                    rowBox.addUIElement(lockTip).inTL(statX, 0f);
+                } else {
+                    TooltipMakerAPI cStat = rowBox.createUIElement(colStatW, 32f, false);
+                    cStat.addPara(modsOk ? "Open" : "Mods",
+                            modsOk ? Misc.getPositiveHighlightColor() : Misc.getNegativeHighlightColor(), 6f);
+                    rowBox.addUIElement(cStat).inTL(statX, 8f);
+                }
 
                 listScroll.addCustom(row, shown == 0 ? 2f : 6f);
                 shown++;
@@ -354,13 +374,14 @@ public final class MultiplayerJoinView {
     }
 
     /** View 2: Choose How to Play with explicit starter preset selection and preset list. */
-    static void buildChoosePlayMode(CustomPanelAPI body, float w, float h,
+    static com.fs.starfarer.api.ui.ScrollPanelAPI buildChoosePlayMode(CustomPanelAPI body, float w, float h,
                                     String roomDisplayName,
                                     String joinFleetChoice,
                                     String joinImportSave,
                                     List<MultiplayerHelperClient.Save> saves,
                                     String joinStarterPreset,
                                     List<StarterShipCatalog.StarterShip> starterPresets) {
+        com.fs.starfarer.api.ui.ScrollPanelAPI startingFleetScroller = null;
         boolean isRide = com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equals(joinFleetChoice);
         boolean isSpectate = com.makethefuture.multiplayer.net.RiderProtocol.isSpectatorMode(joinFleetChoice);
         boolean isOwn = !isRide && !isSpectate;
@@ -479,12 +500,13 @@ public final class MultiplayerJoinView {
                     list.addCustom(pRow, 5f);
                 }
                 optPane.addUIElement(list).inTL(12f, contentY);
+                startingFleetScroller = list.getExternalScroller();
             } else if (isImport) {
                 TooltipMakerAPI list = optPane.createUIElement(w - 20f, contentH, true);
                 float sRowH = 54f;
                 if (saves != null && !saves.isEmpty()) {
                     for (MultiplayerHelperClient.Save s : saves) {
-                        if (s == null) continue;
+                        if (!MultiplayerMenuUI.isSelectableSave(s)) continue;
                         boolean sel = s.name.equals(joinImportSave);
                         CustomPanelAPI sRow = MultiplayerMenuShared.createForwardingCustom(rowW, sRowH);
                         CustomPanelAPI sBox = MultiplayerMenuShared.createInnerPane(sRow, 0f, 0f, rowW, sRowH, sel);
@@ -510,8 +532,10 @@ public final class MultiplayerJoinView {
                     list.addCustom(emptyWrap, 6f);
                 }
                 optPane.addUIElement(list).inTL(12f, contentY);
+                startingFleetScroller = list.getExternalScroller();
             }
         }
+        return startingFleetScroller;
     }
 
     static final String RIDER_APPROVAL_WAIT = "Waiting for the Host to approve your Ride-Along request...";
@@ -538,6 +562,19 @@ public final class MultiplayerJoinView {
                 mine.isEmpty() ? "Unknown" : "Starsector " + mine,
                 host.isEmpty() ? "Unknown" : "Starsector " + host,
                 badge };
+    }
+
+    /** Pure: returns {yoursColor, hostColor} for a Compare Mods row, respecting host cosmetic exemption. */
+    public static Color[] compareModsCellColors(String yours, String host, boolean cosmeticExempt) {
+        if (cosmeticExempt) {
+            String y = yours == null ? "" : yours.trim();
+            String h = host == null ? "" : host.trim();
+            if (!y.isEmpty() && y.equals(h)) {
+                return new Color[] { Misc.getTextColor(), Misc.getPositiveHighlightColor() };
+            }
+            return new Color[] { Misc.getHighlightColor(), MultiplayerMenuShared.SUB_TEXT };
+        }
+        return compareModsCellColors(yours, host);
     }
 
     /** Pure: returns {yoursColor, hostColor} for a Compare Mods row (game version or mod). */
@@ -580,7 +617,7 @@ public final class MultiplayerJoinView {
         t.setParaFont(Fonts.ORBITRON_20AABOLD);
         t.addPara("Compare Mods", MpUiPrimitives.safeBrightPlayerColor(), 0f);
         t.setParaFont(Fonts.DEFAULT_SMALL);
-        t.addPara("All players need the same game version and enabled mods to join this game.", MultiplayerMenuShared.SUB_TEXT, 6f);
+        t.addPara("All players need the same game version and enabled mods to join this game (except cosmetic mods allowed by the host).", MultiplayerMenuShared.SUB_TEXT, 6f);
 
         String[] gv = gameVersionComparison(lobby, report, MultiplayerSession.localGameVersion());
         boolean gvMismatch = "[Mismatch]".equals(gv[3]);
@@ -589,10 +626,16 @@ public final class MultiplayerJoinView {
                 ? MultiplayerMenuShared.buildModComparisonRows(lobby, report, true)
                 : java.util.Collections.<String[]>emptyList();
 
+        java.util.Set<String> hostCosmetic = MultiplayerMenuShared.hostCosmeticMods(lobby, report);
         boolean anyModMismatch = false;
+        boolean anyExemptDiff = false;
         for (String[] r : rows) {
             if (r == null || r.length < 3) continue;
-            if (!r[1].equals(r[2])) { anyModMismatch = true; break; }
+            boolean rowExempt = r[0] != null && r[0].endsWith(MultiplayerMenuShared.HOST_ALLOWED_SUFFIX);
+            if (!r[1].equals(r[2])) {
+                if (rowExempt) anyExemptDiff = true;
+                else anyModMismatch = true;
+            }
         }
         MultiplayerMenuShared.ModMatchState modState = (report != null && report.rows != null && !report.rows.isEmpty())
                 ? (anyModMismatch ? MultiplayerMenuShared.ModMatchState.MISMATCH : MultiplayerMenuShared.ModMatchState.MATCH)
@@ -600,7 +643,9 @@ public final class MultiplayerJoinView {
         boolean overallMismatch = gvMismatch || modState == MultiplayerMenuShared.ModMatchState.MISMATCH;
         boolean overallMatch = !overallMismatch && !"[Unknown]".equals(gv[3]) && modState == MultiplayerMenuShared.ModMatchState.MATCH;
 
-        if (overallMatch) {
+        if (overallMatch && anyExemptDiff) {
+            t.addPara("Your game version and enabled mods are compatible (some differences allowed by host).", Misc.getPositiveHighlightColor(), 8f);
+        } else if (overallMatch) {
             t.addPara("Your game version and enabled mods match the host's.", Misc.getPositiveHighlightColor(), 8f);
         } else if (overallMismatch) {
             t.addPara("Game version or enabled mods do not match the host's.", Misc.getNegativeHighlightColor(), 8f);
@@ -653,7 +698,8 @@ public final class MultiplayerJoinView {
             t.addPara("Your mods will be checked when you join.", MultiplayerMenuShared.SUB_TEXT, 6f);
         } else {
             for (String[] r : rows) {
-                Color[] cellCols = compareModsCellColors(r[1], r[2]);
+                boolean rowExempt = r[0] != null && r[0].endsWith(MultiplayerMenuShared.HOST_ALLOWED_SUFFIX);
+                Color[] cellCols = compareModsCellColors(r[1], r[2], rowExempt);
                 CustomPanelAPI row = MultiplayerMenuShared.createForwardingCustom(tableW, 24f);
                 TooltipMakerAPI c0 = row.createUIElement(cols[0] - 10f, 22f, false);
                 c0.addPara(r[0], Misc.getTextColor(), 2f);
@@ -666,6 +712,11 @@ public final class MultiplayerJoinView {
                 row.addUIElement(c2).inTL(cols[0] + cols[1] + 4f, 0f);
                 t.addCustom(row, 3f);
             }
+        }
+        if (!hostCosmetic.isEmpty()) {
+            addCompareDivider(t, tableW, 8f);
+            t.addPara("Allowed cosmetic mods (host): " + MultiplayerMenuShared.formatAllowedCosmeticMods(hostCosmetic),
+                    MultiplayerMenuShared.SUB_TEXT, 6f);
         }
         pane.addUIElement(t).inTL(12f, 10f);
     }

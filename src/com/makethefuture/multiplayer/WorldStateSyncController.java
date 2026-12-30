@@ -82,6 +82,8 @@ public final class WorldStateSyncController {
     private final StockTracker stockTracker = new StockTracker();
     private final FlagTracker flagTracker = new FlagTracker();
     private final IntelTracker intelTracker = new IntelTracker();
+    /** Tracked intel removals the local side may broadcast; guests still track Host story intel to receive its removal. */
+    private final java.util.Set<String> broadcastableIntel = new java.util.HashSet<String>();
     private final CrisisTracker crisisTracker = new CrisisTracker();
     private final StockConsistencyGuard stockGuard = new StockConsistencyGuard();
     private long txCounter = 0;
@@ -182,6 +184,11 @@ public final class WorldStateSyncController {
             handleIncoming(sector, session, msg, isCommander);
         }
 
+        // 1.1.0 security: Spectators receive world updates read-only and never broadcast local world/market/survey mutations.
+        if (!SessionAuthorityPolicy.canLocalPlayerMutateWorld(true, session.isLocalSpectator())) {
+            return;
+        }
+
         // 2. Periodic local polling (anti-loop trackers emit only genuine local changes).
         float dt = amount > 0f ? amount : 0.016f;
         stockTimer += dt;
@@ -229,14 +236,16 @@ public final class WorldStateSyncController {
         intelTracker.reset();
         lastLocationId = currentLocationId(sector);
 
-        // Both sides send their surveyed planets & charted star systems when Shared Surveys is enabled.
+        // Both sides send their surveyed planets & charted star systems when Shared Surveys is enabled
+        // (Spectators seed local trackers read-only without transmitting).
+        boolean canMutate = SessionAuthorityPolicy.canLocalPlayerMutateWorld(true, session.isLocalSpectator());
         boolean sharedSurveys = session.isSessionSharedSurveys();
         lastSharedSurveysEnabled = sharedSurveys;
         if (sharedSurveys) {
             List<SurveyEntry> surveys = surveyTracker.snapshotAndSeed(readAllSurveys(sector));
-            sendSurveysChunked(session, surveys);
+            if (canMutate) sendSurveysChunked(session, surveys);
             List<String> visited = systemDiscoveryTracker.snapshotAndSeed(readVisitedSystems(sector));
-            if (!visited.isEmpty()) session.send(com.makethefuture.multiplayer.net.MultiplayerQolProtocol.systemDiscoveryMessage(visited));
+            if (canMutate && !visited.isEmpty()) session.send(com.makethefuture.multiplayer.net.MultiplayerQolProtocol.systemDiscoveryMessage(visited));
         }
 
         // Markets & colonies: Commander sends authoritative snapshot; Officer seeds local state.
@@ -258,11 +267,11 @@ public final class WorldStateSyncController {
         Map<String, FlagEntry> flags = readSyncableFlags(sector);
         List<FlagEntry> seededFlags = flagTracker.seedAndSnapshot(flags);
         if (isCommander) {
-            sendFlagsChunked(session, seededFlags);
+            sendFlagsChunked(session, filterOutgoingFlags(sector, session, seededFlags));
         }
 
         // Intel tracker: seed active bounty/mission intel keys.
-        intelTracker.pollRemoved(readBountyMissionIntelKeys(sector).keySet());
+        intelTracker.pollRemoved(readBountyMissionIntelKeys(sector, session).keySet());
     }
 
     // ------------------------------------------------------------------ incoming dispatch
@@ -980,22 +989,30 @@ public final class WorldStateSyncController {
         try {
             MissionScopeClassifier.refresh(sector);
             List<FlagEntry> changedFlags = flagTracker.pollChanges(readSyncableFlags(sector));
-            if (session != null && !session.isHostSide()) {
-                List<FlagEntry> allowed = new ArrayList<FlagEntry>();
-                for (FlagEntry f : changedFlags) {
-                    if (!MissionScopeClassifier.isQuarantined(sector, f.key)) allowed.add(f);
-                }
-                changedFlags = allowed;
-            }
+            if (session != null) changedFlags = filterOutgoingFlags(sector, session, changedFlags);
             if (!changedFlags.isEmpty()) sendFlagsChunked(session, changedFlags);
 
-            List<String> removedIntel = intelTracker.pollRemoved(readBountyMissionIntelKeys(sector).keySet());
+            List<String> removedIntel = intelTracker.pollRemoved(readBountyMissionIntelKeys(sector, session).keySet());
+            if (session != null) removedIntel.removeIf(key -> !broadcastableIntel.contains(key));
             if (!removedIntel.isEmpty()) {
                 session.sendFleetState(WorldStateProtocol.intelSyncMessage(++seq, removedIntel));
             }
         } catch (RuntimeException e) {
             // Skip tick.
         }
+    }
+
+    /** Same rules the receiver applies to STORY_FLAGS, so rejected flags are never sent. */
+    private static List<FlagEntry> filterOutgoingFlags(SectorAPI sector, MultiplayerSession session, List<FlagEntry> flags) {
+        boolean hostSide = session.isHostSide();
+        List<FlagEntry> allowed = new ArrayList<FlagEntry>();
+        for (FlagEntry f : flags) {
+            if (f == null) continue;
+            if (!MissionFlagFilter.allowedFlag(sector, "sector", f.key, hostSide)) continue;
+            if (hostSide && MissionScopeClassifier.isGateUnlock(f.key)) continue;
+            allowed.add(f);
+        }
+        return allowed;
     }
 
     private void sendFlagsChunked(MultiplayerSession session, List<FlagEntry> flags) {
@@ -1061,6 +1078,14 @@ public final class WorldStateSyncController {
     }
 
     private Map<String, IntelInfoPlugin> readBountyMissionIntelKeys(SectorAPI sector) {
+        return readBountyMissionIntelKeys(sector, null);
+    }
+
+    /**
+     * With a session, tracks intel that either the local side or the Host may remove, so a guest still applies
+     * the Host's story intel removals. Null reads every entry for applying an incoming, already filtered removal.
+     */
+    private Map<String, IntelInfoPlugin> readBountyMissionIntelKeys(SectorAPI sector, MultiplayerSession session) {
         Map<String, IntelInfoPlugin> out = new LinkedHashMap<String, IntelInfoPlugin>();
         IntelManagerAPI im = sector.getIntelManager();
         if (im == null) return out;
@@ -1073,9 +1098,21 @@ public final class WorldStateSyncController {
             if (tags == null) continue;
             boolean relevant = tags.contains("Bounties") || tags.contains("Missions") || tags.contains("Accepted");
             if (!relevant) continue;
+            // allowedRemoval also excludes SharedMissionIntelPlugin and PartnerIntelPlugin.
+            boolean broadcastable = false;
+            if (session != null) {
+                broadcastable = MissionFlagFilter.allowedRemoval(sector, info, session.isHostSide());
+                if (!broadcastable && !MissionFlagFilter.allowedRemoval(sector, info, true)) continue;
+            }
             String factionId = info.getFactionForUIColors() == null ? "" : info.getFactionForUIColors().getId();
             String key = info.getClass().getSimpleName() + "|" + factionId + "|" + tags.size();
-            if (!out.containsKey(key)) out.put(key, info);
+            if (!out.containsKey(key)) {
+                out.put(key, info);
+                if (session != null) {
+                    if (broadcastable) broadcastableIntel.add(key);
+                    else broadcastableIntel.remove(key);
+                }
+            }
         }
         return out;
     }

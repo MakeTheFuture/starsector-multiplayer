@@ -1,6 +1,7 @@
 package com.makethefuture.multiplayer.net;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,9 +63,18 @@ public final class FactionRepProtocol {
     // ------------------------------------------------------------------ messages
 
     public static MultiplayerMessage snapshotMessage(long seq, List<FactionStanding> standings) {
+        return snapshotMessage(seq, standings, null);
+    }
+
+    public static MultiplayerMessage snapshotMessage(
+            long seq,
+            List<FactionStanding> standings,
+            Collection<String> revealedFactions) {
         MultiplayerMessage m = new MultiplayerMessage(REP_SNAPSHOT);
         m.put("seq", seq);
         m.put("r", encodeStandings(standings));
+        String v = encodeRevealedFactions(revealedFactions);
+        if (!v.isEmpty()) m.put("v", v);
         return m;
     }
 
@@ -101,10 +111,46 @@ public final class FactionRepProtocol {
     }
 
     public static MultiplayerMessage deltaMessage(long seq, List<FactionDelta> deltas) {
+        return deltaMessage(seq, deltas, null);
+    }
+
+    public static MultiplayerMessage deltaMessage(
+            long seq,
+            List<FactionDelta> deltas,
+            Collection<String> revealedFactions) {
         MultiplayerMessage m = new MultiplayerMessage(REP_DELTA);
         m.put("seq", seq);
         m.put("d", encodeDeltas(deltas));
+        String v = encodeRevealedFactions(revealedFactions);
+        if (!v.isEmpty()) m.put("v", v);
         return m;
+    }
+
+    /** Encodes factions revealed in the Intel tab (showInIntelTab=true) as escaped CSV. */
+    public static String encodeRevealedFactions(Collection<String> factionIds) {
+        if (factionIds == null || factionIds.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        for (String id : factionIds) {
+            if (id == null || id.isEmpty()) continue;
+            if (count >= MAX_FACTIONS) break;
+            if (count > 0) sb.append(',');
+            count++;
+            sb.append(escape(id));
+        }
+        return sb.toString();
+    }
+
+    /** Decodes factions revealed in the Intel tab from the optional "v" wire field. */
+    public static List<String> decodeRevealedFactions(String raw) {
+        List<String> out = new ArrayList<String>();
+        if (raw == null || raw.isEmpty()) return out;
+        for (String tok : split(raw, ',')) {
+            if (out.size() >= MAX_FACTIONS) break;
+            String id = unescapeField(tok);
+            if (!id.isEmpty() && !out.contains(id)) out.add(id);
+        }
+        return out;
     }
 
     public static String encodeDeltas(List<FactionDelta> deltas) {

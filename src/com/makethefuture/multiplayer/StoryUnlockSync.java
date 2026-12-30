@@ -11,6 +11,7 @@ import java.util.Set;
 import org.apache.log4j.Logger;
 
 import com.fs.starfarer.api.Global;
+import com.fs.starfarer.api.SettingsAPI;
 import com.fs.starfarer.api.campaign.CampaignFleetAPI;
 import com.fs.starfarer.api.campaign.CampaignUIAPI;
 import com.fs.starfarer.api.campaign.CargoAPI;
@@ -28,13 +29,22 @@ import com.fs.starfarer.api.util.Misc;
 import com.makethefuture.multiplayer.net.MultiplayerMessage;
 import com.makethefuture.multiplayer.net.SharedMissionProtocol;
 
-/** Host-to-guest sharing of storyline abilities and scanned Gate destinations. */
+/**
+ * Synchronization of permanently unlocked campaign abilities and scanned Gate destinations.
+ *
+ * Vanilla Starsector separates permanent unlocks (CharacterDataAPI.getAbilities()) from
+ * personal skill-granted abilities (CharacterStats.getGrantedAbilityIds() applied only to
+ * CampaignFleetAPI). Reading CharacterDataAPI.getAbilities() shares permanent/storyline
+ * unlocks dynamically across vanilla and modded abilities without leaking personal skills.
+ */
 public final class StoryUnlockSync {
     private static final Logger log = Global.getLogger(StoryUnlockSync.class);
     static final int MAX_GATES = 512;
     private static final int MAX_ABILITIES = 64;
-    private static final List<String> VANILLA = Collections.unmodifiableList(Arrays.asList(
-            "gravitic_scan", "fracture_jump", "reverse_polarity", "generate_slipsurge"));
+    private static final String WORMHOLE_SCANNER_ID = "wormhole_scanner";
+    // Fallback used only when SettingsAPI.getSortedAbilityIds() is unavailable (e.g. minimal headless stubs).
+    private static final List<String> FALLBACK_UNLOCKABLE = Collections.unmodifiableList(Arrays.asList(
+            "gravitic_scan", "fracture_jump", "remote_survey", "reverse_polarity", "generate_slipsurge"));
     private static final Set<String> discovered = new LinkedHashSet<String>();
 
     private String lastSent = null;
@@ -53,6 +63,13 @@ public final class StoryUnlockSync {
                 new SpecialItemData(Items.JANUS, null)) > 0f;
     }
 
+    static boolean hasWormholeScanner(SectorAPI sector) {
+        CampaignFleetAPI fleet = sector == null ? null : sector.getPlayerFleet();
+        CargoAPI cargo = fleet == null ? null : fleet.getCargo();
+        return cargo != null && cargo.getQuantity(CargoAPI.CargoItemType.SPECIAL,
+                new SpecialItemData(WORMHOLE_SCANNER_ID, null)) > 0f;
+    }
+
     private static boolean validAbilityId(String id) {
         if (id == null || id.isEmpty() || id.length() > 64) return false;
         for (int i = 0; i < id.length(); i++) {
@@ -63,13 +80,108 @@ public final class StoryUnlockSync {
         return true;
     }
 
-    private static boolean shareable(String id) {
-        return VANILLA.contains(id) || discovered.contains(id);
+    /**
+     * Dynamically determines whether an ability ID is a shareable non-starting unlock.
+     * Queries SettingsAPI.getSortedAbilityIds() at runtime so all vanilla and modded unlockable
+     * abilities are supported while starting abilities and unregistered/forged IDs are rejected.
+     */
+    public static boolean isShareableAbility(String id) {
+        if (!validAbilityId(id)) return false;
+        try {
+            SettingsAPI settings = Global.getSettings();
+            List<String> allIds = settings == null ? null : settings.getSortedAbilityIds();
+            if (allIds != null && !allIds.isEmpty()) {
+                if (!allIds.contains(id) && !discovered.contains(id)) return false;
+                AbilitySpecAPI spec = settings.getAbilitySpec(id);
+                if (spec != null && spec.isUnlockedAtStart()) return false;
+                return true;
+            }
+        } catch (RuntimeException ex) {
+            DiagnosticLog.warn(StoryUnlockSync.class, "reading ability settings; using known unlocks", ex);
+        }
+        return FALLBACK_UNLOCKABLE.contains(id) || discovered.contains(id);
+    }
+
+    /**
+     * Collects permanently unlocked shareable abilities from CharacterDataAPI.getAbilities().
+     * Personal skill-only unlocks live on CampaignFleetAPI (via CharacterStats.getGrantedAbilityIds())
+     * and are never present in CharacterDataAPI.getAbilities(), so they do not leak.
+     */
+    public static List<String> collectShareableAbilities(SectorAPI sector) {
+        List<String> abilities = new ArrayList<String>();
+        CharacterDataAPI ch = sector == null ? null : sector.getCharacterData();
+        Set<String> owned = ch == null ? null : ch.getAbilities();
+        if (owned != null) {
+            for (String id : owned) {
+                if (id != null && isShareableAbility(id) && abilities.size() < MAX_ABILITIES) {
+                    abilities.add(id);
+                }
+            }
+        }
+        return abilities;
+    }
+
+    /** Applies a validated ability unlock to local CharacterDataAPI, ability bar, and memory. */
+    public static boolean applyAbilityUnlock(SectorAPI sector, String id, String source) {
+        if (sector == null || !isShareableAbility(id)) return false;
+        CharacterDataAPI ch = sector.getCharacterData();
+        if (ch == null) return false;
+        Set<String> owned = ch.getAbilities();
+        if (owned != null && owned.contains(id)) return false;
+        ch.addAbility(id);
+        assignSlot(sector, id);
+        MemoryAPI cm = ch.getMemoryWithoutUpdate();
+        if (cm != null) cm.set("$ability:" + id, true, 0);
+        String name = id;
+        try {
+            AbilitySpecAPI spec = Global.getSettings() == null ? null : Global.getSettings().getAbilitySpec(id);
+            if (spec != null && spec.getName() != null) name = spec.getName();
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: could not read ability name for " + id);
+        }
+        CampaignUIAPI ui = sector.getCampaignUI();
+        if (ui != null) ui.addMessage("Gained ability: \"" + name + "\"", Misc.getPositiveHighlightColor());
+        log.info("Multiplayer: story-unlock ability=" + id + " from=" + (source == null ? "peer" : source));
+        return true;
     }
 
     static boolean isGate(SectorEntityToken e) {
         if (e == null) return false;
         return e.hasTag(Tags.GATE) || e.getCustomPlugin() instanceof GateEntityPlugin;
+    }
+
+    /**
+     * Registers a scanned Gate in BOTH vanilla stores: the Gate's entity memory ($gateScanned)
+     * and the Sector's persistent GateEntityPlugin.GateData.scanned transit list (+ $numGatesScanned).
+     * Returns true if newly added to GateData.scanned.
+     */
+    public static boolean registerScannedGate(SectorAPI sector, SectorEntityToken gate) {
+        if (sector == null || !isGate(gate)) return false;
+        MemoryAPI gm = gate.getMemoryWithoutUpdate();
+        if (gm != null && !gm.getBoolean(GateEntityPlugin.GATE_SCANNED)) {
+            gm.set(GateEntityPlugin.GATE_SCANNED, true);
+        }
+        Map<String, Object> persistent = sector.getPersistentData();
+        if (persistent == null) return false;
+        Object data = persistent.get(GateEntityPlugin.GATE_DATA);
+        GateEntityPlugin.GateData gd;
+        if (data instanceof GateEntityPlugin.GateData) {
+            gd = (GateEntityPlugin.GateData) data;
+        } else {
+            gd = new GateEntityPlugin.GateData();
+            persistent.put(GateEntityPlugin.GATE_DATA, gd);
+        }
+        if (gd.scanned == null) gd.scanned = new LinkedHashSet<SectorEntityToken>();
+        boolean added = gd.scanned.add(gate);
+        if (added) {
+            MemoryAPI sm = sector.getMemoryWithoutUpdate();
+            if (sm != null) {
+                int current = sm.getInt(GateEntityPlugin.NUM_GATES_SCANNED);
+                int updated = Math.max(current + 1, gd.scanned.size());
+                sm.set(GateEntityPlugin.NUM_GATES_SCANNED, Integer.valueOf(updated));
+            }
+        }
+        return added;
     }
 
     private static boolean validGateId(String id) {
@@ -80,13 +192,7 @@ public final class StoryUnlockSync {
         if (sector == null || session == null || !session.isHostSide()) return;
         CharacterDataAPI ch = sector.getCharacterData();
         if (ch == null) return;
-        Set<String> owned = ch.getAbilities();
-        List<String> abilities = new ArrayList<String>();
-        if (owned != null) {
-            for (String id : owned) {
-                if (id != null && shareable(id) && abilities.size() < MAX_ABILITIES) abilities.add(id);
-            }
-        }
+        List<String> abilities = collectShareableAbilities(sector);
         List<String> gates = new ArrayList<String>();
         Map<String, Object> persistent = sector.getPersistentData();
         Object data = persistent == null ? null : persistent.get(GateEntityPlugin.GATE_DATA);
@@ -124,7 +230,7 @@ public final class StoryUnlockSync {
         List<String> abilities = split(m.get("abilities", ""));
         List<String> gates = split(m.get("gates", ""));
         for (String id : abilities) {
-            if (!shareable(id)) {
+            if (!isShareableAbility(id)) {
                 log.warn("Multiplayer: rejected MISSION_UNLOCKS ability=" + MissionScopeClassifier.clean(id));
                 return;
             }
@@ -140,49 +246,15 @@ public final class StoryUnlockSync {
             resolved.add(e);
         }
 
-        CharacterDataAPI ch = sector.getCharacterData();
-        if (ch != null) {
-            for (String id : abilities) {
-                Set<String> owned = ch.getAbilities();
-                if (owned != null && owned.contains(id)) continue;
-                ch.addAbility(id);
-                assignSlot(sector, id);
-                MemoryAPI cm = ch.getMemoryWithoutUpdate();
-                if (cm != null) cm.set("$ability:" + id, true, 0);
-                String name = id;
-                try {
-                    AbilitySpecAPI spec = Global.getSettings() == null ? null : Global.getSettings().getAbilitySpec(id);
-                    if (spec != null && spec.getName() != null) name = spec.getName();
-                } catch (RuntimeException e) {
-                    log.warn("Multiplayer: could not read ability name for " + id);
-                }
-                CampaignUIAPI ui = sector.getCampaignUI();
-                if (ui != null) ui.addMessage("Gained ability: \"" + name + "\"", Misc.getPositiveHighlightColor());
-                log.info("Multiplayer: story-unlock ability=" + id + " from=host");
-            }
+        for (String id : abilities) {
+            applyAbilityUnlock(sector, id, "host");
         }
         if (!resolved.isEmpty()) {
-            Map<String, Object> persistent = sector.getPersistentData();
-            if (persistent != null) {
-                Object data = persistent.get(GateEntityPlugin.GATE_DATA);
-                GateEntityPlugin.GateData gd;
-                if (data instanceof GateEntityPlugin.GateData) {
-                    gd = (GateEntityPlugin.GateData) data;
-                } else {
-                    gd = new GateEntityPlugin.GateData();
-                    persistent.put(GateEntityPlugin.GATE_DATA, gd);
-                }
-                if (gd.scanned == null) gd.scanned = new LinkedHashSet<SectorEntityToken>();
-                int added = 0;
-                for (SectorEntityToken gate : resolved) {
-                    if (gd.scanned.add(gate)) added++;
-                    MemoryAPI gm = gate.getMemoryWithoutUpdate();
-                    if (gm != null && !gm.getBoolean(GateEntityPlugin.GATE_SCANNED)) {
-                        gm.set(GateEntityPlugin.GATE_SCANNED, true);
-                    }
-                }
-                if (added > 0) log.info("Multiplayer: story-unlock scanned-gates added=" + added + " from=host");
+            int added = 0;
+            for (SectorEntityToken gate : resolved) {
+                if (registerScannedGate(sector, gate)) added++;
             }
+            if (added > 0) log.info("Multiplayer: story-unlock scanned-gates added=" + added + " from=host");
         }
     }
 

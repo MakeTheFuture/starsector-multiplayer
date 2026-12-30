@@ -15,12 +15,15 @@ import com.makethefuture.multiplayer.net.MultiplayerMessage;
 import com.makethefuture.multiplayer.net.MultiplayerProtocol;
 import com.makethefuture.multiplayer.net.NpcMirrorProtocol;
 import com.makethefuture.multiplayer.net.Phase2Protocol;
+import com.makethefuture.multiplayer.net.RegionAuthorityModel;
 import com.makethefuture.multiplayer.net.NpcMirrorProtocol.NpcRoster;
 import com.makethefuture.multiplayer.net.NpcMirrorProtocol.NpcState;
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.SettingsAPI;
 import com.fs.starfarer.api.campaign.CampaignFleetAPI;
+import com.fs.starfarer.api.campaign.CampaignUIAPI;
 import com.fs.starfarer.api.campaign.FleetDataAPI;
+import com.fs.starfarer.api.campaign.InteractionDialogAPI;
 import com.fs.starfarer.api.campaign.LocationAPI;
 import com.fs.starfarer.api.campaign.SectorAPI;
 import com.fs.starfarer.api.campaign.SectorEntityToken;
@@ -85,10 +88,13 @@ public final class NpcMirrorController {
 
     // ---------------- Officer state
     private final Map<String, ReceivedLocation> received = new HashMap<String, ReceivedLocation>();
+    private RegionAuthorityModel.EpochTracker npcEpochTracker =
+            new RegionAuthorityModel.EpochTracker();
     private final Map<String, Mirror> mirrors = new LinkedHashMap<String, Mirror>();
     private final Map<String, Long> spawnFailedAt = new HashMap<String, Long>();
     private String lastOfficerSummary = null;
     private boolean officerActive = false;
+    private final Set<String> activeEncounterSkipLoggedIds = new HashSet<String>();
 
     // ---------------- 0.4.0: Officer -> Commander quest fleet mirroring
     private long lastQuestSnapshotMs = 0;
@@ -101,6 +107,11 @@ public final class NpcMirrorController {
     private final Map<String, Long> questSpawnFailedAt = new HashMap<String, Long>();
 
     private boolean saving = false;
+    /** Location id for which this client holds the current authoritative NPC set with real rosters ("" if not ready). */
+    private volatile String npcReadyLocId = "";
+    /** Latched continuity: once fully ready for (loc, epoch) while mirroring, stays true across transient acceptAnySeq/new-fleet flaps until loc/epoch changes or mirroring stops. */
+    private String continuousLocId = "";
+    private int continuousEpoch = -1;
 
     private static NpcMirrorController instance;
 
@@ -142,6 +153,7 @@ public final class NpcMirrorController {
 
     private static final class ReceivedLocation {
         long seq = -1;
+        int epoch = 0;
         boolean acceptAnySeq = false;
         boolean paused = false;
         Map<String, NpcState> latest = new LinkedHashMap<String, NpcState>();
@@ -156,7 +168,77 @@ public final class NpcMirrorController {
         final String loc;
         CampaignFleetAPI fleet;
         String appliedRoster = null;
+        /** True only once a real non-placeholder roster has been applied to this mirror. */
+        boolean hasRealRoster = false;
         Mirror(String id, String loc) { this.id = id; this.loc = loc; }
+    }
+
+    /** Location id for which this client holds the current authoritative NPC set with real rosters ("" if not ready). */
+    public String getNpcReadyLocationId() {
+        return npcReadyLocId;
+    }
+
+    /** True when this client holds the current authoritative NPC set with real rosters for {@code locId}. */
+    public boolean isLocationNpcReady(String locId) {
+        return locId != null && !locId.isEmpty() && locId.equals(npcReadyLocId);
+    }
+
+    /** True when continuity has been latched for {@code locId} during the preceding Officer mirroring session. */
+    boolean isLocationContinuous(String locId) {
+        return locId != null && !locId.isEmpty() && locId.equals(continuousLocId);
+    }
+
+    private void clearContinuityLatch() {
+        continuousLocId = "";
+        continuousEpoch = -1;
+    }
+
+    /**
+     * Updates the latched continuity state for Officer mirroring of {@code locId} at {@code regionEpoch}.
+     * Clears whenever location or region epoch changes; latches true once {@code nowReady} is true and
+     * remains latched across transient acceptAnySeq or late single-fleet roster flaps for the same (loc, epoch).
+     */
+    void updateContinuityLatch(String locId, int regionEpoch, boolean nowReady) {
+        if (locId == null || locId.isEmpty()) {
+            clearContinuityLatch();
+            return;
+        }
+        if (!locId.equals(continuousLocId) || (regionEpoch > 0 && continuousEpoch > 0 && regionEpoch != continuousEpoch)) {
+            clearContinuityLatch();
+        }
+        if (nowReady) {
+            continuousLocId = locId;
+            continuousEpoch = regionEpoch;
+        }
+    }
+
+    /** Pure: true iff a mirror has a live fleet and a real (non-placeholder) applied roster. */
+    private static boolean isPromotableMirror(Mirror mi) {
+        if (mi == null || mi.fleet == null || !mi.hasRealRoster || mi.appliedRoster == null) return false;
+        CampaignFleetAPI f = mi.fleet;
+        return f.isAlive() && !f.isDespawning() && f.getContainingLocation() != null;
+    }
+
+    /** Pure: true iff the received snapshot's region epoch is current for the active region authority. */
+    public static boolean isSnapshotEpochCurrent(int snapshotEpoch, int expectedEpoch) {
+        return expectedEpoch <= 0 || snapshotEpoch >= expectedEpoch;
+    }
+
+    /**
+     * Pure: true iff this client has received a current snapshot from the region authority and
+     * every fleet in that snapshot has its roster resolved (applied mirror, active local encounter,
+     * in-battle mirror, or failed spawn).
+     */
+    public static boolean isNpcSetReady(boolean hasCurrentSnapshot, Set<String> snapshotFleetIds,
+                                        Set<String> rosteredMirrorIds, Set<String> activeLocalIds) {
+        if (!hasCurrentSnapshot) return false;
+        if (snapshotFleetIds == null || snapshotFleetIds.isEmpty()) return true;
+        for (String id : snapshotFleetIds) {
+            if (id == null || id.isEmpty()) continue;
+            if (activeLocalIds != null && activeLocalIds.contains(id)) continue;
+            if (rosteredMirrorIds == null || !rosteredMirrorIds.contains(id)) return false;
+        }
+        return true;
     }
 
     // ====================================================================== main loop
@@ -181,6 +263,8 @@ public final class NpcMirrorController {
             cleanupCommanderQuests("link ended");
             resetCommander();
             resetOfficerQuestSender();
+            npcReadyLocId = "";
+            clearContinuityLatch();
             return;
         }
         if (saving) return;
@@ -205,6 +289,7 @@ public final class NpcMirrorController {
         if (localRegionAuth) {
             handleDialogueHoldMessages(session.drainNpcUpdates());
             if (officerActive || !mirrors.isEmpty()) promoteMirrorsForHandoff(sector, myLocId);
+            npcReadyLocId = myLocId;
             resetOfficerQuestSender();
             commanderAdvance(sector, officerLoc);
             if (MultiplayerConfig.ROLE_COMMANDER.equals(role)) commanderQuestAdvance(sector, session);
@@ -268,10 +353,21 @@ public final class NpcMirrorController {
             }
         }
 
+        MultiplayerSession sess = MultiplayerSession.get();
+        for (String id : new ArrayList<String>(locs.keySet())) {
+            if (!sess.isRegionAuthorityForLocation(id)) locs.remove(id);
+        }
+
         // Locations no longer mirrored: tell the Officer to drop them.
         for (String old : new ArrayList<String>(mirroredLocs)) {
             if (!locs.containsKey(old)) {
-                MultiplayerSession.get().send(NpcMirrorProtocol.clearMessage(old));
+                // Another authority now owns this location; its mirrors must remain.
+                if (sess.isRegionAuthorityForLocation(old)) {
+                    MultiplayerMessage clear = NpcMirrorProtocol.clearMessage(old);
+                    String clearReg = CustomEntitySyncController.regionIdForSnapshot(old);
+                    if (!clearReg.isEmpty()) clear.put("reg", clearReg).put("ep", sess.getRegionEpoch(clearReg));
+                    sess.send(clear);
+                }
                 mirroredLocs.remove(old);
                 sentRosters.remove(old);
             }
@@ -310,12 +406,11 @@ public final class NpcMirrorController {
                 }
             }
             sent.keySet().retainAll(present);
-            MultiplayerSession sess = MultiplayerSession.get();
-        String regId = sess.getMyRegionId(locId);
-        int ep = sess.getRegionEpoch(regId);
-        MultiplayerMessage snapMsg = NpcMirrorProtocol.snapshotMessage(locId, seq, states, paused);
-        if (!regId.isEmpty()) snapMsg.put("reg", regId).put("ep", ep);
-        sess.send(snapMsg);
+            String regId = CustomEntitySyncController.regionIdForSnapshot(locId);
+            int ep = sess.getRegionEpoch(regId);
+            MultiplayerMessage snapMsg = NpcMirrorProtocol.snapshotMessage(locId, seq, states, paused);
+            if (!regId.isEmpty()) snapMsg.put("reg", regId).put("ep", ep);
+            sess.send(snapMsg);
             if (summary.length() > 0) summary.append("; ");
             summary.append(locationName(loc)).append(": ").append(states.size()).append(" NPC fleets shared, ")
                    .append(stations).append(" stations left alone");
@@ -414,6 +509,11 @@ public final class NpcMirrorController {
         for (MultiplayerMessage m : msgs) {
             String loc = m.get("loc", "");
             if (loc.isEmpty()) continue;
+            if ((m.is(NpcMirrorProtocol.NPC_SNAPSHOT) || m.is(NpcMirrorProtocol.NPC_CLEAR))
+                    && !CustomEntitySyncController.acceptEntitySnapshotRegion(loc, m.get("reg", ""), m.getInt("ep", 0),
+                            npcEpochTracker, MultiplayerSession.get().getRegionSnapshot())) {
+                continue;
+            }
             if (m.is(NpcMirrorProtocol.NPC_SNAPSHOT)) {
                 ReceivedLocation rl = received.get(loc);
                 if (rl == null) {
@@ -424,6 +524,7 @@ public final class NpcMirrorController {
                 if (s < rl.seq && !rl.acceptAnySeq) continue; // old snapshot
                 rl.acceptAnySeq = false;
                 rl.seq = s;
+                rl.epoch = m.getInt("ep", 0);
                 boolean snapPaused = NpcMirrorProtocol.isSnapshotPaused(m);
                 rl.paused = snapPaused;
                 rl.latest = NpcMirrorProtocol.statesById(NpcMirrorProtocol.decodeStates(m.get("f", "")));
@@ -474,31 +575,46 @@ public final class NpcMirrorController {
         boolean covered = rl != null && rl.seq >= 0;
 
         // Hide local NPCs only where the Commander is sending its own NPCs; restore everywhere else.
+        // Never hide a local NPC fleet that is actively in a battle or is the target of the open interaction dialog.
         int hidden = 0;
         int keptQuests = 0;
+        int keptActive = 0;
+        Set<String> keptActiveLocalIds = new HashSet<String>();
         for (LocationAPI loc : allLocations(sector)) {
             boolean hideHere = covered && loc == here;
             for (CampaignFleetAPI f : new ArrayList<CampaignFleetAPI>(loc.getFleets())) {
                 MemoryAPI mem = f.getMemoryWithoutUpdate();
+                boolean activeEncounter = hideHere && isHideCandidate(f) && isInActiveBattleOrEncounter(sector, f);
                 if (mem.contains(HIDDEN_FLAG)) {
-                    if (hideHere && isHideCandidate(f)) { hidden++; continue; }
+                    if (hideHere && isHideCandidate(f) && !activeEncounter) { hidden++; continue; }
                     unhide(f);
+                    if (activeEncounter) {
+                        keptActive++;
+                        recordActiveEncounterSkip(f, keptActiveLocalIds);
+                    }
                     continue;
                 }
                 if (!hideHere || !isHideCandidate(f)) continue;
                 if (isMissionImportant(f)) { keptQuests++; continue; }
+                if (activeEncounter) {
+                    keptActive++;
+                    recordActiveEncounterSkip(f, keptActiveLocalIds);
+                    continue;
+                }
                 hide(f);
                 hidden++;
             }
         }
+        activeEncounterSkipLoggedIds.retainAll(keptActiveLocalIds);
 
         int shown = 0;
         if (covered && here != null) {
-            // Remove mirrors that left this location, despawned on the Commander, or belong elsewhere.
+            // Remove mirrors that left this location, despawned on the Commander, belong elsewhere,
+            // or duplicate a local fleet currently kept visible for an active battle/encounter.
             for (String key : new ArrayList<String>(mirrors.keySet())) {
                 Mirror mi = mirrors.get(key);
                 if (inBattle(mi)) continue; // being fought right now: leave it alone
-                if (!hereId.equals(mi.loc) || !rl.latest.containsKey(mi.id)) {
+                if (!hereId.equals(mi.loc) || !rl.latest.containsKey(mi.id) || keptActiveLocalIds.contains(mi.id)) {
                     removeMirror(mi);
                     mirrors.remove(key);
                 }
@@ -509,6 +625,7 @@ public final class NpcMirrorController {
                 String key = hereId + "/" + id;
                 Mirror mi = mirrors.get(key);
                 if (inBattle(mi)) { shown++; continue; } // being fought right now: leave it alone
+                if (keptActiveLocalIds.contains(id)) continue; // avoid duplicating local fleet in active encounter
                 if (mi != null && (mi.fleet == null || !mi.fleet.isAlive() || mi.fleet.isDespawning()
                         || mi.fleet.getContainingLocation() != here)) {
                     removeMirror(mi);
@@ -537,10 +654,32 @@ public final class NpcMirrorController {
             removeAllMirrors();
         }
 
+        String hereRegId = (hereId != null && !hereId.isEmpty())
+                ? CustomEntitySyncController.regionIdForSnapshot(hereId) : "";
+        int expectedEpoch = (hereRegId != null && !hereRegId.isEmpty()) ? session.getRegionEpoch(hereRegId) : 0;
+        boolean readyNow = false;
+        if (covered && here != null && !hereId.isEmpty() && !rl.acceptAnySeq
+                && isSnapshotEpochCurrent(rl.epoch, expectedEpoch)) {
+            Set<String> resolvedIds = new HashSet<String>();
+            for (String id : rl.latest.keySet()) {
+                String key = hereId + "/" + id;
+                Mirror mi = mirrors.get(key);
+                if ((mi != null && (mi.appliedRoster != null || inBattle(mi)))
+                        || spawnFailedAt.containsKey(key)) {
+                    resolvedIds.add(id);
+                }
+            }
+            readyNow = isNpcSetReady(true, rl.latest.keySet(), resolvedIds, keptActiveLocalIds);
+        }
+        npcReadyLocId = readyNow ? hereId : "";
+        updateContinuityLatch(hereId, expectedEpoch, readyNow);
+
         officerSendQuestFleets(session, here, hereId);
 
         String summary = (here == null ? "?" : locationName(here)) + ": " + hidden + " local NPC fleets hidden, "
-                + keptQuests + " local quest fleets kept, " + shown + " Commander NPC fleets shown"
+                + keptQuests + " local quest fleets kept"
+                + (keptActive > 0 ? ", " + keptActive + " active-encounter local fleets kept" : "")
+                + ", " + shown + " Commander NPC fleets shown"
                 + (covered ? "" : " (waiting for the Commander's NPC update for this location)");
         if (!summary.equals(lastOfficerSummary)) {
             lastOfficerSummary = summary;
@@ -555,6 +694,51 @@ public final class NpcMirrorController {
             return mi.fleet.getBattle() != null;
         } catch (RuntimeException e) {
             return false;
+        }
+    }
+
+    /**
+     * True while a local NPC fleet is actively engaged in a battle or is the target of the
+     * currently open interaction dialog (pre-battle/encounter screen). Uses public API only.
+     */
+    static boolean isInActiveBattleOrEncounter(SectorAPI sector, CampaignFleetAPI f) {
+        if (f == null) return false;
+        try {
+            if (f.getBattle() != null) return true;
+        } catch (RuntimeException ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 battle probe is best-effort; a failure continues with the encounter check
+        if (sector == null) return false;
+        try {
+            CampaignUIAPI ui = sector.getCampaignUI();
+            if (ui == null) return false;
+            InteractionDialogAPI dlg = ui.getCurrentInteractionDialog();
+            if (dlg == null) return false;
+            SectorEntityToken target = dlg.getInteractionTarget();
+            if (target == f) return true;
+            if (target instanceof CampaignFleetAPI) {
+                String tid = target.getId();
+                String fid = f.getId();
+                if (tid != null && !tid.isEmpty() && tid.equals(fid)) return true;
+            }
+        } catch (RuntimeException ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 encounter-target probe is best-effort; a failure returns false
+        return false;
+    }
+
+    private void recordActiveEncounterSkip(CampaignFleetAPI f, Set<String> keptActiveLocalIds) {
+        String fid = "";
+        try {
+            String raw = f.getId();
+            if (raw != null) fid = raw;
+        } catch (RuntimeException ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 fleet id read is best-effort for a skip log key
+        String key = !fid.isEmpty() ? fid : ("fleet@" + System.identityHashCode(f));
+        if (!fid.isEmpty()) keptActiveLocalIds.add(fid);
+        else keptActiveLocalIds.add(key);
+        if (activeEncounterSkipLoggedIds.add(key)) {
+            String name = "?";
+            boolean inLocalBattle = false;
+            try { if (f.getName() != null) name = f.getName(); } catch (RuntimeException ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 fleet name read is best-effort for a skip log line
+            try { inLocalBattle = f.getBattle() != null; } catch (RuntimeException ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 battle probe is best-effort for a skip log line
+            log.info("Multiplayer: NPC mirroring (Officer) - skipped hiding local fleet in active battle/encounter | fleet="
+                    + name + " id=" + fid + " inBattle=" + inLocalBattle);
         }
     }
 
@@ -590,7 +774,7 @@ public final class NpcMirrorController {
             String name = roster == null || roster.name.isEmpty() ? "Fleet" : roster.name;
             CampaignFleetAPI m = Global.getFactory().createEmptyFleet(faction, name, true);
             List<String> hulls = roster == null ? new ArrayList<String>() : roster.hulls;
-            addHulls(m, hulls, roster == null ? null : roster.variants, roster == null ? -1 : roster.flagship);
+            boolean realRoster = addHulls(m, hulls, roster == null ? null : roster.variants, roster == null ? -1 : roster.flagship);
 
             SectorEntityToken anchor = pickAnchor(sector, loc);
             if (anchor != null) loc.spawnFleet(anchor, 0f, 0f, m);
@@ -603,6 +787,7 @@ public final class NpcMirrorController {
             Mirror mi = new Mirror(id, locId);
             mi.fleet = m;
             mi.appliedRoster = roster == null ? null : roster.signature();
+            mi.hasRealRoster = roster != null && realRoster;
             return mi;
         } catch (RuntimeException e) {
             log.warn("Multiplayer: could not show a " + (questMirror ? "partner mission" : "Commander") + " NPC fleet", e);
@@ -810,6 +995,7 @@ public final class NpcMirrorController {
             return;
         }
         mi.appliedRoster = sig;
+        mi.hasRealRoster = false;
         try {
             if (roster.faction != null && !roster.faction.isEmpty() && factionKnown(roster.faction)) {
                 mi.fleet.setFaction(roster.faction, true);
@@ -819,14 +1005,16 @@ public final class NpcMirrorController {
             for (FleetMemberAPI old : new ArrayList<FleetMemberAPI>(fd.getMembersListCopy())) {
                 fd.removeFleetMember(old);
             }
-            addHulls(mi.fleet, roster.hulls, roster.variants, roster.flagship);
+            boolean realRoster = addHulls(mi.fleet, roster.hulls, roster.variants, roster.flagship);
             configureMirror(mi.fleet, mi.id);
+            mi.hasRealRoster = realRoster;
         } catch (RuntimeException e) {
             log.warn("Multiplayer: could not update a Commander NPC fleet's ships", e);
         }
     }
 
-    private static void addHulls(CampaignFleetAPI f, List<String> hulls, List<String> variants, int flagship) {
+    /** Returns true if at least one real ship from {@code hulls} was created, false if placeholder fallback was used. */
+    private static boolean addHulls(CampaignFleetAPI f, List<String> hulls, List<String> variants, int flagship) {
         SettingsAPI settings = Global.getSettings();
         FleetDataAPI fd = f.getFleetData();
         List<FleetMemberAPI> created = new ArrayList<FleetMemberAPI>();
@@ -839,7 +1027,8 @@ public final class NpcMirrorController {
             if (i == flagship) flagIndex = created.size();
             created.add(m);
         }
-        if (created.isEmpty()) {
+        boolean realShips = !created.isEmpty();
+        if (!realShips) {
             FleetMemberAPI m = createMember(settings, MultiplayerProtocol.PLACEHOLDER_HULL);
             if (m != null) created.add(m);
         }
@@ -854,6 +1043,7 @@ public final class NpcMirrorController {
         fd.setSyncNeeded();
         fd.syncIfNeeded();
         f.forceSync();
+        return realShips;
     }
 
     private static FleetMemberAPI createMember(SettingsAPI settings, String hullId) {
@@ -1181,63 +1371,114 @@ public final class NpcMirrorController {
     // ====================================================================== lifecycle
 
 
-    /** 0.7.4: Pure-Java continuity plan when taking over region authority from mirroring. */
+    /** Pure-Java continuity plan when taking over region authority from mirroring. */
     public static final class HandoffPromotionPlan {
         public final Set<String> promoteMirrors;
+        public final Set<String> skippedPlaceholderMirrors;
         public final Set<String> retireHiddenLocals;
+        public final Set<String> restoreHiddenLocals;
 
         public HandoffPromotionPlan(Set<String> promoteMirrors, Set<String> retireHiddenLocals) {
+            this(promoteMirrors, new java.util.LinkedHashSet<String>(), retireHiddenLocals, new java.util.LinkedHashSet<String>());
+        }
+
+        public HandoffPromotionPlan(Set<String> promoteMirrors, Set<String> skippedPlaceholderMirrors,
+                                    Set<String> retireHiddenLocals, Set<String> restoreHiddenLocals) {
             this.promoteMirrors = promoteMirrors;
+            this.skippedPlaceholderMirrors = skippedPlaceholderMirrors;
             this.retireHiddenLocals = retireHiddenLocals;
+            this.restoreHiddenLocals = restoreHiddenLocals;
         }
     }
 
-    /** Pure: promotes all live mirrored fleets in the handed-off region and retires stale hidden local fleets. */
+    /** Pure (0.7.4 contract): continuous handoff promotes all live mirrors and retires stale hidden locals. */
     public static HandoffPromotionPlan planHandoffPromotion(Set<String> liveMirrorIds, Set<String> hiddenLocalIds) {
-        Set<String> promote = new java.util.LinkedHashSet<String>();
-        Set<String> retire = new java.util.LinkedHashSet<String>();
-        if (liveMirrorIds != null) {
-            for (String id : liveMirrorIds) {
-                if (id != null && !id.isEmpty()) promote.add(id);
-            }
-        }
-        if (hiddenLocalIds != null) {
-            for (String id : hiddenLocalIds) {
-                if (id != null && !id.isEmpty() && !promote.contains(id)) retire.add(id);
-            }
-        }
-        return new HandoffPromotionPlan(promote, retire);
+        return planHandoffPromotion(liveMirrorIds, liveMirrorIds, hiddenLocalIds, true);
     }
 
     /**
-     * 0.7.4: Continuity on region authority handoff — promotes live mirrored NPC fleets in place
-     * (keeping exact position, velocity, facing, and ship roster) and retires old hidden local NPCs
-     * so Corvus NPCs never teleport or swap to an unrelated fleet set.
+     * Pure: promotes only live mirrors with a real applied roster (never placeholders).
+     * - When {@code continuous} is true (incoming set is the live continuation of this world), retires
+     *   stale hidden local fleets in the handed-off location (if any mirror was promoted or the live set
+     *   is empty with no skipped placeholders), EXCEPT any local whose matching mirror was a skipped placeholder.
+     * - When {@code continuous} is false (fallback takeover without full sync), retires only hidden locals
+     *   directly replaced by a promoted mirror and restores all unmatched locals.
+     */
+    public static HandoffPromotionPlan planHandoffPromotion(Set<String> liveMirrorIds,
+                                                            Set<String> rosteredMirrorIds,
+                                                            Set<String> hiddenLocalIds,
+                                                            boolean continuous) {
+        Set<String> promote = new java.util.LinkedHashSet<String>();
+        Set<String> skippedPlaceholders = new java.util.LinkedHashSet<String>();
+        Set<String> retire = new java.util.LinkedHashSet<String>();
+        Set<String> restore = new java.util.LinkedHashSet<String>();
+        boolean hadLiveMirrors = false;
+        if (liveMirrorIds != null) {
+            for (String id : liveMirrorIds) {
+                if (id == null || id.isEmpty()) continue;
+                hadLiveMirrors = true;
+                if (rosteredMirrorIds != null && rosteredMirrorIds.contains(id)) {
+                    promote.add(id);
+                } else {
+                    skippedPlaceholders.add(id);
+                }
+            }
+        }
+        boolean retireAllUnmatched = continuous && (!promote.isEmpty() || (!hadLiveMirrors && skippedPlaceholders.isEmpty()));
+        if (hiddenLocalIds != null) {
+            for (String id : hiddenLocalIds) {
+                if (id == null || id.isEmpty()) continue;
+                if (skippedPlaceholders.contains(id)) {
+                    restore.add(id);
+                } else if (promote.contains(id) || retireAllUnmatched) {
+                    retire.add(id);
+                } else {
+                    restore.add(id);
+                }
+            }
+        }
+        return new HandoffPromotionPlan(promote, skippedPlaceholders, retire, restore);
+    }
+
+    /**
+     * Continuity on region authority handoff — promotes only live mirrored NPC fleets with a real
+     * applied roster (never placeholders). When this client already held the current authority's
+     * complete NPC set (continuous handoff), stale/destroyed hidden local fleets in this location are
+     * retired (except any local whose mirror was a skipped placeholder). On a non-continuous fallback
+     * takeover, only directly replaced hidden locals are retired and unmatched locals are restored.
      */
     private void promoteMirrorsForHandoff(SectorAPI sector, String hereId) {
+        boolean continuous = isLocationContinuous(hereId) || isLocationNpcReady(hereId);
         int promoted = 0;
+        int skippedPlaceholders = 0;
         int retired = 0;
+        int restoredHere = 0;
         List<Mirror> promotedMirrors = new ArrayList<Mirror>();
+        Set<String> promotedIds = new HashSet<String>();
+        Set<String> skippedPlaceholderIds = new HashSet<String>();
         try {
             for (Mirror mi : new ArrayList<Mirror>(mirrors.values())) {
                 if (mi == null || mi.fleet == null) continue;
                 CampaignFleetAPI f = mi.fleet;
-                if (hereId != null && !hereId.isEmpty() && hereId.equals(mi.loc)
-                        && f.isAlive() && !f.isDespawning() && f.getContainingLocation() != null) {
+                boolean inHere = hereId != null && !hereId.isEmpty() && hereId.equals(mi.loc);
+                if (inHere && isPromotableMirror(mi)) {
                     f.getMemoryWithoutUpdate().unset(MIRROR_FLAG);
                     f.setDoNotAdvanceAI(Boolean.FALSE);
                     f.setNoAutoDespawn(Boolean.FALSE);
                     promotedMirrors.add(mi);
+                    if (mi.id != null && !mi.id.isEmpty()) promotedIds.add(mi.id);
                     promoted++;
                 } else {
+                    if (inHere && f.isAlive() && !f.isDespawning() && (!mi.hasRealRoster || mi.appliedRoster == null)) {
+                        skippedPlaceholders++;
+                        if (mi.id != null && !mi.id.isEmpty()) skippedPlaceholderIds.add(mi.id);
+                    }
                     removeMirror(mi);
                 }
             }
+            boolean retireAllUnmatched = continuous && (promoted > 0 || skippedPlaceholders == 0);
             if (sector != null) {
-                List<LocationAPI> locs = new ArrayList<LocationAPI>();
-                if (sector.getHyperspace() != null) locs.add(sector.getHyperspace());
-                if (sector.getStarSystems() != null) locs.addAll(sector.getStarSystems());
-                for (LocationAPI loc : locs) {
+                for (LocationAPI loc : allLocations(sector)) {
                     if (loc == null) continue;
                     String lid = LocalFleetState.locationId(loc);
                     boolean isHere = hereId != null && hereId.equals(lid);
@@ -1246,15 +1487,18 @@ public final class NpcMirrorController {
                         MemoryAPI mem = f.getMemoryWithoutUpdate();
                         if (mem == null) continue;
                         if (mem.contains(HIDDEN_FLAG)) {
-                            if (isHere && promoted > 0) {
-                                // Retire stale hidden local fleet so promoted mirrors stay continuous without duplicates.
+                            String fid = f.getId();
+                            boolean keepForSkippedPlaceholder = isHere && fid != null && skippedPlaceholderIds.contains(fid);
+                            boolean directlyReplaced = isHere && fid != null && promotedIds.contains(fid);
+                            if (isHere && !keepForSkippedPlaceholder && (directlyReplaced || retireAllUnmatched)) {
                                 mem.unset(HIDDEN_FLAG);
+                                mem.unset(PREV_HIDDEN);
+                                mem.unset(PREV_NO_AI);
                                 loc.removeEntity(f);
                                 retired++;
                             } else {
-                                mem.unset(HIDDEN_FLAG);
-                                f.setHidden(false);
-                                f.setDoNotAdvanceAI(Boolean.FALSE);
+                                unhide(f);
+                                if (isHere) restoredHere++;
                             }
                         } else if (mem.contains(MIRROR_FLAG)) {
                             mem.unset(MIRROR_FLAG);
@@ -1266,7 +1510,7 @@ public final class NpcMirrorController {
         } catch (RuntimeException e) {
             log.warn("Multiplayer: mirror promotion error during handoff", e);
         }
-        // Restore canonical IDs after retiring stale local copies, so dialogue holds and later
+        // Restore canonical IDs after retiring replaced local copies, so dialogue holds and later
         // snapshots continue to identify the same NPC fleet across repeated handoffs.
         for (Mirror mi : promotedMirrors) {
             try {
@@ -1288,12 +1532,19 @@ public final class NpcMirrorController {
         }
         mirrors.clear();
         received.clear();
+        npcEpochTracker = new RegionAuthorityModel.EpochTracker();
         spawnFailedAt.clear();
+        activeEncounterSkipLoggedIds.clear();
         officerActive = false;
+        clearContinuityLatch();
         lastOfficerSummary = null;
-        if (promoted > 0 || retired > 0) {
-            log.info("Multiplayer: promoted " + promoted + " mirrored NPC fleet(s) on region handoff (retired "
-                    + retired + " stale local fleet(s))");
+        if (promoted > 0 || retired > 0 || skippedPlaceholders > 0 || restoredHere > 0) {
+            log.info("Multiplayer: region handoff promotion (loc=" + (hereId == null ? "" : hereId)
+                    + ", continuous=" + continuous
+                    + "): promoted=" + promoted
+                    + ", skippedPlaceholders=" + skippedPlaceholders
+                    + ", retiredLocals=" + retired
+                    + ", restoredLocals=" + restoredHere);
         }
     }
 
@@ -1301,8 +1552,12 @@ public final class NpcMirrorController {
         int[] r = sweepAll(sector);
         mirrors.clear();
         received.clear();
+        npcEpochTracker = new RegionAuthorityModel.EpochTracker();
         spawnFailedAt.clear();
+        activeEncounterSkipLoggedIds.clear();
         officerActive = false;
+        npcReadyLocId = "";
+        clearContinuityLatch();
         if (r[0] > 0 || r[1] > 0 || lastOfficerSummary != null) {
             log.info("Multiplayer: NPC mirroring stopped (" + why + "): removed " + r[0]
                     + " shown Commander NPC fleets, restored " + r[1] + " local NPC fleets");
@@ -1392,12 +1647,18 @@ public final class NpcMirrorController {
      */
     private void updateLocalNpcDialogueHold(SectorAPI sector, MultiplayerSession session) {
         if (sector == null || session == null || !session.isLinked()) return;
+        if (session.isLocalSpectator()) {
+            localDialogPinPos = null;
+            localHeldNpcId = "";
+            return;
+        }
         String curId = "";
         boolean inFleetDialog = false;
         try {
             com.fs.starfarer.api.campaign.CampaignUIAPI ui = sector.getCampaignUI();
             com.fs.starfarer.api.campaign.InteractionDialogAPI dlg = ui == null ? null : ui.getCurrentInteractionDialog();
-            if (dlg != null && dlg.getInteractionTarget() instanceof CampaignFleetAPI) {
+            if (dlg != null && !SpaceEntitiesSyncController.isMirroredDialog(dlg)
+                    && dlg.getInteractionTarget() instanceof CampaignFleetAPI) {
                 CampaignFleetAPI target = (CampaignFleetAPI) dlg.getInteractionTarget();
                 CampaignFleetAPI me = sector.getPlayerFleet();
                 if (target != me) {
@@ -1597,12 +1858,16 @@ public final class NpcMirrorController {
     public void resetAll() {
         mirrors.clear();
         received.clear();
+        npcEpochTracker = new RegionAuthorityModel.EpochTracker();
         spawnFailedAt.clear();
+        activeEncounterSkipLoggedIds.clear();
         questMirrors.clear();
         receivedQuests.clear();
         questSpawnFailedAt.clear();
         resetOfficerQuestSender();
         officerActive = false;
+        npcReadyLocId = "";
+        clearContinuityLatch();
         saving = false;
         lastOfficerSummary = null;
         resetCommander();

@@ -24,6 +24,19 @@ public final class MultiplayerNetworkServer {
             new java.util.concurrent.ConcurrentLinkedQueue<MultiplayerTransport>();
     private final java.util.concurrent.CountDownLatch bound = new java.util.concurrent.CountDownLatch(1);
     private volatile int rejectedExtra = 0;
+    public static final int MAX_PENDING_OVERFLOW = 4;
+    private volatile boolean pendingHandshakesEnabled = false;
+    private final java.util.Set<MultiplayerTransport> overflowPeers =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<MultiplayerTransport, Boolean>());
+
+    /** Lets a small, bounded number of extra sockets handshake; the session enforces the actual player cap. */
+    public void setPendingHandshakesEnabled(boolean enabled) {
+        pendingHandshakesEnabled = enabled;
+    }
+
+    public boolean isOverflowPeer(MultiplayerTransport t) {
+        return t != null && overflowPeers.contains(t);
+    }
 
     public MultiplayerNetworkServer(int port) {
         this(port, 3);
@@ -74,7 +87,10 @@ public final class MultiplayerNetworkServer {
     private void pruneClosed() {
         for (Iterator<MultiplayerTransport> it = activePeers.iterator(); it.hasNext(); ) {
             MultiplayerTransport t = it.next();
-            if (t == null || !t.isOpen()) activePeers.remove(t);
+            if (t == null || !t.isOpen()) {
+                activePeers.remove(t);
+                if (t != null) overflowPeers.remove(t);
+            }
         }
     }
 
@@ -89,7 +105,10 @@ public final class MultiplayerNetworkServer {
     }
 
     public void removePeer(MultiplayerTransport t) {
-        if (t != null) activePeers.remove(t);
+        if (t != null) {
+            activePeers.remove(t);
+            overflowPeers.remove(t);
+        }
     }
 
     public int activePeerCount() {
@@ -118,12 +137,14 @@ public final class MultiplayerNetworkServer {
             }
             try {
                 pruneClosed();
-                if (activePeers.size() >= maxPeers) {
+                boolean overflow = activePeers.size() >= maxPeers;
+                if (overflow && (!pendingHandshakesEnabled || activePeers.size() >= maxPeers + MAX_PENDING_OVERFLOW)) {
                     reject(s, "full");
                     rejectedExtra++;
                     continue;
                 }
                 MultiplayerTransport t = new MultiplayerTransport(s);
+                if (overflow) overflowPeers.add(t);
                 activePeers.add(t);
                 accepted.add(t);
             } catch (IOException e) {
@@ -148,6 +169,7 @@ public final class MultiplayerNetworkServer {
     public synchronized void stop() {
         running = false;
         activePeers.clear();
+        overflowPeers.clear();
         ServerSocket ss = serverSocket;
         if (ss != null) {
             try { ss.close(); } catch (IOException ignored) {}

@@ -41,6 +41,7 @@ public final class LiveBattleDialogPlugin implements InteractionDialogPlugin {
     private final BattleCreationContext ctx;
     private final boolean pvp;
     private final CampaignFleetAPI foe; // nplayer-ok: the single temporary opponent fleet of this 1v1 live battle dialog
+    private final boolean spectatorObserver;
     private InteractionDialogAPI dialog;
     private boolean started = false;
     private boolean showingSummary = false;
@@ -115,10 +116,19 @@ public final class LiveBattleDialogPlugin implements InteractionDialogPlugin {
                 foeName, foeSurviving, foeDisabled, foeDestroyed);
     }
 
+    /** Pure: true when post-battle should dismiss immediately and return a read-only spectator to the campaign. */
+    public static boolean shouldDismissPostBattleDialogForSpectator(boolean rememberedObserver,
+                                                                    boolean controllerObserver,
+                                                                    boolean sessionSpectator) {
+        return rememberedObserver || controllerObserver || sessionSpectator;
+    }
+
     public LiveBattleDialogPlugin(BattleCreationContext ctx, boolean pvp, CampaignFleetAPI foe) {
         this.ctx = ctx;
         this.pvp = pvp;
         this.foe = foe;
+        this.spectatorObserver = LiveCombatController.get().isLocalSpectatorObserver()
+                || MultiplayerSession.get().isLocalSpectator();
     }
 
     public void init(InteractionDialogAPI dialog) {
@@ -147,6 +157,14 @@ public final class LiveBattleDialogPlugin implements InteractionDialogPlugin {
     public void advance(float amount) {}
 
     public void backFromEngagement(EngagementResultAPI battleResult) {
+        if (shouldDismissPostBattleDialogForSpectator(
+                spectatorObserver,
+                LiveCombatController.get().isLocalSpectatorObserver(),
+                MultiplayerSession.get().isLocalSpectator())) {
+            log.info("Multiplayer: spectator post-battle | returning to campaign; spectator dialog dismissed");
+            if (dialog != null) dialog.dismiss();
+            return;
+        }
         int crewLost = 0;
         try {
             crewLost = applyOwnLosses(battleResult);
@@ -203,6 +221,20 @@ public final class LiveBattleDialogPlugin implements InteractionDialogPlugin {
 
         boolean withdrewEarly = isEarlyCoopWithdrawal(pvp, coopOngoing, ownRetreated, foeSurviving);
         LiveCombatPlugin.flushFinalShipStatesIfActive();
+        com.makethefuture.multiplayer.net.CombatProtocol.Aftermath authAftermath = lc.getLastBattleAftermath();
+        boolean localIsSide0 = !pvp || lc.isAuthority();
+        BattleSummaryReconciler.ReconciledSummary reconciled = BattleSummaryReconciler.reconcileSummary(
+                authAftermath, localIsSide0, withdrewEarly, playerWon,
+                ownSurviving, ownRetreated, ownDisabled, ownDestroyed,
+                foeSurviving, foeDisabled, foeDestroyed);
+        playerWon = reconciled.playerWon;
+        ownSurviving = reconciled.ownSurviving;
+        ownRetreated = reconciled.ownRetreated;
+        ownDisabled = reconciled.ownDisabled;
+        ownDestroyed = reconciled.ownDestroyed;
+        foeSurviving = reconciled.foeSurviving;
+        foeDisabled = reconciled.foeDisabled;
+        foeDestroyed = reconciled.foeDestroyed;
         // Never mark an ongoing co-op battle as finished when a joiner withdraws early; only stop local silent timers.
         lc.markLocalBattleReturned(pvp || !withdrewEarly);
 
@@ -214,7 +246,13 @@ public final class LiveBattleDialogPlugin implements InteractionDialogPlugin {
 
         try {
             if (me != null && foe != null && dialog.getVisualPanel() != null) {
-                dialog.getVisualPanel().showFleetInfo("Your Fleet", me, foeName, foe);
+                com.fs.starfarer.api.campaign.FleetEncounterContextPlugin mirroredCtx =
+                        withdrewEarly ? null : BattleSummaryReconciler.buildMirroredEncounterContext(authAftermath, me, foe);
+                if (mirroredCtx != null) {
+                    dialog.getVisualPanel().showFleetInfo("Your Fleet", me, foeName, foe, mirroredCtx);
+                } else {
+                    dialog.getVisualPanel().showFleetInfo("Your Fleet", me, foeName, foe);
+                }
             }
         } catch (RuntimeException ignored) {}
         try {

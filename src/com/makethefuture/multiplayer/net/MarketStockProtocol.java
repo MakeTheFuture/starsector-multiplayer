@@ -12,6 +12,7 @@ import java.util.Set;
 public final class MarketStockProtocol {
     public static final String REQUEST = "MKT_STOCK_REQ";
     public static final String SNAPSHOT = "MKT_STOCK";
+    public static final String REJECT = "MKT_STOCK_REJECT";
     public static final int MAX_CHUNK_CHARS = 12000;
     public static final int MAX_CHUNKS = 128;
     public static final int MAX_ENTRIES = 8192;
@@ -22,7 +23,7 @@ public final class MarketStockProtocol {
     private MarketStockProtocol() {}
 
     public static boolean handles(String type) {
-        return REQUEST.equals(type) || SNAPSHOT.equals(type);
+        return REQUEST.equals(type) || SNAPSHOT.equals(type) || REJECT.equals(type);
     }
 
     public static boolean validId(String s) {
@@ -417,5 +418,45 @@ public final class MarketStockProtocol {
                     "invalid transaction ship");
             out.add(new MarketEconomyProtocol.ShipDelta(v, h));
         }
+    }
+
+    /** Host-to-guest rejection of a shared-market transaction so the guest rolls back its fleet. */
+    public static final class Reject {
+        public String marketId = "";
+        public String submarketId = "";
+        public long seq;
+        public String reason = "";
+    }
+
+    public static String sanitizeReason(String reason) {
+        if (reason == null) return "";
+        StringBuilder b = new StringBuilder(Math.min(reason.length(), 160));
+        for (int i = 0; i < reason.length() && b.length() < 160; i++) {
+            char c = reason.charAt(i);
+            if (!Character.isISOControl(c)) b.append(c);
+        }
+        return b.toString().trim();
+    }
+
+    public static MultiplayerMessage rejectMessage(String marketId, String submarketId, long seq, String reason) {
+        return new MultiplayerMessage(REJECT)
+                .put("origin", "host")
+                .put("mid", marketId == null ? "" : marketId)
+                .put("smid", submarketId == null ? "" : submarketId)
+                .put("seq", seq)
+                .put("reason", sanitizeReason(reason));
+    }
+
+    public static Reject parseReject(MultiplayerMessage m) {
+        require(m != null && REJECT.equals(m.type), "not a stock rejection");
+        require("host".equals(m.get("origin")), "rejection is not from Host");
+        Reject r = new Reject();
+        r.marketId = m.get("mid", "");
+        r.submarketId = m.get("smid", "");
+        require(validId(r.marketId) && validId(r.submarketId), "invalid rejection market");
+        r.seq = number(m.get("seq"), 1, Long.MAX_VALUE);
+        r.reason = m.get("reason", "");
+        require(text(r.reason, 200), "invalid rejection reason");
+        return r;
     }
 }

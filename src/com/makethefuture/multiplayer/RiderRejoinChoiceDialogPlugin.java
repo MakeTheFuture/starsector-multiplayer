@@ -63,6 +63,7 @@ public final class RiderRejoinChoiceDialogPlugin implements InteractionDialogPlu
     private volatile boolean importDone = false;
     private volatile boolean importOk = false;
     private volatile String importFleet = "";
+    private volatile MultiplayerHelperClient.SaveReadResult importRead = null;
 
     private final boolean afterDecline;
 
@@ -256,12 +257,16 @@ public final class RiderRejoinChoiceDialogPlugin implements InteractionDialogPlu
         importDone = false;
         importOk = false;
         importFleet = "";
+        importRead = new MultiplayerHelperClient.SaveReadResult(importSaveName, "", "");
         if (dialog != null) {
             dialog.getTextPanel().addParagraph("Reading " + importSaveName + "...");
         }
         log.info("Multiplayer: rider rejoin import reading save '" + importSaveName + "'");
         try {
-            MultiplayerHelperClient.readSaveFleet(importSaveName, new MultiplayerHelperClient.FleetCallback() {
+            MultiplayerHelperClient.readSaveFleet(importSaveName, new MultiplayerHelperClient.SaveFleetCallback() {
+                public void details(MultiplayerHelperClient.SaveReadResult result) {
+                    importRead = result;
+                }
                 public void done(boolean ok, boolean found, String fleet) {
                     importOk = ok && found;
                     importFleet = fleet == null ? "" : fleet;
@@ -269,6 +274,7 @@ public final class RiderRejoinChoiceDialogPlugin implements InteractionDialogPlu
                 }
             });
         } catch (RuntimeException e) {
+            importRead = new MultiplayerHelperClient.SaveReadResult(importSaveName, "", "could not start reading the save: " + e.toString());
             importDone = true;
         }
     }
@@ -285,7 +291,12 @@ public final class RiderRejoinChoiceDialogPlugin implements InteractionDialogPlu
             openImportShipPicker(fleet);
             return;
         }
-        log.info("Multiplayer: rider rejoin import could not read ships from save '" + importSaveName + "'");
+        MultiplayerHelperClient.SaveReadResult read = importRead;
+        if (read == null) read = new MultiplayerHelperClient.SaveReadResult(importSaveName, "", "");
+        String reason = read.reason;
+        if (reason.isEmpty()) reason = importOk ? "saved fleet contains no ships"
+                : "Multiplayer Helper did not return the saved fleet";
+        log.warn("Multiplayer: rider rejoin import could not read ships | " + read.logFields(reason));
         importSaveName = "";
         importDone = false;
         if (dialog != null) {

@@ -10,6 +10,39 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// Maximum number of host-configured cosmetic mod exemptions accepted or advertised.
+pub const MAX_COSMETIC_MODS: usize = 64;
+/// Maximum character length of a single cosmetic mod ID.
+pub const MAX_COSMETIC_MOD_ID_LEN: usize = 128;
+
+/// Returns true when `s` is a valid, non-core mod ID allowed in `cosmeticMods`.
+/// `multiplayer` can never be exempted.
+pub fn is_valid_cosmetic_mod_id(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() || t.len() > MAX_COSMETIC_MOD_ID_LEN {
+        return false;
+    }
+    if t.eq_ignore_ascii_case("multiplayer") {
+        return false;
+    }
+    !t.chars().any(|c| c.is_control() || matches!(c, '@' | ';' | ',' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+}
+
+/// Normalizes, deduplicates, sorts, and bounds a list of cosmetic mod IDs.
+/// Always strips `multiplayer` and invalid entries.
+pub fn normalize_cosmetic_mods(list: &[String]) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    for raw in list {
+        if is_valid_cosmetic_mod_id(raw) {
+            set.insert(raw.trim().to_ascii_lowercase());
+            if set.len() >= MAX_COSMETIC_MODS {
+                break;
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
 /// One side's enabled mods and versions. None means "not known".
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -20,6 +53,10 @@ pub struct ModProfile {
     pub game_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mod_version: Option<String>,
+    /// Host-configured look-only mod IDs that may differ between Host and Guests.
+    /// Only the Host's list is ever applied; a Guest's list is ignored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cosmetic_mods: Vec<String>,
 }
 
 fn clean(v: Option<String>) -> Option<String> {
@@ -41,7 +78,15 @@ impl ModProfile {
             }),
             game_version: clean(game_version),
             mod_version: clean(mod_version),
+            cosmetic_mods: Vec::new(),
         }
+    }
+
+    pub fn with_cosmetic_mods(mut self, cosmetic_mods: Option<Vec<String>>) -> Self {
+        self.cosmetic_mods = cosmetic_mods
+            .map(|l| normalize_cosmetic_mods(&l))
+            .unwrap_or_default();
+        self
     }
 
     /// Fills unknown fields from the Starsector install next to saves_dir.
@@ -170,9 +215,16 @@ fn mod_map(list: &[String]) -> std::collections::BTreeMap<String, String> {
 /// * Game version and Multiplayer version: must match when both sides know them.
 /// * If neither side knows anything, there is no mismatch.
 pub fn profiles_differ(host: &ModProfile, client: &ModProfile) -> bool {
+    // Only the host's cosmetic_mods list counts; client.cosmetic_mods is intentionally ignored.
+    let exempt: std::collections::BTreeSet<String> =
+        normalize_cosmetic_mods(&host.cosmetic_mods).into_iter().collect();
     if let (Some(h), Some(c)) = (&host.enabled_mods, &client.enabled_mods) {
-        let hm = mod_map(h);
-        let cm = mod_map(c);
+        let mut hm = mod_map(h);
+        let mut cm = mod_map(c);
+        for id in &exempt {
+            hm.remove(id);
+            cm.remove(id);
+        }
         if hm.len() != cm.len() {
             return true;
         }
@@ -188,6 +240,31 @@ pub fn profiles_differ(host: &ModProfile, client: &ModProfile) -> bool {
     differs(&host.game_version, &client.game_version) || differs(&host.mod_version, &client.mod_version)
 }
 
+/// Returns compact descriptions of mod differences that were allowed by the host's `cosmetic_mods`.
+pub fn exempted_differences(host: &ModProfile, client: &ModProfile) -> Vec<String> {
+    let exempt = normalize_cosmetic_mods(&host.cosmetic_mods);
+    if exempt.is_empty() {
+        return Vec::new();
+    }
+    let (Some(h), Some(c)) = (&host.enabled_mods, &client.enabled_mods) else {
+        return Vec::new();
+    };
+    let hm = mod_map(h);
+    let cm = mod_map(c);
+    let mut out = Vec::new();
+    for id in &exempt {
+        match (hm.get(id), cm.get(id)) {
+            (None, Some(_)) => out.push(format!("{id} (guest extra)")),
+            (Some(_), None) => out.push(format!("{id} (guest missing)")),
+            (Some(hv), Some(cv)) if !hv.is_empty() && !cv.is_empty() && hv != cv => {
+                out.push(format!("{id} (host={hv} guest={cv})"))
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Details of a refused join, kept for /status.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -198,6 +275,8 @@ pub struct MismatchInfo {
     pub client_game_version: Option<String>,
     pub host_mod_version: Option<String>,
     pub client_mod_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_cosmetic_mods: Vec<String>,
 }
 
 impl MismatchInfo {
@@ -209,6 +288,7 @@ impl MismatchInfo {
             client_game_version: client.game_version.clone(),
             host_mod_version: host.mod_version.clone(),
             client_mod_version: client.mod_version.clone(),
+            host_cosmetic_mods: normalize_cosmetic_mods(&host.cosmetic_mods),
         }
     }
 }
@@ -222,10 +302,12 @@ pub fn describe_mismatch(host: &ModProfile, client: &ModProfile) -> String {
             None => (m.trim().to_ascii_lowercase(), None),
         }
     }
+    let exempt: std::collections::BTreeSet<String> =
+        normalize_cosmetic_mods(&host.cosmetic_mods).into_iter().collect();
     let mut parts = Vec::new();
     if let (Some(h), Some(c)) = (&host.enabled_mods, &client.enabled_mods) {
-        let hm: Vec<_> = h.iter().map(|m| split(m)).collect();
-        let cm: Vec<_> = c.iter().map(|m| split(m)).collect();
+        let hm: Vec<_> = h.iter().map(|m| split(m)).filter(|(id, _)| !exempt.contains(id)).collect();
+        let cm: Vec<_> = c.iter().map(|m| split(m)).filter(|(id, _)| !exempt.contains(id)).collect();
         let missing: Vec<String> = hm.iter().filter(|(id, _)| !cm.iter().any(|(c, _)| c == id)).map(|(id, _)| id.clone()).collect();
         let extra: Vec<String> = cm.iter().filter(|(id, _)| !hm.iter().any(|(h, _)| h == id)).map(|(id, _)| id.clone()).collect();
         let mut versions = Vec::new();
@@ -351,4 +433,64 @@ mod tests {
         assert!(install_roots_from_exe(Path::new("/nonexistent/elsewhere/multiplayer-helper")).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn host_cosmetic_mods_allow_missing_extra_and_different_version() {
+        let host = p(&["multiplayer@1.1.0"], "0.98.5a-RC10", "1.1.0")
+            .with_cosmetic_mods(Some(vec!["larger_zoom_out".into()]));
+        let guest_extra = p(&["multiplayer@1.1.0", "larger_zoom_out@1.0.0"], "0.98.5a-RC10", "1.1.0");
+        assert!(!profiles_differ(&host, &guest_extra));
+        assert_eq!(exempted_differences(&host, &guest_extra), vec!["larger_zoom_out (guest extra)"]);
+
+        let host_with_zoom = p(&["multiplayer@1.1.0", "larger_zoom_out@1.0.0"], "0.98.5a-RC10", "1.1.0")
+            .with_cosmetic_mods(Some(vec!["larger_zoom_out".into()]));
+        let guest_missing = p(&["multiplayer@1.1.0"], "0.98.5a-RC10", "1.1.0");
+        assert!(!profiles_differ(&host_with_zoom, &guest_missing));
+        assert_eq!(exempted_differences(&host_with_zoom, &guest_missing), vec!["larger_zoom_out (guest missing)"]);
+
+        let guest_diff_ver = p(&["multiplayer@1.1.0", "larger_zoom_out@2.0.0"], "0.98.5a-RC10", "1.1.0");
+        assert!(!profiles_differ(&host_with_zoom, &guest_diff_ver));
+        assert_eq!(exempted_differences(&host_with_zoom, &guest_diff_ver), vec!["larger_zoom_out (host=1.0.0 guest=2.0.0)"]);
+
+        // Non-exempt mod still rejected and reported accurately.
+        let guest_extra_non_exempt = p(&["multiplayer@1.1.0", "larger_zoom_out@1.0.0", "nexerelin@0.11"], "0.98.5a-RC10", "1.1.0");
+        assert!(profiles_differ(&host, &guest_extra_non_exempt));
+        let desc = describe_mismatch(&host, &guest_extra_non_exempt);
+        assert!(desc.contains("nexerelin") && !desc.contains("larger_zoom_out"), "desc={desc}");
+    }
+
+    #[test]
+    fn guest_cannot_exempt_its_own_mods() {
+        let host = p(&["multiplayer@1.1.0"], "0.98.5a-RC10", "1.1.0");
+        let rogue_guest = p(&["multiplayer@1.1.0", "larger_zoom_out@1.0.0"], "0.98.5a-RC10", "1.1.0")
+            .with_cosmetic_mods(Some(vec!["larger_zoom_out".into()]));
+        assert!(profiles_differ(&host, &rogue_guest));
+        assert!(exempted_differences(&host, &rogue_guest).is_empty());
+    }
+
+    #[test]
+    fn multiplayer_and_versions_cannot_be_exempted() {
+        let host = p(&["multiplayer@1.1.0"], "0.98.5a-RC10", "1.1.0")
+            .with_cosmetic_mods(Some(vec!["multiplayer".into(), "MULTIPLAYER".into(), "larger_zoom_out".into()]));
+        assert_eq!(host.cosmetic_mods, vec!["larger_zoom_out"]);
+        assert!(profiles_differ(&host, &p(&["multiplayer@1.0.0"], "0.98.5a-RC10", "1.1.0")));
+        assert!(profiles_differ(&host, &p(&["multiplayer@1.1.0"], "0.98.5a-RC8", "1.1.0")));
+        assert!(profiles_differ(&host, &p(&["multiplayer@1.1.0"], "0.98.5a-RC10", "1.0.0")));
+    }
+
+    #[test]
+    fn cosmetic_mods_are_validated_and_bounded() {
+        let mut raw: Vec<String> = (0..100).map(|i| format!("mod_{i:03}")).collect();
+        raw.push("bad@ver".into());
+        raw.push("bad;semi".into());
+        raw.push("bad,comma".into());
+        raw.push("bad\nctrl".into());
+        raw.push(" ".into());
+        raw.push("x".repeat(200));
+        raw.push("multiplayer".into());
+        let norm = normalize_cosmetic_mods(&raw);
+        assert_eq!(norm.len(), MAX_COSMETIC_MODS);
+        assert!(!norm.iter().any(|m| m.contains('@') || m.contains(';') || m == "multiplayer"));
+    }
 }
+

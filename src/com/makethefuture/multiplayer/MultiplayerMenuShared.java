@@ -415,11 +415,18 @@ public final class MultiplayerMenuShared {
         Map<String, LobbyMod> local = localLobbyMods(localMods);
         if (local.isEmpty()) return ModMatchState.UNKNOWN;
 
+        // Only the Host's cosmeticMods list counts; a Guest's own config is never consulted here.
+        java.util.Set<String> exempt = com.makethefuture.multiplayer.net.MultiplayerProtocol
+                .normalizeCosmeticMods(lobby.cosmeticMods);
         boolean unknownVersion = false;
-        if (!local.keySet().equals(host.keySet())) return ModMatchState.MISMATCH;
-        for (Map.Entry<String, LobbyMod> e : local.entrySet()) {
-            LobbyMod l = e.getValue();
-            LobbyMod h = host.get(e.getKey());
+        TreeSet<String> allKeys = new TreeSet<String>();
+        allKeys.addAll(local.keySet());
+        allKeys.addAll(host.keySet());
+        for (String key : allKeys) {
+            if (exempt.contains(key)) continue;
+            LobbyMod l = local.get(key);
+            LobbyMod h = host.get(key);
+            if (l == null || h == null) return ModMatchState.MISMATCH;
             if (l.conflicting || h.conflicting) return ModMatchState.MISMATCH;
             if (l.version == null && h.version == null) continue; // Both lists contain IDs only.
             if (l.version == null || h.version == null) {
@@ -479,7 +486,38 @@ public final class MultiplayerMenuShared {
         return m.version == null || m.version.isEmpty() ? "Enabled" : m.version;
     }
 
-    /** Builds plain-English mod diff rows (Mod, Yours, Host) for Compare Mods view. */
+    /** Suffix appended to a Compare Mods row name when the Host's cosmeticMods allows it to differ. */
+    static final String HOST_ALLOWED_SUFFIX = " (Allowed by host)";
+
+    /** Returns the normalized Host cosmeticMods list from a mismatch report or selected lobby. */
+    static java.util.Set<String> hostCosmeticMods(MultiplayerHelperClient.Lobby lobby,
+                                                  MultiplayerSession.ModMismatchReport report) {
+        if (report != null && report.hostCosmeticMods != null && !report.hostCosmeticMods.isEmpty()) {
+            return report.hostCosmeticMods;
+        }
+        if (lobby != null && lobby.cosmeticMods != null && !lobby.cosmeticMods.isEmpty()) {
+            return lobby.cosmeticMods;
+        }
+        return java.util.Collections.emptySet();
+    }
+
+    /** Formats the Host's allowed cosmetic mods list for Compare Mods display (empty string when none). */
+    static String formatAllowedCosmeticMods(java.util.Set<String> cosmeticMods) {
+        if (cosmeticMods == null || cosmeticMods.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String id : cosmeticMods) {
+            if (sb.length() > 0) sb.append(", ");
+            String name = resolveModDisplayName(id, null);
+            if (!name.isEmpty() && !name.equalsIgnoreCase(id)) {
+                sb.append(name).append(" (").append(id).append(")");
+            } else {
+                sb.append(id);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Builds plain-English mod diff rows (Mod, Yours, Host) for Compare Mods view (blocking diffs only). */
     static List<String[]> buildModDiffRows(MultiplayerHelperClient.Lobby lobby, MultiplayerSession.ModMismatchReport report) {
         return buildModComparisonRows(lobby, report, false);
     }
@@ -488,11 +526,16 @@ public final class MultiplayerMenuShared {
     static List<String[]> buildModComparisonRows(MultiplayerHelperClient.Lobby lobby, MultiplayerSession.ModMismatchReport report,
                                                  boolean includeMatching) {
         List<String[]> rows = new ArrayList<String[]>();
+        java.util.Set<String> exempt = hostCosmeticMods(lobby, report);
         if (report != null && report.rows != null && !report.rows.isEmpty()) {
             if (!reportHasHostMods(report)) return rows;
             for (com.makethefuture.multiplayer.net.MultiplayerProtocol.ModCompareRow r : report.rows) {
                 if (r == null) continue;
+                boolean isExempt = r.cosmeticExempt || exempt.contains(r.modId.toLowerCase(Locale.ROOT));
+                boolean differs = r.status != com.makethefuture.multiplayer.net.MultiplayerProtocol.ModRowStatus.MATCH;
+                if (!includeMatching && (!differs || isExempt)) continue;
                 String display = resolveModDisplayName(r.modId, null);
+                if (isExempt) display = display + HOST_ALLOWED_SUFFIX;
                 rows.add(new String[] {
                     display,
                     r.clientVersion != null && !r.clientVersion.isEmpty() ? r.clientVersion : "Missing",
@@ -511,14 +554,17 @@ public final class MultiplayerMenuShared {
         for (String key : all) {
             LobbyMod l = local.get(key);
             LobbyMod h = host.get(key);
+            boolean isExempt = exempt.contains(key);
             boolean differs = l == null || h == null || l.conflicting || h.conflicting;
             if (!differs) {
                 if (l.version == null && h.version == null) differs = false;
                 else differs = !sameVersion(l, h);
             }
-            if (differs || includeMatching) {
+            if (includeMatching || (differs && !isExempt)) {
                 String id = h != null ? h.id : l.id;
-                rows.add(new String[] { resolveModDisplayName(id, null), versionLabel(l, "Missing"), versionLabel(h, "Not used") });
+                String display = resolveModDisplayName(id, null);
+                if (isExempt) display = display + HOST_ALLOWED_SUFFIX;
+                rows.add(new String[] { display, versionLabel(l, "Missing"), versionLabel(h, "Not used") });
             }
         }
         return rows;

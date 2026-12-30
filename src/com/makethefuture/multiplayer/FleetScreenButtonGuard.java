@@ -36,7 +36,7 @@ import com.makethefuture.multiplayer.net.SharedFleetProtocol;
  * Calling public {@link ButtonAPI#setEnabled(boolean)} drives vanilla {@code E$Oo.renderImpl}'s
  * native disabled dimming without ever touching package-private {@code E$Oo} or forbidden reflection.
  */
-final class FleetScreenButtonGuard {
+public final class FleetScreenButtonGuard {
     private static final String ROW_CLASS = "com.fs.starfarer.coreui.E";
     static final String ACTION_MOTHBALL = "MOTHBALL";
     static final String ACTION_SCUTTLE = "SCUTTLE";
@@ -55,10 +55,11 @@ final class FleetScreenButtonGuard {
 
     void advance(SectorAPI sector, MultiplayerSession session, SharedFleetMirrorController mirror) {
         try {
-            boolean riderGuard = sector != null && session != null && mirror != null
-                    && mirror.sharedFleetActive(session) && !session.isHostSide()
-                    && RiderFleetController.get().isLocalRider() && fleetTabOpen(sector);
-            if (!riderGuard) {
+            boolean fleetOpen = sector != null && session != null && mirror != null
+                    && mirror.sharedFleetActive(session) && fleetTabOpen(sector);
+            boolean hostGuard = fleetOpen && session.isHostSide();
+            boolean riderGuard = fleetOpen && !session.isHostSide() && RiderFleetController.get().isLocalRider();
+            if (!hostGuard && !riderGuard) {
                 restoreAll();
                 return;
             }
@@ -81,10 +82,13 @@ final class FleetScreenButtonGuard {
                 Object comp = stack.pop();
                 if (comp == null || seen.containsKey(comp)) continue;
                 seen.put(comp, Boolean.TRUE);
-                if (ROW_CLASS.equals(comp.getClass().getName())) {
+                if (riderGuard && ROW_CLASS.equals(comp.getClass().getName())) {
                     present.put(comp, Boolean.TRUE);
                     applyToRow(comp, hostFlagId, riderShips);
                     continue;
+                }
+                if (GameDiscovery.isOfficerRow(comp.getClass())) {
+                    applyToOfficerRow(comp, hostGuard, riderGuard);
                 }
                 List<?> kids = children(comp);
                 if (kids != null) for (Object k : kids) if (k != null) stack.push(k);
@@ -125,6 +129,57 @@ final class FleetScreenButtonGuard {
                 MethodHandles.publicLookup().findVirtual(row.getClass(), "updateAllButtonStatus",
                         MethodType.methodType(void.class)).invoke(row);
             } catch (Throwable ignored) {}
+        }
+    }
+
+    /**
+     * Pure: returns true when the Dismiss button on an officer row (CaptainPickerDialog / floatnew)
+     * must be disabled — protects connected rider officers on Host and locked human captains on Guest.
+     */
+    public static boolean isDismissDisabledForOfficer(PersonAPI person, boolean isHostSide, boolean riderLocal) {
+        if (person == null) return false;
+        String id = "";
+        try { id = person.getId() == null ? "" : person.getId(); } catch (RuntimeException ignored) {}
+        if (isHostSide) {
+            return RiderOfficerController.isRiderOfficer(person)
+                    || RiderProtocol.isRiderOfficerIdentity(id, null);
+        }
+        if (riderLocal) {
+            if ("@player".equals(id)) return true;
+            try {
+                if (Global.getSettings() != null && com.fs.starfarer.api.util.Misc.isUnremovable(person)) return true;
+            } catch (Throwable ex) { DiagnosticLog.warn(FleetScreenButtonGuard.class, "checking officer dismissal protection; dismissal blocked", ex); return true; }
+            if (RiderOfficerController.isRiderOfficer(person) || RiderProtocol.isRiderOfficerIdentity(id, null)) {
+                String mine = SharedFleetMirrorController.localRiderOfficerId();
+                return mine.isEmpty() || !mine.equals(id);
+            }
+        }
+        return false;
+    }
+
+    private void applyToOfficerRow(Object officerRow, boolean isHostSide, boolean riderLocal) {
+        PersonAPI person = null;
+        try {
+            Class<?> odClass = Class.forName("com.fs.starfarer.rpg.OfficerData", false,
+                    officerRow.getClass().getClassLoader());
+            Object od = MethodHandles.publicLookup().findVirtual(officerRow.getClass(), "getOfficerData",
+                    MethodType.methodType(odClass)).invoke(officerRow);
+            if (od instanceof com.fs.starfarer.api.characters.OfficerDataAPI) {
+                person = ((com.fs.starfarer.api.characters.OfficerDataAPI) od).getPerson();
+            }
+        } catch (Throwable ex) { DiagnosticLog.warn(FleetScreenButtonGuard.class, "reading officer row", ex); }
+        if (person == null || !isDismissDisabledForOfficer(person, isHostSide, riderLocal)) return;
+        List<?> kids = children(officerRow);
+        if (kids == null) return;
+        for (Object k : kids) {
+            if (k instanceof ButtonAPI) {
+                ButtonAPI b = (ButtonAPI) k;
+                String txt = null;
+                try { txt = b.getText(); } catch (RuntimeException ignored) {}
+                if (txt != null && txt.trim().equalsIgnoreCase("Dismiss") && b.isEnabled()) {
+                    try { b.setEnabled(false); } catch (RuntimeException ignored) {}
+                }
+            }
         }
     }
 

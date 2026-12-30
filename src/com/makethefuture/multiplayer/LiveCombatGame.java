@@ -291,6 +291,7 @@ public final class LiveCombatGame {
     }
 
     private static boolean wasInBattle = false;
+    private static boolean wasInCombat = false;
     private static boolean announcedLiveCombat = false;
     private static boolean pendingPvpLaunch = false;
     private static boolean pendingJoinLaunch = false;
@@ -449,6 +450,20 @@ public final class LiveCombatGame {
         return isInitialDeploymentConfirmed(showingDialog, deployedFriendly);
     }
 
+    /**
+     * Pure: true only when an ENDED battle on the controller belongs to an earlier combat screen
+     * (so it is safe to clear before announcing a new battle), never when it is the battle this
+     * combat screen is still inside (whose remote CB_END or PvP concede has not finished exiting yet).
+     */
+    public static boolean shouldClearStaleEndedBattleInCombat(LiveCombatController.Phase phase,
+                                                              boolean combatOver,
+                                                              String controllerBattleId,
+                                                              String currentScreenBattleId) {
+        if (phase != LiveCombatController.Phase.ENDED || combatOver) return false;
+        if (controllerBattleId == null || controllerBattleId.isEmpty()) return true;
+        return currentScreenBattleId == null || !currentScreenBattleId.equals(controllerBattleId);
+    }
+
     static void ensureCoopBattleAnnouncedInCombat(MultiplayerSession session, LiveCombatController c,
                                                   com.fs.starfarer.api.combat.CombatEngineAPI engine) {
         if (session == null || !session.isLinked() || c == null || engine == null) return;
@@ -456,7 +471,8 @@ public final class LiveCombatGame {
         try {
             CampaignFleetAPI me = Global.getSector() == null ? null : Global.getSector().getPlayerFleet();
             if (me == null) return;
-            if (c.getPhase() == LiveCombatController.Phase.ENDED && !engine.isCombatOver()) {
+            if (shouldClearStaleEndedBattleInCombat(c.getPhase(), engine.isCombatOver(),
+                    c.getBattleId(), LiveCombatPlugin.currentScreenBattleId())) {
                 c.finishBattle();
             }
             BattleAPI battle = me.getBattle();
@@ -471,6 +487,7 @@ public final class LiveCombatGame {
                 String mid = enemyMarketId(battle, me);
                 if (c.announceCoopBattle(LocalFleetState.locationId(me.getContainingLocation()), enemy, activeEnemyFleetId, mid,
                         true, sender(), System.currentTimeMillis())) {
+                    LiveCombatPlugin.bindCurrentScreenBattleId(c.getBattleId());
                     log.info("Multiplayer: announced live co-op battle " + c.getBattleId() + " vs " + enemy
                             + " (eid=" + activeEnemyFleetId + ", mid=" + mid + ")");
                 }
@@ -545,6 +562,7 @@ public final class LiveCombatGame {
         if (session != null && session.isLinked()) {
             c.setLocalIdentity(session.localPeerId(), MultiplayerSession.localPlayerDisplayName());
         }
+        c.setLocalRiderMode(RiderFleetController.get().isLocalRider());
         LiveCombatController.Phase before = c.getPhase();
         long now = System.currentTimeMillis();
         for (MultiplayerMessage m : session.drainLiveCombatUpdates()) {
@@ -602,15 +620,6 @@ public final class LiveCombatGame {
             FactionRepSyncController.get().pollNow();
         }
 
-        // Clear a battle that got stuck, so later invites and challenges are not refused.
-        if (c.checkBattleWatchdog(inCombat, onCampaignMap, System.currentTimeMillis(), sender(), session.isLinked())) {
-            pendingPvpLaunch = false;
-            pendingJoinLaunch = false;
-            cleanupTempFleets();
-        }
-        if (!inCombat && onCampaignMap && !pendingPvpLaunch && !pendingJoinLaunch && System.currentTimeMillis() >= joinLaunchGraceUntilMs) {
-            PartnerFleetController.restorePartnerFleetsAfterBattle();
-        }
         if (battle != null && battle.isPlayerInvolved()) {
             try {
                 for (CampaignFleetAPI f : new ArrayList<CampaignFleetAPI>(battle.getPlayerSide())) {
@@ -621,6 +630,53 @@ public final class LiveCombatGame {
             } catch (RuntimeException ignored) {}
         }
         boolean fighting = battle != null && battle.isPlayerInvolved();
+        boolean showingCampaignDialog = false;
+        try {
+            showingCampaignDialog = sector.getCampaignUI() != null && sector.getCampaignUI().isShowingDialog();
+        } catch (RuntimeException ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 dialog probe is best-effort; a failure leaves showingCampaignDialog false
+        boolean battleDone = !fighting;
+        if (fighting) {
+            try { battleDone = battle.isDone(); } catch (RuntimeException ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 battle-done probe is best-effort; a failure keeps the previous battleDone value
+        }
+        boolean inPostBattleDialog = showingCampaignDialog && fighting && !battleDone;
+
+        // The moment the Co-op battle authority leaves the combat screen (e.g. entering post-battle
+        // summary, recovery, pursuit choice, or fleet-scattered respawn), ensure CB_END is sent for
+        // Ride-Along/Spectator peers and reset combat state so any subsequent pursuit round announces
+        // cleanly with a fresh battleId. Never alters Own-Fleet-only battles or preempts real aftermath.
+        if (wasInCombat && !inCombat && c.isAuthority() && !c.isPvp() && session.isLinked()
+                && c.getBattleId() != null
+                && (c.getPhase() == LiveCombatController.Phase.IN_BATTLE
+                    || c.getPhase() == LiveCombatController.Phase.HOSTING_COOP)
+                && c.hasActiveRiderOrSpectatorParticipants()
+                && (!c.hasActiveOwnFleetCoopGuests() || c.wasAuthorityCombatOver(c.getBattleId()))) {
+            String exitingBid = c.getBattleId();
+            if (c.markAuthorityEndSent(exitingBid)) {
+                CombatProtocol.Aftermath af = c.getLastBattleAftermath();
+                if (af == null) {
+                    af = new CombatProtocol.Aftermath();
+                    af.enemyId = activeEnemyFleetId;
+                }
+                session.send(CombatProtocol.endMessage(exitingBid, af));
+                log.info("Multiplayer: combat authority_end_sent | battleId=" + exitingBid + " reason=exited_combat");
+            }
+            if (c.wasAuthorityEndSent(exitingBid)) {
+                c.finishBattle();
+                announcedLiveCombat = false;
+            }
+        }
+
+        // Clear a battle that got stuck, so later invites and challenges are not refused.
+        boolean spectatorDialogBlockingEntry = session.isLocalSpectator() && pendingJoinLaunch && showingCampaignDialog;
+        if (c.checkBattleWatchdog(inCombat, onCampaignMap, spectatorDialogBlockingEntry, inPostBattleDialog,
+                System.currentTimeMillis(), sender(), session.isLinked())) {
+            pendingPvpLaunch = false;
+            pendingJoinLaunch = false;
+            cleanupTempFleets();
+        }
+        if (!inCombat && onCampaignMap && !pendingPvpLaunch && !pendingJoinLaunch && System.currentTimeMillis() >= joinLaunchGraceUntilMs) {
+            PartnerFleetController.restorePartnerFleetsAfterBattle();
+        }
         if (!inCombat && onCampaignMap) {
             syncCampaignSkirmishVisual(sector);
         } else {
@@ -662,7 +718,8 @@ public final class LiveCombatGame {
         }
         if (!fighting && wasInBattle && !inCombat) {
             String finishedBattleId = c.getBattleId();
-            if (c.isAuthority() && session.isLinked() && c.getPhase() == LiveCombatController.Phase.IN_BATTLE) {
+            if (c.isAuthority() && session.isLinked() && c.getPhase() == LiveCombatController.Phase.IN_BATTLE
+                    && c.markAuthorityEndSent(finishedBattleId)) {
                 CombatProtocol.Aftermath af = new CombatProtocol.Aftermath();
                 af.enemyId = activeEnemyFleetId;
                 session.send(CombatProtocol.endMessage(c.getBattleId(), af));
@@ -710,6 +767,7 @@ public final class LiveCombatGame {
             } catch (RuntimeException ignored) {}
         }
         wasInBattle = fighting;
+        wasInCombat = inCombat;
 
         // Single-ship rider mode: automatically bring the rider guest into the Host's co-op battle
         // piloting only their assigned rider ship.
@@ -739,8 +797,9 @@ public final class LiveCombatGame {
         // mirrored encounter dialogues / warning popups as soon as a Host co-op battle invite arrives).
         if (!inCombat && ui != null && me != null
                 && shouldDismissRiderDialogForCombat(
-                        RiderFleetController.get().isLocalRider() || session.isLocalSpectator(), c.getPhase(), c.isPvp(),
-                        pendingJoinLaunch, pendingPvpLaunch)) {
+                        RiderFleetController.get().isLocalRider(), session.isLocalSpectator(),
+                        c.getPhase(), c.isPvp(), pendingJoinLaunch, pendingPvpLaunch,
+                        c.getInviterPeerId(), RiderFleetController.get().getLocalRiderOf())) {
             dismissOurDialog(ui);
         }
         if (!inCombat && ui != null && !ui.isShowingDialog() && me != null) {
@@ -764,7 +823,7 @@ public final class LiveCombatGame {
                     startBattleAgainst(sector, enemy, false);
                 }
             }
-        } else if (inCombat && c.isInLiveBattle() && c.isAuthority() && session.isLinked()) {
+        } else if (inCombat && (c.isInLiveBattle() || c.isHostingForSpectators()) && c.isAuthority() && session.isLinked()) {
             sendEnemyRosterIfNeeded(session, c);
         }
 
@@ -1303,26 +1362,75 @@ public final class LiveCombatGame {
         }
     }
 
+    /**
+     * Pure: true when a co-op {@link LiveCombatController.Phase#CAN_JOIN} invite belongs to the
+     * Host fleet that a Ride-Along or Spectator player is following (and NOT an unrelated
+     * Own-Fleet player's battle elsewhere in the sector).
+     */
+    public static boolean isOwnHostCoopInvite(
+            boolean isLocalRider, boolean isLocalSpectator,
+            LiveCombatController.Phase phase, boolean isPvp,
+            String inviterPeerId, String localRiderOf) {
+        if (isPvp || phase != LiveCombatController.Phase.CAN_JOIN) return false;
+        String inviter = inviterPeerId == null ? "" : inviterPeerId.trim();
+        if (isLocalRider) {
+            String hostTarget = (localRiderOf == null || localRiderOf.trim().isEmpty())
+                    ? MultiplayerSession.HOST_PEER_ID : localRiderOf.trim();
+            return inviter.isEmpty() || inviter.equals(hostTarget);
+        }
+        if (isLocalSpectator) {
+            return inviter.isEmpty() || MultiplayerSession.HOST_PEER_ID.equals(inviter);
+        }
+        return false;
+    }
+
     /** Pure: true when a Rider's mirrored dialogue or warning popup must yield immediately for combat entry. */
     public static boolean shouldDismissRiderDialogForCombat(
             boolean isLocalRider, LiveCombatController.Phase phase, boolean isPvp,
             boolean pendingJoin, boolean pendingPvp) {
+        return shouldDismissRiderDialogForCombat(
+                isLocalRider, false, phase, isPvp, pendingJoin, pendingPvp, "", MultiplayerSession.HOST_PEER_ID);
+    }
+
+    /** Pure: inviter-aware overload so unrelated Own-Fleet CAN_JOIN invites never dismiss Host dialog mirrors. */
+    public static boolean shouldDismissRiderDialogForCombat(
+            boolean isLocalRider, boolean isLocalSpectator,
+            LiveCombatController.Phase phase, boolean isPvp,
+            boolean pendingJoin, boolean pendingPvp,
+            String inviterPeerId, String localRiderOf) {
         if (pendingJoin || pendingPvp) return true;
-        if (!isLocalRider || isPvp) return false;
-        return phase == LiveCombatController.Phase.CAN_JOIN
-                || phase == LiveCombatController.Phase.JOIN_REQUESTED
-                || phase == LiveCombatController.Phase.IN_BATTLE;
+        if ((!isLocalRider && !isLocalSpectator) || isPvp) return false;
+        if (phase == LiveCombatController.Phase.JOIN_REQUESTED
+                || phase == LiveCombatController.Phase.IN_BATTLE) {
+            return true;
+        }
+        return isOwnHostCoopInvite(isLocalRider, isLocalSpectator, phase, isPvp, inviterPeerId, localRiderOf);
+    }
+
+    /** Pure: inviter-aware form of {@link #isLaunchOrCombatJoinActive()}. */
+    public static boolean isLaunchOrCombatJoinActive(
+            boolean isLocalRider, boolean isLocalSpectator,
+            LiveCombatController.Phase phase, boolean isPvp,
+            boolean pendingJoin, boolean pendingPvp,
+            String inviterPeerId, String localRiderOf) {
+        if (pendingPvp || pendingJoin) return true;
+        if (phase == LiveCombatController.Phase.JOIN_REQUESTED
+                || phase == LiveCombatController.Phase.IN_BATTLE) {
+            return true;
+        }
+        return isOwnHostCoopInvite(isLocalRider, isLocalSpectator, phase, isPvp, inviterPeerId, localRiderOf);
     }
 
     /** True while a live combat join or battle launch is active (used to suppress Rider dialogue mirroring). */
     public static boolean isLaunchOrCombatJoinActive() {
-        if (pendingPvpLaunch || pendingJoinLaunch) return true;
         LiveCombatController c = LiveCombatController.get();
-        LiveCombatController.Phase ph = c.getPhase();
-        if (ph == LiveCombatController.Phase.JOIN_REQUESTED || ph == LiveCombatController.Phase.IN_BATTLE) {
-            return true;
-        }
-        return RiderFleetController.get().isLocalRider() && !c.isPvp() && ph == LiveCombatController.Phase.CAN_JOIN;
+        return isLaunchOrCombatJoinActive(
+                RiderFleetController.get().isLocalRider(),
+                MultiplayerSession.get().isLocalSpectator(),
+                c.getPhase(), c.isPvp(),
+                pendingJoinLaunch, pendingPvpLaunch,
+                c.getInviterPeerId(),
+                RiderFleetController.get().getLocalRiderOf());
     }
 
     /** Pure: true for Multiplayer-owned interaction dialogs that must yield to a live combat launch. */

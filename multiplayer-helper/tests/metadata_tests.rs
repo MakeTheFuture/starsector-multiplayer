@@ -89,3 +89,32 @@ fn blocked_player_metadata_is_validated_and_kept_for_the_session() {
     s.clear_blocked();
     assert!(s.blocked_metadata("node-good").is_none());
 }
+
+#[test]
+fn cosmetic_mods_metadata_is_validated_and_bounded() {
+    let mut v = ad(None);
+    v["modProfile"] = json!({
+        "enabledMods": ["multiplayer@1.1.0"],
+        "gameVersion": "0.98.5a-RC10",
+        "modVersion": "1.1.0",
+        "cosmeticMods": ["Larger_Zoom_Out"]
+    });
+    let out = listed(v);
+    assert_eq!(out["modProfile"]["cosmeticMods"], json!(["larger_zoom_out"]));
+
+    // Rejects multiplayer exemption and over-bound lists in untrusted ads.
+    let mut bad_mp = ad(None);
+    bad_mp["modProfile"] = json!({
+        "enabledMods": ["multiplayer@1.1.0"],
+        "cosmeticMods": ["multiplayer"]
+    });
+    assert!(listed(bad_mp).get("modProfile").is_none());
+
+    let mut bad_many = ad(None);
+    let too_many: Vec<String> = (0..65).map(|i| format!("mod_{i}")).collect();
+    bad_many["modProfile"] = json!({
+        "enabledMods": ["multiplayer@1.1.0"],
+        "cosmeticMods": too_many
+    });
+    assert!(listed(bad_many).get("modProfile").is_none());
+}

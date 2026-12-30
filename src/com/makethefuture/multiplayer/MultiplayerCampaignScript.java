@@ -297,6 +297,8 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
         // 0.7.4: Hold both fleets in position while a trade session is active so neither fleet drifts apart.
         if (linked && NativeTradeSession.isOpen()) {
             NativeTradeSession.tickOpenTrade(sector);
+        } else if (NativeTradeSession.hasPendingRestore()) {
+            NativeTradeSession.tickOpenTrade(sector);
         }
         if (linked && (trade.isTradeSessionActive() || NativeTradeSession.isOpen())) {
             NativeTradeSession.holdFleetStationary(sector.getPlayerFleet());
@@ -508,12 +510,14 @@ public final class MultiplayerCampaignScript implements EveryFrameScript {
         MultiplayerConfig cfg = MultiplayerConfig.get();
         if (!cfg.isKeepUnpausedWhileLinked()) return;
         CampaignUIAPI ui = sector.getCampaignUI();
-        boolean dialog = ui != null && ui.isShowingDialog();
+        boolean dialog = ui != null && (ui.isShowingDialog() || ui.getCurrentInteractionDialog() != null);
         if (dialog && FleetWarningPopupController.get().isWarningPopupOpenOnly(sector)) dialog = false;
+        boolean coreTab = ui != null && ui.getCurrentCoreTab() != null;
         boolean menu = ui != null && ui.isShowingMenu();
-        boolean combat = Global.getSettings().getCurrentState() == GameState.COMBAT;
+        com.fs.starfarer.api.SettingsAPI settings = Global.getSettings();
+        boolean combat = settings != null && settings.getCurrentState() == GameState.COMBAT;
         if (!CampaignSpeedAndPauseController.get().isSharedPaused()
-                && MultiplayerConfig.shouldKeepUnpaused(true, true, sector.isPaused(), dialog, menu, combat)) {
+                && MultiplayerConfig.shouldKeepUnpaused(true, true, sector.isPaused(), dialog || coreTab, menu, combat)) {
             sector.setPaused(false);
         }
     }

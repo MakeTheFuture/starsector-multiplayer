@@ -145,7 +145,15 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
     public void reportEconomyMonthEnd() {
         MultiplayerSession session = MultiplayerSession.get();
         if (saving || session == null || !session.isLinked()) return;
-        int playerCount = session.getRemotePeers().size() + 1;
+        if (session.isLocalSpectator()) return;
+        // Ride-Along Riders share the Host's wallet and colonies; they never split colony income.
+        if (RiderFleetController.get().isLocalRider()) return;
+        int activeRemote = 0;
+        for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
+            if (rp != null && !rp.spectator
+                    && !com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(rp.riderOf)) activeRemote++;
+        }
+        int playerCount = SessionAuthorityPolicy.countActiveEconomyPlayers(activeRemote);
         if (playerCount <= 1) return;
         try {
             MonthlyReport report = SharedData.getData() == null ? null : SharedData.getData().getCurrentReport();
@@ -188,7 +196,13 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
     @Override
     public void reportPlayerOpenedMarketAndCargoUpdated(MarketAPI market) {
         MultiplayerSession session = MultiplayerSession.get();
-        if (saving || applyingRemote || market == null || session == null || !session.isLinked()) return;
+        if (saving || applyingRemote || market == null || session == null) return;
+        if (!session.isLinked()) {
+            if (session.isHostSide()) {
+                try { stock.trackHostMarket(Global.getSector(), market); } catch (RuntimeException e) { log.warn("Multiplayer: error tracking unlinked host market stock", e); }
+            }
+            return;
+        }
         try {
             stock.opened(Global.getSector(), session, market);
         } catch (RuntimeException e) {
@@ -200,7 +214,13 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
     @Override
     public void reportSubmarketCargoAndShipsUpdated(SubmarketAPI sub) {
         MultiplayerSession session = MultiplayerSession.get();
-        if (saving || applyingRemote || sub == null || session == null || !session.isLinked()) return;
+        if (saving || applyingRemote || sub == null || session == null) return;
+        if (!session.isLinked()) {
+            if (session.isHostSide() && sub.getMarket() != null) {
+                try { stock.trackHostMarket(Global.getSector(), sub.getMarket()); } catch (RuntimeException e) { log.warn("Multiplayer: error tracking unlinked host submarket stock", e); }
+            }
+            return;
+        }
         try {
             stock.submarketUpdated(Global.getSector(), session, sub);
         } catch (RuntimeException e) {
@@ -217,6 +237,7 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
         if (saving || applyingRemote || market == null || market.isHidden()) return;
         MultiplayerSession session = MultiplayerSession.get();
         if (session == null || !session.isLinked()) return;
+        if (!SessionAuthorityPolicy.canLocalPlayerMutateWorld(true, session.isLocalSpectator())) return;
         try {
             ColonySnapshot snap = captureColony(market, localPeerId(session), MultiplayerSession.localPlayerDisplayName());
             if (snap == null) return;
@@ -236,11 +257,23 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
         if (saving || applyingRemote || tx == null) return;
         MultiplayerSession session = MultiplayerSession.get();
         if (session == null || !session.isLinked()) return;
+        if (!SessionAuthorityPolicy.canLocalPlayerMutateWorld(true, session.isLocalSpectator())) {
+            log.warn("Multiplayer [SECURITY]: suppressed local market transaction in read-only Spectator Mode");
+            try {
+                SectorAPI sec = Global.getSector();
+                if (sec != null && sec.getCampaignUI() != null) {
+                    sec.getCampaignUI().addMessage("Multiplayer: " + SessionAuthorityPolicy.spectatorReadOnlyNotice(),
+                            com.fs.starfarer.api.util.Misc.getNegativeHighlightColor());
+                }
+            } catch (RuntimeException ex) { DiagnosticLog.warn(MarketEconomySyncController.class, "showing spectator trade notice; trade remains blocked", ex); }
+            return;
+        }
         try {
             // Ride-Along clients submit ALL confirmed market & storage transactions atomically
             // through the Host's AtomicMarketTradeArbitrator instead of broadcasting raw MKT_TX.
             if (!session.isHostSide() && RiderFleetController.get().isLocalRider()) {
                 SharedFleetMirrorController.get().onRiderConfirmedMarketTransaction(Global.getSector(), session, tx);
+                stock.riderTransactionConfirmed(Global.getSector(), tx);
                 return;
             }
             MarketAPI market = tx.getMarket();
@@ -339,6 +372,10 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
         }
         stock.advance(amount, sector, session);
 
+        if (!SessionAuthorityPolicy.canLocalPlayerMutateWorld(true, session.isLocalSpectator())) {
+            return;
+        }
+
         float dt = amount > 0f ? amount : 0.016f;
         colonyTimer += dt;
         if (colonyTimer >= COLONY_POLL_S) {
@@ -385,6 +422,14 @@ public final class MarketEconomySyncController implements ColonyInteractionListe
 
     private void handleIncoming(SectorAPI sector, MultiplayerSession session, MultiplayerMessage msg) {
         if (msg == null || msg.type == null) return;
+        if (session.isHostSide()) {
+            String sender = msg.get("peer", "");
+            if (sender.isEmpty()) sender = msg.get("origin", "");
+            if (!sender.isEmpty() && session.isPeerSpectator(sender)) {
+                log.warn("Multiplayer [SECURITY]: dropped market economy packet " + msg.type + " from Spectator peer=" + sender);
+                return;
+            }
+        }
         String localId = localPeerId(session);
         applyingRemote = true;
         try {

@@ -35,6 +35,7 @@ public final class WorldProgressProtocol {
     public static final String STATE_SALVAGED = "SALVAGED";
     public static final String STATE_EXPLORED = "EXPLORED";
     public static final String STATE_GATE_SCANNED = "GATE_SCANNED";
+    public static final String STATE_ABILITY_UNLOCKED = "ABILITY_UNLOCKED";
 
     public static final String MEM_BOOL = "B";
     public static final String MEM_INT = "I";
@@ -530,7 +531,13 @@ public final class WorldProgressProtocol {
         if (low.startsWith("$tutorial") || low.startsWith("$hint") || low.startsWith("$tooltip")) return false;
         if (low.startsWith("$player_") || low.startsWith("$local_") || low.startsWith("$camera")) return false;
         if (low.contains("cooldown") || low.contains("timestamp") || low.contains("lastseen")) return false;
-        if (low.contains("recent") || low.contains("shown") || low.contains("offered")) return false;
+        // Targeted transient UI/chatter exclusions (preserves real vanilla progression flags such as
+        // $offeredContact, $offered500k..$offeredMillion, $shownScyllaProbesText, $askedAboutRecentInspection, etc.).
+        if ("$shown".equals(low) || low.startsWith("$shown_ui") || low.startsWith("$ui_shown")
+                || low.startsWith("$bar_shown") || low.startsWith("$offered_ui")) return false;
+        if (low.startsWith("$chat_") || low.startsWith("$chatter") || low.startsWith("$toast_")
+                || low.startsWith("$popup_") || low.startsWith("$banner_")) return false;
+        if (low.startsWith("$recent_ui") || low.startsWith("$recent_chat") || low.startsWith("$recent_toast")) return false;
         return true;
     }
 

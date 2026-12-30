@@ -1,6 +1,5 @@
 package com.makethefuture.multiplayer;
 
-import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -258,28 +257,9 @@ public final class StoryMissionGuard {
         ClassLoader loader = c.getClassLoader();
         InputStream in = loader == null ? ClassLoader.getSystemResourceAsStream(path) : loader.getResourceAsStream(path);
         if (in != null) {
-            try (DataInputStream d = new DataInputStream(in)) {
-                if (d.readInt() != 0xCAFEBABE) return false;
-                d.readUnsignedShort();
-                d.readUnsignedShort();
-                int count = d.readUnsignedShort();
-                for (int i = 1; i < count; i++) {
-                    int tag = d.readUnsignedByte();
-                    switch (tag) {
-                        case 1: {
-                            String s = d.readUTF();
-                            if ("setStoryMission".equals(s) || "setGlobalReference".equals(s)) return true;
-                            break;
-                        }
-                        case 3: case 4: d.readInt(); break;
-                        case 5: case 6: d.readLong(); i++; break;
-                        case 7: case 8: case 16: case 19: case 20: d.readUnsignedShort(); break;
-                        case 9: case 10: case 11: case 12: case 17: case 18: d.readInt(); break;
-                        case 15: d.readUnsignedByte(); d.readUnsignedShort(); break;
-                        default: return false;
-                    }
-                }
-                return false;
+            try (InputStream stream = in) {
+                GameClassMetadata meta = GameClassMetadata.parse(GameClassMetadata.readAll(stream));
+                return meta.hasUtf("setStoryMission") || meta.hasUtf("setGlobalReference");
             } catch (IOException e) {
                 log.warn("Multiplayer: story-guard could not read mission class=" + c.getName());
                 return true;

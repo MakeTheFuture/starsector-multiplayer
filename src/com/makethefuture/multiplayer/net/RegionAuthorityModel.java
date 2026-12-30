@@ -47,6 +47,9 @@ public final class RegionAuthorityModel {
         public final boolean blocked;
         public final long enteredRegionAtMs;
         public final boolean rider;
+        public final boolean spectator;
+        /** True when this player already holds the current NPC snapshot with real rosters for locationId. */
+        public final boolean npcReady;
 
         public PlayerNode(String peerId, String name, String locationId, float x, float y,
                           boolean blocked, long enteredRegionAtMs) {
@@ -55,6 +58,17 @@ public final class RegionAuthorityModel {
 
         public PlayerNode(String peerId, String name, String locationId, float x, float y,
                           boolean blocked, long enteredRegionAtMs, boolean rider) {
+            this(peerId, name, locationId, x, y, blocked, enteredRegionAtMs, rider, false);
+        }
+
+        public PlayerNode(String peerId, String name, String locationId, float x, float y,
+                          boolean blocked, long enteredRegionAtMs, boolean rider, boolean spectator) {
+            this(peerId, name, locationId, x, y, blocked, enteredRegionAtMs, rider, spectator, true);
+        }
+
+        public PlayerNode(String peerId, String name, String locationId, float x, float y,
+                          boolean blocked, long enteredRegionAtMs, boolean rider, boolean spectator,
+                          boolean npcReady) {
             this.peerId = peerId == null ? "" : peerId;
             this.name = (name == null || name.trim().isEmpty()) ? "Player" : name.trim();
             this.locationId = locationId == null ? "" : locationId;
@@ -63,6 +77,8 @@ public final class RegionAuthorityModel {
             this.blocked = blocked;
             this.enteredRegionAtMs = enteredRegionAtMs;
             this.rider = rider && !HOST_PEER_ID.equals(this.peerId);
+            this.spectator = spectator && !HOST_PEER_ID.equals(this.peerId);
+            this.npcReady = npcReady;
         }
     }
 
@@ -87,14 +103,22 @@ public final class RegionAuthorityModel {
         }
     }
 
-    /** Full snapshot of all active regions + the global campaign clock leader. */
+    /** Full snapshot of all active regions, the Host's campaign clock, and world simulation authority. */
     public static final class Snapshot {
         public final String clockAuthorityPeerId;
+        /** World simulation authority; may be delegated while the Host is blocked. */
+        public final String worldAuthorityPeerId;
         public final Map<String, RegionState> regions; // keyed by regionId
         public final Map<String, String> peerToRegion; // peerId -> regionId
 
         public Snapshot(String clockAuthorityPeerId, Map<String, RegionState> regions) {
+            this(clockAuthorityPeerId, clockAuthorityPeerId, regions);
+        }
+
+        public Snapshot(String clockAuthorityPeerId, String worldAuthorityPeerId, Map<String, RegionState> regions) {
             this.clockAuthorityPeerId = clockAuthorityPeerId == null ? HOST_PEER_ID : clockAuthorityPeerId;
+            this.worldAuthorityPeerId = worldAuthorityPeerId == null || worldAuthorityPeerId.isEmpty()
+                    ? HOST_PEER_ID : worldAuthorityPeerId;
             this.regions = Collections.unmodifiableMap(new LinkedHashMap<String, RegionState>(regions));
             Map<String, String> p2r = new LinkedHashMap<String, String>();
             for (RegionState rs : regions.values()) {
@@ -265,10 +289,11 @@ public final class RegionAuthorityModel {
             prevRegions.clear();
             prevPeerToRegion.clear();
             clockAuthorityPeerId = HOST_PEER_ID;
-            return new Snapshot(clockAuthorityPeerId, nextRegions);
+            return new Snapshot(HOST_PEER_ID, clockAuthorityPeerId, nextRegions);
         }
 
-        // 1. Global campaign clock authority (Host if unblocked, else first unblocked peer)
+        // 1. World simulation authority (Host if unblocked, else first unblocked peer).
+        // The campaign clock itself always belongs to the Host.
         clockAuthorityPeerId = pickClockAuthority(players);
 
         // 2. Partition players into star-system groups and hyperspace list
@@ -320,7 +345,12 @@ public final class RegionAuthorityModel {
             for (String m : rs.members) prevPeerToRegion.put(m, rs.regionId);
         }
 
-        return new Snapshot(clockAuthorityPeerId, nextRegions);
+        return new Snapshot(HOST_PEER_ID, clockAuthorityPeerId, nextRegions);
+    }
+
+    /** Ride-Along riders (and any spectator flagged as a rider) never drive the campaign clock. */
+    private static boolean isClockCaptain(PlayerNode p) {
+        return p != null && !p.rider && !p.spectator;
     }
 
     private String pickClockAuthority(List<PlayerNode> players) {
@@ -328,17 +358,18 @@ public final class RegionAuthorityModel {
         for (PlayerNode p : players) {
             if (HOST_PEER_ID.equals(p.peerId) && !p.blocked) return HOST_PEER_ID;
         }
-        // Keep current clock leader if still present and not blocked
+        // Keep current clock leader only if it is an unblocked fleet captain (never a rider/spectator)
         for (PlayerNode p : players) {
-            if (clockAuthorityPeerId.equals(p.peerId) && !p.blocked) return clockAuthorityPeerId;
+            if (isClockCaptain(p) && clockAuthorityPeerId.equals(p.peerId) && !p.blocked) return clockAuthorityPeerId;
         }
-        // Otherwise pick first unblocked peer deterministically
+        // Otherwise pick first unblocked fleet captain deterministically
         List<PlayerNode> unblocked = new ArrayList<PlayerNode>();
-        for (PlayerNode p : players) if (!p.blocked) unblocked.add(p);
+        for (PlayerNode p : players) if (isClockCaptain(p) && !p.blocked) unblocked.add(p);
         if (!unblocked.isEmpty()) {
             sortDeterministic(unblocked);
             return unblocked.get(0).peerId;
         }
+        // Every fleet captain is blocked: the Host keeps the (paused) clock. Riders/spectators never do.
         return HOST_PEER_ID;
     }
 
@@ -382,7 +413,7 @@ public final class RegionAuthorityModel {
         // Collect all non-blocked players in this cluster who were authority of a hyperspace cluster last tick
         List<PlayerNode> incumbents = new ArrayList<PlayerNode>();
         for (PlayerNode p : cluster) {
-            if (p.blocked || p.rider) continue;
+            if (p.blocked || p.rider || p.spectator) continue;
             String prevRid = prevPeerToRegion.get(p.peerId);
             if (prevRid == null || !prevRid.startsWith(HYP_PREFIX)) continue;
             RegionState prev = prevRegions.get(prevRid);
@@ -399,30 +430,42 @@ public final class RegionAuthorityModel {
     private static List<PlayerNode> authorityCandidates(List<PlayerNode> members) {
         List<PlayerNode> out = new ArrayList<PlayerNode>(members.size());
         for (PlayerNode p : members) {
-            if (!p.rider) out.add(p);
+            if (!p.rider && !p.spectator) out.add(p);
         }
         return out;
     }
 
     private RegionState electRegion(String regionId, String locId, List<PlayerNode> members, String incumbentPeerId) {
-        // Check if incumbent is still in this region and not blocked -> incumbent KEEPS authority!
+        // Check if incumbent is still in this region and either unblocked or no ready unblocked peer can take over.
         String chosen = null;
-        boolean anyUnblocked = false;
         List<PlayerNode> candidates = authorityCandidates(members);
+        List<PlayerNode> readyCandidates = new ArrayList<PlayerNode>(candidates.size());
+        List<PlayerNode> readyUnblocked = new ArrayList<PlayerNode>(candidates.size());
         for (PlayerNode p : candidates) {
-            if (!p.blocked) { anyUnblocked = true; break; }
+            if (p.npcReady) {
+                readyCandidates.add(p);
+                if (!p.blocked) readyUnblocked.add(p);
+            }
         }
         if (incumbentPeerId != null) {
             for (PlayerNode p : candidates) {
-                if (incumbentPeerId.equals(p.peerId) && (!p.blocked || !anyUnblocked)) {
+                if (incumbentPeerId.equals(p.peerId) && (!p.blocked || readyUnblocked.isEmpty())) {
                     chosen = incumbentPeerId;
                     break;
                 }
             }
         }
         if (chosen == null) {
-            // A rider reporting a location before the Host catches up still cannot become authority.
-            chosen = candidates.isEmpty() ? HOST_PEER_ID : pickDeterministicLeader(candidates);
+            // Prefer a peer that already holds the live NPC set + rosters (unblocked first, then any ready peer).
+            // Fall back to unready candidates only when no ready peer is present (e.g. sole player in a system).
+            if (!readyUnblocked.isEmpty()) {
+                chosen = pickDeterministicLeader(readyUnblocked);
+            } else if (!readyCandidates.isEmpty()) {
+                chosen = pickDeterministicLeader(readyCandidates);
+            } else {
+                // A rider reporting a location before the Host catches up still cannot become authority.
+                chosen = candidates.isEmpty() ? HOST_PEER_ID : pickDeterministicLeader(candidates);
+            }
         }
 
         // Increment epoch whenever the authority changes (or on first creation of this region)
@@ -445,6 +488,7 @@ public final class RegionAuthorityModel {
     }
 
     private static String pickDeterministicLeader(List<PlayerNode> members) {
+        if (members == null || members.isEmpty()) return HOST_PEER_ID;
         List<PlayerNode> unblocked = new ArrayList<PlayerNode>();
         for (PlayerNode p : members) if (!p.blocked) unblocked.add(p);
         List<PlayerNode> pool = unblocked.isEmpty() ? new ArrayList<PlayerNode>(members) : unblocked;
@@ -487,6 +531,10 @@ public final class RegionAuthorityModel {
 
     /** Decodes a REGION_TABLE payload back into an immutable Snapshot. */
     public static Snapshot decodeRegions(String clockAuth, String raw) {
+        return decodeRegions(clockAuth, clockAuth, raw);
+    }
+
+    public static Snapshot decodeRegions(String clockAuth, String worldAuth, String raw) {
         Map<String, RegionState> out = new LinkedHashMap<String, RegionState>();
         if (raw != null && !raw.isEmpty()) {
             String[] entries = raw.split(";");
@@ -509,7 +557,7 @@ public final class RegionAuthorityModel {
                 }
             }
         }
-        return new Snapshot(clockAuth == null || clockAuth.isEmpty() ? HOST_PEER_ID : clockAuth, out);
+        return new Snapshot(clockAuth == null || clockAuth.isEmpty() ? HOST_PEER_ID : clockAuth, worldAuth, out);
     }
 
     private static String clean(String s) {

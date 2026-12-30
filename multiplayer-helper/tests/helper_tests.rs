@@ -1664,3 +1664,67 @@ async fn host_unblock_and_debug_bundle_security() {
     let _ = tx.send(true);
     app.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_cosmetic_mods_allow_exempt_extra_and_still_reject_non_exempt() {
+    let host_saves = temp_dir("cosmetic-host");
+    let guest_saves = temp_dir("cosmetic-guest");
+    make_save(&host_saves, "save_Host_cosmetic", "cosmetic");
+
+    let game_port = free_port().await;
+    let guest_local_port = free_port().await;
+    let host = start_app_dht(&host_saves, game_port, game_port, true).await;
+    let guest = start_app_dht(&guest_saves, free_port().await, guest_local_port, true).await;
+
+    let started = host
+        .host_start(HostStartRequest {
+            room_name: Some("CosmeticE2E".into()),
+            save_name: Some("save_Host_cosmetic".into()),
+            is_public: Some(false),
+            password: Some("".into()),
+            mod_list_hash: Some("hash-host-only-mp".into()),
+            enabled_mods: Some(vec!["multiplayer@1.1.0".into()]),
+            game_version: Some("0.98.5a-RC10".into()),
+            mod_version: Some("1.1.0".into()),
+            cosmetic_mods: Some(vec!["larger_zoom_out".into()]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // Non-exempt mod is still refused, and MismatchInfo carries hostCosmeticMods.
+    let err = guest
+        .join(JoinRequest {
+            room_code: started.room_code.clone(),
+            password: Some("".into()),
+            mod_list_hash: Some("hash-guest-nex".into()),
+            enabled_mods: Some(vec!["multiplayer@1.1.0".into(), "larger_zoom_out@1.0.0".into(), "nexerelin@0.11".into()]),
+            game_version: Some("0.98.5a-RC10".into()),
+            mod_version: Some("1.1.0".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err, "Your mods do not match the host's mods");
+    let st = guest.status().await;
+    assert_eq!(st.state, State::ModMismatch);
+    assert_eq!(st.mismatch.host_cosmetic_mods, vec!["larger_zoom_out".to_string()]);
+
+    // Exempted cosmetic mod (even with a different raw mod_list_hash) is accepted.
+    let joined = guest
+        .join(JoinRequest {
+            room_code: started.room_code.clone(),
+            password: Some("".into()),
+            mod_list_hash: Some("hash-guest-zoom".into()),
+            enabled_mods: Some(vec!["multiplayer@1.1.0".into(), "larger_zoom_out@1.0.0".into()]),
+            game_version: Some("0.98.5a-RC10".into()),
+            mod_version: Some("1.1.0".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(joined.save_name, "save_Host_cosmetic");
+
+    guest.leave().await;
+    host.host_stop().await;
+}

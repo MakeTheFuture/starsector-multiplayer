@@ -512,155 +512,145 @@ public final class RollingExitBackupController {
     // ------------------------------------------------------------------ Sandbox-safe MethodHandles File Ops
 
     private static final class MethodHandleFileOps {
-        private static boolean initAttempted = false;
-        private static Object atomicMoveOpt;
-        private static Object replaceExistingOpt;
-        private static MethodHandle mhPathOf;
-        private static MethodHandle mhCreateDirs;
-        private static MethodHandle mhWriteBytes;
-        private static MethodHandle mhIsRegularFile;
-        private static MethodHandle mhFileSize;
-        private static MethodHandle mhMove;
-        private static MethodHandle mhNewFile;
-        private static MethodHandle mhListFiles;
-        private static MethodHandle mhFileIsDir;
-        private static MethodHandle mhFileGetName;
-        private static MethodHandle mhFileDelete;
-        private static MethodHandle mhFileExists;
+        private static final java.nio.file.attribute.FileAttribute<?>[] NO_ATTRS =
+                new java.nio.file.attribute.FileAttribute<?>[0];
 
-        private static synchronized void ensureInit() {
-            if (initAttempted) return;
-            initAttempted = true;
+        private static java.nio.file.spi.FileSystemProvider provider() {
+            for (java.nio.file.spi.FileSystemProvider q : java.nio.file.spi.FileSystemProvider.installedProviders()) {
+                if ("file".equals(q.getScheme())) return q;
+            }
+            throw new IllegalStateException("default file system provider unavailable");
+        }
+
+        private static java.nio.file.Path path(String p) {
+            return java.nio.file.Paths.get(p);
+        }
+
+        private static boolean exists(java.nio.file.Path p) {
             try {
-                MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-                Class<?> pathCls = Class.forName("java.nio.file.Path");
-                Class<?> pathsCls = Class.forName("java.nio.file.Paths");
-                Class<?> filesCls = Class.forName("java.nio.file.Files");
-                Class<?> stdCopyCls = Class.forName("java.nio.file.StandardCopyOption");
-                Class<?> fileCls = Class.forName("java.io.File");
-
-                Class<?> linkOptArrCls = Class.forName("[Ljava.nio.file.LinkOption;");
-                Class<?> openOptArrCls = Class.forName("[Ljava.nio.file.OpenOption;");
-                Class<?> copyOptArrCls = Class.forName("[Ljava.nio.file.CopyOption;");
-                Class<?> fileAttrArrCls = Class.forName("[Ljava.nio.file.attribute.FileAttribute;");
-                Class<?> fileArrCls = Class.forName("[Ljava.io.File;");
-
-                for (Object c : stdCopyCls.getEnumConstants()) {
-                    String name = String.valueOf(c);
-                    if ("ATOMIC_MOVE".equals(name)) atomicMoveOpt = c;
-                    else if ("REPLACE_EXISTING".equals(name)) replaceExistingOpt = c;
-                }
-
-                // Keep varargs collectors so callers can pass 0 or 1 option without java.lang.reflect.Array
-                mhPathOf = lookup.findStatic(pathsCls, "get",
-                        MethodType.methodType(pathCls, String.class, String[].class));
-                mhCreateDirs = lookup.findStatic(filesCls, "createDirectories",
-                        MethodType.methodType(pathCls, pathCls, fileAttrArrCls));
-                mhWriteBytes = lookup.findStatic(filesCls, "write",
-                        MethodType.methodType(pathCls, pathCls, byte[].class, openOptArrCls));
-                mhIsRegularFile = lookup.findStatic(filesCls, "isRegularFile",
-                        MethodType.methodType(boolean.class, pathCls, linkOptArrCls));
-                mhFileSize = lookup.findStatic(filesCls, "size",
-                        MethodType.methodType(long.class, pathCls));
-                mhMove = lookup.findStatic(filesCls, "move",
-                        MethodType.methodType(pathCls, pathCls, pathCls, copyOptArrCls));
-
-                mhNewFile = lookup.findConstructor(fileCls, MethodType.methodType(void.class, String.class));
-                mhListFiles = lookup.findVirtual(fileCls, "listFiles", MethodType.methodType(fileArrCls));
-                mhFileIsDir = lookup.findVirtual(fileCls, "isDirectory", MethodType.methodType(boolean.class));
-                mhFileGetName = lookup.findVirtual(fileCls, "getName", MethodType.methodType(String.class));
-                mhFileDelete = lookup.findVirtual(fileCls, "delete", MethodType.methodType(boolean.class));
-                mhFileExists = lookup.findVirtual(fileCls, "exists", MethodType.methodType(boolean.class));
-            } catch (Throwable t) {
-                log.warn("Multiplayer: MethodHandleFileOps init failed", t);
+                provider().checkAccess(p);
+                return true;
+            } catch (java.io.IOException e) {
+                return false;
             }
         }
 
-        private static Object toPath(String p) throws Throwable {
-            return mhPathOf.invoke(p);
+        private static java.nio.file.attribute.BasicFileAttributes attrs(java.nio.file.Path p) throws java.io.IOException {
+            return provider().readAttributes(p, java.nio.file.attribute.BasicFileAttributes.class);
         }
 
         static void mkdirs(String dir) throws Exception {
-            ensureInit();
             try {
-                mhCreateDirs.invoke(toPath(dir));
+                java.nio.file.Path target = path(dir).toAbsolutePath();
+                java.util.List<java.nio.file.Path> missing = new ArrayList<java.nio.file.Path>();
+                for (java.nio.file.Path p = target; p != null && !exists(p); p = p.getParent()) {
+                    missing.add(p);
+                }
+                for (int i = missing.size() - 1; i >= 0; i--) {
+                    java.nio.file.Path p = missing.get(i);
+                    try {
+                        provider().createDirectory(p, NO_ATTRS);
+                    } catch (java.io.IOException e) {
+                        if (!exists(p)) throw e;
+                    }
+                }
+                if (!attrs(target).isDirectory()) {
+                    throw new java.io.IOException("not a directory: " + dir);
+                }
             } catch (Throwable t) {
                 throw new IllegalStateException("mkdirs failed for " + dir, t);
             }
         }
 
         static void writeUtf8(String path, String content) throws Exception {
-            ensureInit();
+            java.nio.channels.FileChannel ch = null;
             try {
-                mhWriteBytes.invoke(toPath(path), content.getBytes(StandardCharsets.UTF_8));
+                java.util.Set<java.nio.file.OpenOption> opts = new java.util.HashSet<java.nio.file.OpenOption>();
+                opts.add(java.nio.file.StandardOpenOption.CREATE);
+                opts.add(java.nio.file.StandardOpenOption.WRITE);
+                opts.add(java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
+                ch = provider().newFileChannel(path(path), opts, NO_ATTRS);
+                java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8));
+                while (buf.hasRemaining()) ch.write(buf);
             } catch (Throwable t) {
                 throw new IllegalStateException("writeUtf8 failed for " + path, t);
+            } finally {
+                if (ch != null) {
+                    try { ch.close(); } catch (java.io.IOException ignored) {}
+                }
             }
         }
 
         static boolean isNonEmptyFile(String path) {
-            ensureInit();
             try {
-                Object p = toPath(path);
-                boolean reg = (Boolean) mhIsRegularFile.invoke(p);
-                if (!reg) return false;
-                long sz = (Long) mhFileSize.invoke(p);
-                return sz > 0L;
+                java.nio.file.attribute.BasicFileAttributes a = attrs(path(path));
+                return a.isRegularFile() && a.size() > 0L;
             } catch (Throwable t) {
                 return false;
             }
         }
 
         static void atomicMoveDir(String srcDir, String dstDir) throws Exception {
-            ensureInit();
             try {
-                Object src = toPath(srcDir);
-                Object dst = toPath(dstDir);
+                java.nio.file.Path src = path(srcDir);
+                java.nio.file.Path dst = path(dstDir);
                 try {
-                    mhMove.invoke(src, dst, atomicMoveOpt);
-                } catch (Throwable atomicErr) {
-                    mhMove.invoke(src, dst, replaceExistingOpt);
+                    provider().move(src, dst, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                } catch (Exception atomicErr) {
+                    provider().move(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 }
             } catch (Throwable t) {
                 throw new IllegalStateException("atomicMoveDir failed: " + srcDir + " -> " + dstDir, t);
             }
         }
 
+        private static List<java.nio.file.Path> children(java.nio.file.Path dir) throws java.io.IOException {
+            List<java.nio.file.Path> out = new ArrayList<java.nio.file.Path>();
+            java.nio.file.DirectoryStream<java.nio.file.Path> ds = provider().newDirectoryStream(dir,
+                    new java.nio.file.DirectoryStream.Filter<java.nio.file.Path>() {
+                        @Override public boolean accept(java.nio.file.Path entry) { return true; }
+                    });
+            try {
+                for (java.nio.file.Path c : ds) out.add(c);
+            } finally {
+                ds.close();
+            }
+            return out;
+        }
+
         static List<String> listSubdirNames(String parentDir) {
-            ensureInit();
             List<String> out = new ArrayList<String>();
             try {
-                Object f = mhNewFile.invoke(parentDir);
-                if (!(Boolean) mhFileExists.invoke(f) || !(Boolean) mhFileIsDir.invoke(f)) return out;
-                Object[] children = (Object[]) mhListFiles.invoke(f);
-                if (children == null) return out;
-                for (Object child : children) {
-                    if (child != null && (Boolean) mhFileIsDir.invoke(child)) {
-                        String name = (String) mhFileGetName.invoke(child);
-                        if (name != null) out.add(name);
-                    }
+                java.nio.file.Path parent = path(parentDir);
+                if (!exists(parent) || !attrs(parent).isDirectory()) return out;
+                for (java.nio.file.Path child : children(parent)) {
+                    try {
+                        if (attrs(child).isDirectory() && child.getFileName() != null) {
+                            out.add(child.getFileName().toString());
+                        }
+                    } catch (java.io.IOException ignored) {}
                 }
             } catch (Throwable ignored) {}
             return out;
         }
 
         static void deleteTree(String rootDir) throws Throwable {
-            ensureInit();
-            Object f = mhNewFile.invoke(rootDir);
-            deleteRecursive(f);
+            deleteRecursive(path(rootDir));
         }
 
-        private static void deleteRecursive(Object fileObj) throws Throwable {
-            if (fileObj == null || !(Boolean) mhFileExists.invoke(fileObj)) return;
-            if ((Boolean) mhFileIsDir.invoke(fileObj)) {
-                Object[] children = (Object[]) mhListFiles.invoke(fileObj);
-                if (children != null) {
-                    for (Object child : children) {
-                        deleteRecursive(child);
-                    }
+        private static void deleteRecursive(java.nio.file.Path p) throws Throwable {
+            if (!exists(p)) return;
+            boolean dir = false;
+            try {
+                dir = provider().readAttributes(p, java.nio.file.attribute.BasicFileAttributes.class,
+                        java.nio.file.LinkOption.NOFOLLOW_LINKS).isDirectory();
+            } catch (java.io.IOException ignored) {}
+            if (dir) {
+                for (java.nio.file.Path child : children(p)) {
+                    deleteRecursive(child);
                 }
             }
-            mhFileDelete.invoke(fileObj);
+            provider().delete(p);
         }
     }
 
@@ -669,14 +659,23 @@ public final class RollingExitBackupController {
     private static final class StarsectorSaveBridge {
         private static final String SESSION_CAMPAIGN_STATE_KEY = "campaign state in session";
         private static boolean resolved = false;
+        /** The public campaign API does not expose the engine's save destination state; this handle obtains CampaignEngine to redirect backup saves. */
         private static MethodHandle mhEngineInstance;
+        /** The public campaign API does not expose the current save directory name; this handle preserves it so the original destination can be restored. */
         private static MethodHandle mhGetSaveDirName;
+        /** The public campaign API cannot save into a chosen backup directory; this handle sets and later restores the engine's save directory. */
         private static MethodHandle mhSetSaveDirName;
+        /** The public campaign API does not expose the engine's current save description; this handle preserves it before writing a backup. */
         private static MethodHandle mhGetSaveDesc;
+        /** The public campaign API cannot label an engine save as a fallback backup; this handle sets the backup description and restores the previous one. */
         private static MethodHandle mhSetSaveDesc;
+        /** The public campaign API does not expose the internal application driver; this handle obtains it to reach the session state needed for saving. */
         private static MethodHandle mhAppDriverInstance;
+        /** The public campaign API does not expose the internal CampaignState required by the save engine; this handle reads the application session to find it. */
         private static MethodHandle mhGetSession;
+        /** The public campaign API cannot write a complete native campaign save into a designated backup folder; this handle invokes the internal save manager. */
         private static MethodHandle mhCgmSave;
+        /** The public campaign API does not expose the internal saves directory location; this handle locates the root for saving and rotating backups. */
         private static MethodHandle mhGetSavesDir;
 
         static final TempWriter VANILLA_TEMP_WRITER = new TempWriter() {
@@ -725,39 +724,61 @@ public final class RollingExitBackupController {
                     if (t instanceof Exception) throw (Exception) t;
                     throw new IllegalStateException("Starsector save engine failed", t);
                 } finally {
-                    try {
-                        mhSetSaveDirName.invoke(engine, origDir);
-                        mhSetSaveDesc.invoke(engine, origDesc);
-                    } catch (Throwable ignored) {}
+                    boolean dirRestored = restoreSaveField(mhSetSaveDirName, engine, origDir, "save directory");
+                    boolean descRestored = restoreSaveField(mhSetSaveDesc, engine, origDesc, "save description");
+                    if (!dirRestored || !descRestored) {
+                        throw new IllegalStateException("Failed restoring CampaignEngine save state after exit backup");
+                    }
                 }
             }
         };
 
+        /** The public campaign API cannot restore the engine's save destination or description after a redirected backup; this retries the internal setter. */
+        private static boolean restoreSaveField(MethodHandle setter, Object engine, String value, String field) {
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                try {
+                    setter.invoke(engine, value);
+                    return true;
+                } catch (Throwable t) {
+                    if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                    log.warn("Multiplayer: could not restore original " + field + " after exit backup | attempt="
+                            + attempt + " error=" + t);
+                }
+            }
+            return false;
+        }
+
         private static synchronized void ensureResolved() {
             if (resolved) return;
             resolved = true;
+            // The public campaign API cannot control native save destinations; public MethodHandles resolve the internal save engine without private reflection.
             MethodHandles.Lookup lookup = MethodHandles.publicLookup();
             try {
                 Class<?> engineCls = Class.forName("com.fs.starfarer.campaign.CampaignEngine");
-                Class<?> engineListenerCls = Class.forName("com.fs.starfarer.campaign.CampaignEngine$o");
                 Class<?> appDriverCls = Class.forName("com.fs.state.AppDriver");
                 Class<?> cgmCls = Class.forName("com.fs.starfarer.campaign.save.CampaignGameManager");
 
+                // The public campaign API does not expose the engine's save destination state; this handle obtains CampaignEngine to redirect backup saves.
                 mhEngineInstance = lookup.findStatic(engineCls, "getInstance", MethodType.methodType(engineCls));
+                // The public campaign API does not expose the current save directory name; this handle preserves it so the original destination can be restored.
                 mhGetSaveDirName = lookup.findVirtual(engineCls, "getSaveDirName", MethodType.methodType(String.class));
+                // The public campaign API cannot save into a chosen backup directory; this handle sets and later restores the engine's save directory.
                 mhSetSaveDirName = lookup.findVirtual(engineCls, "setSaveDirName", MethodType.methodType(void.class, String.class));
+                // The public campaign API does not expose the engine's current save description; this handle preserves it before writing a backup.
                 mhGetSaveDesc = lookup.findVirtual(engineCls, "getSaveDesc", MethodType.methodType(String.class));
+                // The public campaign API cannot label an engine save as a fallback backup; this handle sets the backup description and restores the previous one.
                 mhSetSaveDesc = lookup.findVirtual(engineCls, "setSaveDesc", MethodType.methodType(void.class, String.class));
+                // The public campaign API does not expose the internal application driver; this handle obtains it to reach the session state needed for saving.
                 mhAppDriverInstance = lookup.findStatic(appDriverCls, "getInstance", MethodType.methodType(appDriverCls));
+                // The public campaign API does not expose the internal CampaignState required by the save engine; this handle reads the application session to find it.
                 mhGetSession = lookup.findVirtual(appDriverCls, "getSession", MethodType.methodType(Map.class));
-                mhCgmSave = lookup.findStatic(cgmCls, "super",
-                        MethodType.methodType(String.class, engineListenerCls, long.class, boolean.class));
+                mhCgmSave = GameDiscovery.saveGame(cgmCls);
             } catch (Throwable t) {
                 log.warn("Multiplayer: StarsectorSaveBridge resolution partial/unavailable: " + t);
             }
             try {
                 Class<?> settingsCls = Class.forName("com.fs.starfarer.settings.StarfarerSettings");
-                mhGetSavesDir = lookup.findStatic(settingsCls, "do.new", MethodType.methodType(String.class));
+                mhGetSavesDir = GameDiscovery.savesDirectory(settingsCls);
             } catch (Throwable ignored) {}
         }
 

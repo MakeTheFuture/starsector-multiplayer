@@ -168,6 +168,8 @@ public final class MultiplayerHelperClient {
         public final String hostPortrait;
         /** Optional advertised enabled mod IDs from the lobby's modProfile (empty if not provided). */
         public final List<String> enabledMods;
+        /** Host-configured look-only mod IDs allowed to differ for this lobby (empty when none). */
+        public final java.util.Set<String> cosmeticMods;
         public final String advertisedGameVersion;
         public final String advertisedModVersion;
 
@@ -189,6 +191,7 @@ public final class MultiplayerHelperClient {
             pingMs = o.has("pingMs") && !o.isNull("pingMs") ? o.optInt("pingMs", -1) : -1;
             hostPortrait = MultiplayerMetadata.validatePortraitOrEmblem(o.opt("hostPortrait"));
             List<String> mods = new ArrayList<String>();
+            List<String> rawCosmetic = new ArrayList<String>();
             String gv = "";
             String mv = "";
             JSONObject mp = o.optJSONObject("modProfile");
@@ -203,8 +206,17 @@ public final class MultiplayerHelperClient {
                         if (!s.isEmpty() && s.length() <= 160) mods.add(s);
                     }
                 }
+                JSONArray carr = mp.optJSONArray("cosmeticMods");
+                if (carr != null) {
+                    int lim = Math.min(carr.length(), com.makethefuture.multiplayer.net.MultiplayerProtocol.MAX_COSMETIC_MODS);
+                    for (int i = 0; i < lim; i++) {
+                        String s = carr.optString(i, "").trim();
+                        if (!s.isEmpty()) rawCosmetic.add(s);
+                    }
+                }
             }
             enabledMods = Collections.unmodifiableList(mods);
+            cosmeticMods = com.makethefuture.multiplayer.net.MultiplayerProtocol.normalizeCosmeticMods(rawCosmetic);
             advertisedGameVersion = gv;
             advertisedModVersion = mv;
         }
@@ -239,6 +251,7 @@ public final class MultiplayerHelperClient {
             this.campaignId = "";
             this.hostPortrait = MultiplayerMetadata.EMBLEM;
             this.enabledMods = Collections.emptyList();
+            this.cosmeticMods = Collections.emptySet();
             this.advertisedGameVersion = "";
             this.advertisedModVersion = "";
         }
@@ -246,6 +259,12 @@ public final class MultiplayerHelperClient {
         public Lobby(String roomId, String roomCode, String roomName, String hostName,
                      String modListHash, List<String> enabledMods, boolean hasPassword,
                      int playerCount, int maxPlayers, int pingMs) {
+            this(roomId, roomCode, roomName, hostName, modListHash, enabledMods, null, hasPassword, playerCount, maxPlayers, pingMs);
+        }
+
+        public Lobby(String roomId, String roomCode, String roomName, String hostName,
+                     String modListHash, List<String> enabledMods, java.util.Collection<String> cosmeticMods,
+                     boolean hasPassword, int playerCount, int maxPlayers, int pingMs) {
             this.roomId = roomId == null ? "" : roomId;
             this.roomCode = roomCode == null ? "" : roomCode;
             this.roomName = roomName == null ? "" : roomName;
@@ -265,6 +284,7 @@ public final class MultiplayerHelperClient {
             this.enabledMods = enabledMods == null
                     ? Collections.<String>emptyList()
                     : Collections.unmodifiableList(new ArrayList<String>(enabledMods));
+            this.cosmeticMods = com.makethefuture.multiplayer.net.MultiplayerProtocol.normalizeCosmeticMods(cosmeticMods);
             this.advertisedGameVersion = "";
             this.advertisedModVersion = "";
         }
@@ -282,9 +302,11 @@ public final class MultiplayerHelperClient {
         /** Number of ships in the player's fleet, or 0 if unknown. */
         public final int shipCount;
         public final String campaignId;
+        public final boolean temporaryHostSave;
 
         Save(JSONObject o) {
             name = o.optString("name", "");
+            temporaryHostSave = o.optBoolean("temporaryHostSave", false);
             lastModified = o.optLong("lastModified", 0L);
             sizeBytes = o.optLong("sizeBytes", 0L);
             valid = o.optBoolean("valid", true);
@@ -316,6 +338,7 @@ public final class MultiplayerHelperClient {
         public final String helperVersion;
         public final String hostGameVersion, clientGameVersion, hostModVersion, clientModVersion;
         public final List<String> hostMods, clientMods;
+        public final java.util.Set<String> hostCosmeticMods;
 
         Status(JSONObject o) {
             state = o.optString("state", "idle");
@@ -337,6 +360,8 @@ public final class MultiplayerHelperClient {
             clientModVersion = o.isNull("clientModVersion") ? "" : o.optString("clientModVersion", "");
             hostMods = parseStringList(o.optJSONArray("hostMods"));
             clientMods = parseStringList(o.optJSONArray("clientMods"));
+            hostCosmeticMods = com.makethefuture.multiplayer.net.MultiplayerProtocol.normalizeCosmeticMods(
+                    parseStringList(o.optJSONArray("hostCosmeticMods")));
         }
 
         private static List<String> parseStringList(JSONArray arr) {
@@ -508,6 +533,17 @@ public final class MultiplayerHelperClient {
             }
         } catch (RuntimeException ignored) {}
         attachLocalModParityFields(o, starsectorVersion);
+        try {
+            java.util.Set<String> cosmetic = com.makethefuture.multiplayer.net.MultiplayerProtocol
+                    .normalizeCosmeticMods(MultiplayerConfig.get().cosmeticMods);
+            if (!cosmetic.isEmpty()) {
+                JSONArray carr = new JSONArray();
+                for (String id : cosmetic) carr.put(id);
+                o.put("cosmeticMods", carr);
+            }
+        } catch (RuntimeException | org.json.JSONException e) {
+            org.apache.log4j.Logger.getLogger(MultiplayerHelperClient.class).warn("Multiplayer helper: could not add host cosmeticMods to the host start request", e);
+        }
         return o.toString();
     }
 
@@ -756,6 +792,27 @@ public final class MultiplayerHelperClient {
                 // keep the last known list
             }
             if (fresh != null && fresh.length > 0) fresh[0] = got;
+            synchronized (lock) {
+                return new ArrayList<Save>(saves);
+            }
+        }
+
+        /**
+         * Reads the actual saves on disk, including downloaded Host saves, to verify a join.
+         * Does not change the cached list offered by the Host and local-save import pickers.
+         */
+        public List<Save> savesForJoinVerification(boolean[] fresh) {
+            try {
+                Response r = request(port, "GET", "/saves?include_temp=1", null, READ_TIMEOUT_MS);
+                if (r.code == 200) {
+                    List<Save> parsed = parseSaves(r.body);
+                    if (fresh != null && fresh.length > 0) fresh[0] = true;
+                    return parsed;
+                }
+            } catch (Exception e) {
+                // keep the last known list
+            }
+            if (fresh != null && fresh.length > 0) fresh[0] = false;
             synchronized (lock) {
                 return new ArrayList<Save>(saves);
             }
@@ -1227,6 +1284,41 @@ public final class MultiplayerHelperClient {
         postFleet(key, "/guest-fleet/load", textBody("key", key), cb);
     }
 
+    /** Diagnostic details for one saved-fleet read. */
+    public static final class SaveReadResult {
+        public final String saveName;
+        public final String path;
+        public final String reason;
+
+        SaveReadResult(String saveName, String path, String reason) {
+            this.saveName = saveName == null ? "" : saveName;
+            this.path = path == null || path.isEmpty()
+                    ? "saves/" + this.saveName + "/campaign.xml" : path;
+            this.reason = reason == null ? "" : reason;
+        }
+
+        public String logFields(String overrideReason) {
+            return "save=" + logValue(saveName) + " path=" + logValue(path)
+                    + " reason=" + logValue(overrideReason == null ? reason : overrideReason);
+        }
+    }
+
+    public interface SaveFleetCallback extends FleetCallback {
+        void details(SaveReadResult result);
+    }
+
+    public static String logValue(String value) {
+        if (value == null) return "\"\"";
+        StringBuilder sb = new StringBuilder("\"");
+        for (int i = 0; i < value.length() && sb.length() < 1000; i++) {
+            char c = value.charAt(i);
+            if (c == '"' ) sb.append('\\').append('"');
+            else if (Character.isISOControl(c)) sb.append(' ');
+            else sb.append(c);
+        }
+        return sb.append('"').toString();
+    }
+
     /** Reads the player fleet from one of this computer's saves (POST /save-fleet). Runs in the background. */
     public static void readSaveFleet(final String saveName, final FleetCallback cb) {
         postFleet(saveName, "/save-fleet", textBody("saveName", saveName), cb);
@@ -1239,19 +1331,39 @@ public final class MultiplayerHelperClient {
                 public void run() {
                     boolean ok = false, found = false;
                     String fleet = "";
+                    String reason = "";
+                    String file = "";
                     try {
                         Response r = request(port, "POST", path, body, READ_TIMEOUT_MS * 4);
-                        JSONObject o = new JSONObject(r.body);
+                        JSONObject o;
+                        try {
+                            o = new JSONObject(r.body);
+                        } catch (JSONException e) {
+                            throw new IOException("Multiplayer Helper returned an unreadable response (HTTP " + r.code + "): " + e.getMessage(), e);
+                        }
                         ok = r.code == 200 && o.optBoolean("ok", false);
                         found = ok && o.optBoolean("found", false);
                         fleet = found ? o.optString("fleet", "") : "";
+                        file = o.optString("path", "");
+                        if (!ok || !found) {
+                            reason = o.optString("reason", "");
+                            if (reason.isEmpty()) reason = o.optString("error", "");
+                            if (reason.isEmpty()) reason = ok ? "Multiplayer Helper did not find the saved fleet"
+                                    : "Multiplayer Helper rejected the request";
+                            reason = "HTTP " + r.code + ": " + reason;
+                        }
                     } catch (Exception e) {
                         ok = false;
+                        reason = e.toString();
+                        if (e.getCause() != null) reason += "; caused by " + e.getCause().toString();
                     }
+                    if (cb instanceof SaveFleetCallback) ((SaveFleetCallback) cb).details(new SaveReadResult(what, file, reason));
                     if (cb != null) cb.done(ok, found, fleet);
                 }
             });
         } catch (RuntimeException e) {
+            if (cb instanceof SaveFleetCallback) ((SaveFleetCallback) cb).details(
+                    new SaveReadResult(what, "", "could not start reading the save: " + e.toString()));
             if (cb != null) cb.done(false, false, "");
         }
     }

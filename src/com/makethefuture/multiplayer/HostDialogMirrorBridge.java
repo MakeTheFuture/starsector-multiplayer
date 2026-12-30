@@ -16,6 +16,7 @@ import org.apache.log4j.Logger;
 
 import com.fs.starfarer.api.campaign.CampaignFleetAPI;
 import com.fs.starfarer.api.campaign.InteractionDialogAPI;
+import com.fs.starfarer.api.campaign.econ.MarketAPI;
 import com.fs.starfarer.api.campaign.PlanetAPI;
 import com.fs.starfarer.api.campaign.StoryPointActionDelegate;
 import com.fs.starfarer.api.util.Misc;
@@ -98,7 +99,8 @@ public final class HostDialogMirrorBridge {
         public final String activePersonRank;
         public final String activePersonPost;
         public final String activePersonFactionId;
-
+        public final boolean hasActivePersonRel;
+        public final float activePersonRel;
         public ScrapedDialog(String entityId, String entityName, String prompt, String marketId,
                 List<String> paragraphs, List<ScrapedOption> options, String fingerprint) {
             this(entityId, entityName, prompt, marketId, "", "", "", false,
@@ -131,6 +133,21 @@ public final class HostDialogMirrorBridge {
                 String visualKind, List<Integer> paragraphColors,
                 List<List<ParagraphHighlight>> paragraphHighlights,
                 boolean personMinimalMode, boolean personWithRelBar) {
+            this(entityId, entityName, prompt, marketId, activePersonId, activePersonName, activePersonPortrait,
+                    activePersonRank, activePersonPost, activePersonFactionId, false, 0f,
+                    commDirOpen, commDirEntries, paragraphs, options, fingerprint, visualKind, paragraphColors,
+                    paragraphHighlights, personMinimalMode, personWithRelBar);
+        }
+
+        public ScrapedDialog(String entityId, String entityName, String prompt, String marketId,
+                String activePersonId, String activePersonName, String activePersonPortrait,
+                String activePersonRank, String activePersonPost, String activePersonFactionId,
+                boolean hasActivePersonRel, float activePersonRel,
+                boolean commDirOpen, List<CommDirEntrySnapshot> commDirEntries,
+                List<String> paragraphs, List<ScrapedOption> options, String fingerprint,
+                String visualKind, List<Integer> paragraphColors,
+                List<List<ParagraphHighlight>> paragraphHighlights,
+                boolean personMinimalMode, boolean personWithRelBar) {
             this.entityId = entityId == null ? "" : entityId;
             this.entityName = entityName == null ? "" : entityName;
             this.prompt = prompt == null ? "" : prompt;
@@ -141,6 +158,13 @@ public final class HostDialogMirrorBridge {
             this.activePersonRank = activePersonRank == null ? "" : activePersonRank;
             this.activePersonPost = activePersonPost == null ? "" : activePersonPost;
             this.activePersonFactionId = activePersonFactionId == null ? "" : activePersonFactionId;
+            if (hasActivePersonRel && SharedScreenSyncProtocol.isValidPersonRel(activePersonRel)) {
+                this.hasActivePersonRel = true;
+                this.activePersonRel = activePersonRel;
+            } else {
+                this.hasActivePersonRel = false;
+                this.activePersonRel = 0f;
+            }
             this.commDirOpen = commDirOpen;
             this.commDirEntries = commDirEntries == null ? Collections.<CommDirEntrySnapshot>emptyList()
                     : Collections.unmodifiableList(new ArrayList<CommDirEntrySnapshot>(commDirEntries));
@@ -249,18 +273,17 @@ public final class HostDialogMirrorBridge {
         SectorEntityToken target = dialog.getInteractionTarget();
         String entityId = target != null && target.getId() != null ? target.getId() : "";
         String entityName = target != null && target.getName() != null ? target.getName() : "Station";
-        String marketId = (target != null && target.getMarket() != null && target.getMarket().getId() != null)
-                ? target.getMarket().getId() : "";
+        // Vanilla CoreCampaignPluginImpl.updateEntityFacts sets $hasMarket for any entity with a
+        // real market, independent of entity type; planet-condition-only markets have no market entry.
+        MarketAPI market = target != null ? target.getMarket() : null;
+        String marketId = (market != null && !market.isPlanetConditionMarketOnly() && market.getId() != null)
+                ? market.getId() : "";
         String prompt = dialog.getPromptText() != null ? dialog.getPromptText() : "";
 
         List<Integer> paragraphColors = new ArrayList<Integer>();
         List<List<ParagraphHighlight>> paragraphHighlights = new ArrayList<List<ParagraphHighlight>>();
         List<String> paragraphs = VanillaScreenRefreshBridge.scrapeTextPanelParagraphs(
                 dialog.getTextPanel(), SharedScreenSyncProtocol.MAX_PARAGRAPHS, paragraphColors, paragraphHighlights);
-        if (paragraphs.isEmpty()) {
-            paragraphs = Collections.singletonList("Host is speaking with " + entityName + ".");
-            paragraphColors.clear();
-        }
 
         VanillaScreenRefreshBridge.DisplayedPerson displayed =
                 VanillaScreenRefreshBridge.scrapeDisplayedPerson(dialog);
@@ -279,6 +302,9 @@ public final class HostDialogMirrorBridge {
         String activePersonPost = (activePerson != null && activePerson.getPostId() != null) ? activePerson.getPostId() : "";
         String activePersonFactionId = (activePerson != null && activePerson.getFaction() != null && activePerson.getFaction().getId() != null)
                 ? activePerson.getFaction().getId() : "";
+        boolean hasActivePersonRel = activePerson != null && activePerson.getRelToPlayer() != null
+                && SharedScreenSyncProtocol.isValidPersonRel(activePerson.getRelToPlayer().getRel());
+        float activePersonRel = hasActivePersonRel ? activePerson.getRelToPlayer().getRel() : 0f;
 
         boolean showingPerson = displayed != null;
         if (!showingPerson && activePerson != null && dialog.getVisualPanel() != null) {
@@ -309,15 +335,18 @@ public final class HostDialogMirrorBridge {
                 : VanillaScreenRefreshBridge.scrapePersonVisualFlags(dialog);
         String personFingerprint = activePersonId + "|" + visualKind + "|" + activePersonName + "|"
                 + activePersonPortrait + "|" + activePersonRank + "|" + activePersonPost + "|"
-                + activePersonFactionId + "|" + pvFlags.minimalMode + "|" + pvFlags.withRelBar;
+                + activePersonFactionId + "|" + (hasActivePersonRel ? Math.round(activePersonRel * 1000f) : "none")
+                + "|" + pvFlags.minimalMode + "|" + pvFlags.withRelBar;
         String fingerprint = computeFingerprint(entityId, entityName, prompt, marketId,
                 personFingerprint, paragraphs, scrapedOptions);
-        return new ScrapedDialog(entityId, entityName, prompt, marketId,
+        ScrapedDialog scraped = new ScrapedDialog(entityId, entityName, prompt, marketId,
                 activePersonId, activePersonName, activePersonPortrait,
                 activePersonRank, activePersonPost, activePersonFactionId,
+                hasActivePersonRel, activePersonRel,
                 commDirOpen, commDirEntries, paragraphs, scrapedOptions, fingerprint,
                 visualKind, paragraphColors, paragraphHighlights,
                 pvFlags.minimalMode, pvFlags.withRelBar);
+        return scraped;
     }
 
     /**
@@ -597,61 +626,38 @@ public final class HostDialogMirrorBridge {
         return disambiguated;
     }
 
-    /** Extracts optionData from vanilla com.fs.starfarer.ui.newui.O$Oo (field Ö00000 / getter new()). */
     static Object extractOptionData(Object item) {
         if (item == null) return null;
         if (item instanceof DialogOption) return ((DialogOption) item).id;
-        Class<?> cls = item.getClass();
-        try {
-            MethodHandle gh = PUBLIC_LOOKUP.findGetter(cls, "\u00D600000", Object.class);
-            return gh.invoke(item);
-        } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandle.invoke throws Throwable for optional vanilla O$Oo field probe
-            log.debug("Multiplayer: O$Oo.Ö00000 probe skipped: " + t.getMessage());
-        }
-        try {
-            MethodHandle mh = PUBLIC_LOOKUP.findVirtual(cls, "new", MethodType.methodType(Object.class));
-            return mh.invoke(item);
-        } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandle.invoke throws Throwable for optional vanilla O$Oo getter probe
-            log.debug("Multiplayer: O$Oo.new() probe skipped: " + t.getMessage());
-            return null;
-        }
+        return readOptionField(item, 2, null);
     }
 
-    /** Extracts option text from vanilla com.fs.starfarer.ui.newui.O$Oo (field oO0000 / getter o00000()). */
     private static String extractOptionText(Object item) {
         if (item == null) return null;
         if (item instanceof DialogOption) return ((DialogOption) item).baseLabel;
-        Class<?> cls = item.getClass();
-        try {
-            MethodHandle gh = PUBLIC_LOOKUP.findGetter(cls, "oO0000", String.class);
-            Object v = gh.invoke(item);
-            return v instanceof String ? (String) v : null;
-        } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandle.invoke throws Throwable for optional vanilla O$Oo field probe
-            log.debug("Multiplayer: O$Oo.oO0000 probe skipped: " + t.getMessage());
-        }
-        try {
-            MethodHandle mh = PUBLIC_LOOKUP.findVirtual(cls, "o00000", MethodType.methodType(String.class));
-            Object v = mh.invoke(item);
-            return v instanceof String ? (String) v : null;
-        } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandle.invoke throws Throwable for optional vanilla O$Oo getter probe
-            log.debug("Multiplayer: O$Oo.o00000() probe skipped: " + t.getMessage());
-            return null;
-        }
+        Object value = readOptionField(item, 1, null);
+        return value instanceof String ? (String) value : null;
     }
 
-    /** Extracts option tooltip from vanilla com.fs.starfarer.ui.newui.O$Oo (field Ø00000). */
     private static String extractOptionTooltip(Object item) {
         if (item == null) return "";
         if (item instanceof DialogOption) return ((DialogOption) item).tooltip;
-        Class<?> cls = item.getClass();
+        Object value = readOptionField(item, 4, "");
+        return value instanceof String ? (String) value : "";
+    }
+
+    private static Object readOptionField(Object item, int argument, Object missing) {
         try {
-            MethodHandle gh = PUBLIC_LOOKUP.findGetter(cls, "\u00D800000", String.class);
-            Object v = gh.invoke(item);
-            return v instanceof String ? (String) v : "";
-        } catch (Throwable t) { // THROWABLE-EXEMPT: MethodHandle.invoke throws Throwable for optional vanilla O$Oo tooltip probe
-            log.debug("Multiplayer: O$Oo.Ø00000 probe skipped: " + t.getMessage());
-            return "";
+            return GameDiscovery.readField(item, GameDiscovery.optionField(item.getClass(), argument));
+        } catch (Throwable t) { // THROWABLE-EXEMPT: optional discovery of vanilla dialogue option fields
+            log.debug("Multiplayer: dialogue option field probe skipped: " + t.getClass().getSimpleName());
+            return missing;
         }
+    }
+
+    static void setOptionText(Object item, String text) throws Throwable {
+        GameClassMetadata.Member field = GameDiscovery.optionField(item.getClass(), 1);
+        GameClassMetadata.setter(item.getClass().getClassLoader(), field, String.class).invoke(item, text);
     }
 
     public static String computeFingerprint(String entityId, String entityName, String prompt,
@@ -683,22 +689,16 @@ public final class HostDialogMirrorBridge {
 
     private static int extractOptionColorRgb(Object item) {
         if (item == null || item instanceof DialogOption) return 0;
-        try {
-            MethodHandle gh = PUBLIC_LOOKUP.findGetter(item.getClass(), "\u00D400000", Color.class);
-            Color c = (Color) gh.invoke(item);
-            return c != null ? (c.getRGB() & 0xFFFFFF) : 0;
-        } catch (Throwable t) { // THROWABLE-EXEMPT: optional O$Oo.Ô00000 probe
-            return 0;
-        }
+        Object value = readOptionField(item, 3, null);
+        return value instanceof Color ? ((Color) value).getRGB() & 0xFFFFFF : 0;
     }
 
     private static String extractOptionConfirmPrompt(Object item) {
         if (item == null || item instanceof DialogOption) return "";
         try {
-            MethodHandle gh = PUBLIC_LOOKUP.findGetter(item.getClass(), "float", String.class);
-            String s = (String) gh.invoke(item);
-            return s != null ? s.trim() : "";
-        } catch (Throwable t) { // THROWABLE-EXEMPT: optional O$Oo.float confirmation prompt probe
+            Object value = GameDiscovery.readField(item, GameDiscovery.optionConfirmation(item.getClass()));
+            return value instanceof String ? ((String) value).trim() : "";
+        } catch (Throwable t) { // THROWABLE-EXEMPT: optional dialogue option confirmation probe
             return "";
         }
     }
@@ -706,24 +706,11 @@ public final class HostDialogMirrorBridge {
     private static StoryPointActionDelegate extractStoryPointDelegate(Object item) {
         if (item == null || item instanceof DialogOption) return null;
         try {
-            MethodHandle gh = PUBLIC_LOOKUP.findGetter(item.getClass(), "new", StoryPointActionDelegate.class);
-            StoryPointActionDelegate del = (StoryPointActionDelegate) gh.invoke(item);
-            if (del != null) return del;
-        } catch (Throwable t) { // THROWABLE-EXEMPT: optional O$Oo.new probe
-            log.debug("Multiplayer: O$Oo.new probe skipped: " + t.getMessage());
+            return GameDiscovery.storyDelegate(item);
+        } catch (Throwable t) { // THROWABLE-EXEMPT: optional story point delegate probe
+            log.debug("Multiplayer: dialogue option story point probe skipped: " + t.getClass().getSimpleName());
+            return null;
         }
-        // Fallback: SetStoryOption / setStoryOptionParams populates O$Oo.\u00D300000 (O$o) whose field 'super' holds the delegate.
-        try {
-            Class<?> oWrapCls = Class.forName("com.fs.starfarer.ui.newui.O$o", false, item.getClass().getClassLoader());
-            Object wrap = PUBLIC_LOOKUP.findGetter(item.getClass(), "\u00D300000", oWrapCls).invoke(item);
-            if (wrap != null) {
-                return (StoryPointActionDelegate) PUBLIC_LOOKUP.findGetter(
-                        oWrapCls, "super", StoryPointActionDelegate.class).invoke(wrap);
-            }
-        } catch (Throwable t) { // THROWABLE-EXEMPT: optional O$Oo.Ó00000 (SetStoryOption) probe
-            log.debug("Multiplayer: O$Oo.Ó00000 probe skipped: " + t.getMessage());
-        }
-        return null;
     }
 
     private static String formatStoryPointWireLabel(String baseLabel, StoryPointActionDelegate del) {

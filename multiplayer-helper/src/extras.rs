@@ -154,15 +154,36 @@ fn clean(s: &str) -> String {
 ///   credits=<n>
 ///   ship|<hullId>|<variantId>|<stock 0/1>|<name>|slot=weapon;slot=weapon|hullmod,hullmod|wing,wing
 ///   item|<type>|<id or special id:data>|<count>
+pub fn import_save_path(saves_dir: &Path, save_name: &str) -> PathBuf {
+    crate::saves::local_import_save_dir(saves_dir, save_name)
+        .unwrap_or_else(|_| saves_dir.join(save_name))
+        .join("campaign.xml")
+}
+
 pub fn read_fleet_from_save(saves_dir: &Path, save_name: &str) -> Result<String> {
-    crate::saves::check_save_name(save_name)?;
-    let path = saves_dir.join(save_name).join("campaign.xml");
-    let xml = std::fs::read_to_string(&path)?;
-    parse_player_fleet(&xml)
+    crate::saves::check_save_name(save_name)
+        .map_err(|e| anyhow::anyhow!("invalid save name {save_name:?}: {e:#}"))?;
+    let dir = crate::saves::local_import_save_dir(saves_dir, save_name)
+        .map_err(|e| anyhow::anyhow!("save {save_name} ({}): {e:#}", saves_dir.join(save_name).display()))?;
+    let path = dir.join("campaign.xml");
+    let result = (|| -> Result<String> {
+        let bytes = std::fs::read(&path)?;
+        let xml = if bytes.starts_with(&[0x1f, 0x8b]) {
+            crate::saves::decode_save_xml_bytes(&bytes, crate::saves::MAX_SAVE_XML_BYTES, "campaign.xml")?
+        } else {
+            String::from_utf8(bytes).map_err(|e| anyhow::anyhow!("campaign.xml is not valid UTF-8 text: {}", e.utf8_error()))?
+        };
+        parse_player_fleet(&xml)
+    })();
+    result.map_err(|e| anyhow::anyhow!("save {save_name} ({}): {e:#}", path.display()))
 }
 
 pub fn parse_player_fleet(xml: &str) -> Result<String> {
+    if xml.trim().is_empty() {
+        bail!("save file is empty");
+    }
     let marker = "<playerFleet ref=\"";
+
     let i = xml.find(marker).ok_or_else(|| anyhow::anyhow!("no player fleet"))? + marker.len();
     let j = xml[i..].find('"').ok_or_else(|| anyhow::anyhow!("bad player fleet"))? + i;
     let reference = &xml[i..j];
@@ -253,10 +274,23 @@ pub fn parse_player_fleet(xml: &str) -> Result<String> {
                 wings = tag_string_list(vbody, "wings");
             }
         }
+        // Vanilla saves store stock ships only by variant ID (sid); savedVariant is written for refitted ships.
+        let mut stock_by_id = false;
+        if !body.contains("<savedVariant") {
+            let sid = attr(tag, "sid").unwrap_or_default();
+            if !sid.trim().is_empty() {
+                variant = sid.trim().to_string();
+                // The game resolves the actual hull from this stock variant.
+                hull = variant.clone();
+                stock_by_id = true;
+            }
+        }
         if hull.is_empty() {
             continue;
         }
-        let stock = if source == "REFIT" || vents > 0 || caps > 0 || !hullmods.is_empty() {
+        let stock = if stock_by_id {
+            1
+        } else if source == "REFIT" || vents > 0 || caps > 0 || !hullmods.is_empty() {
             0
         } else if source == "STOCK"
             || (!variant.is_empty() && !variant.chars().all(|c| c.is_ascii_digit() || c.is_ascii_lowercase()))
@@ -331,6 +365,10 @@ pub fn parse_player_fleet(xml: &str) -> Result<String> {
                 .and_then(|v| v.trim().parse().ok())
                 .unwrap_or(0.0);
         }
+    }
+    if !out.lines().any(|l| l.starts_with("ship|")) {
+        let members = members.matches("<FMmbr ").count();
+        bail!("player fleet has no importable ships ({members} fleet member entries checked)");
     }
     Ok(format!("credits={credits}\n{out}"))
 }

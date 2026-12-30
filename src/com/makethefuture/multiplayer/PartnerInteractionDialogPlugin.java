@@ -207,12 +207,18 @@ public final class PartnerInteractionDialogPlugin implements InteractionDialogPl
         options().clearOptions();
         String partner = peerDisplayName();
         text().addPara("Your partner's fleet: " + partner + ".");
+        // Scope partner-specific offers to the clicked partner fleet. A direct click on an enemy fleet has no
+        // partner peer ID; that path is routed only for the active co-op battle and keeps its Join Battle option.
+        String targetPeerId = PartnerFleetController.peerIdOf(dialog.getInteractionTarget());
+        if (targetPeerId == null) targetPeerId = "";
         PartnerTradeController trade = PartnerTradeController.get();
         if (trade.getPhase() == PartnerTradeController.Phase.OFFER_RECEIVED) {
-            String offerDesc = PartnerTradeController.describe(trade.getTheirBundle());
-            text().addPara(partner + " has sent you a trade offer"
-                    + (offerDesc.isEmpty() ? "" : ": " + offerDesc)
-                    + ". Select Trade to review and respond in the cargo screen.", Misc.getHighlightColor());
+            if (targetPeerId.isEmpty() || targetPeerId.equals(trade.getTradePartnerPeerId())) {
+                String offerDesc = PartnerTradeController.describe(trade.getTheirBundle());
+                text().addPara(partner + " has sent you a trade offer"
+                        + (offerDesc.isEmpty() ? "" : ": " + offerDesc)
+                        + ". Select Trade to review and respond in the cargo screen.", Misc.getHighlightColor());
+            }
         } else if (trade.getPhase() == PartnerTradeController.Phase.OFFER_SENT) {
             text().addPara("Your trade offer is waiting for " + partner + " to answer.", Misc.getHighlightColor());
         } else if (trade.isBusy()) {
@@ -221,7 +227,8 @@ public final class PartnerInteractionDialogPlugin implements InteractionDialogPl
             text().addPara(trade.getLastResult(), resultColor(trade.getLastResult()));
         }
         LiveCombatController liveTop = LiveCombatController.get();
-        if (liveTop.getPhase() == LiveCombatController.Phase.CAN_JOIN) {
+        if (liveTop.getPhase() == LiveCombatController.Phase.CAN_JOIN
+                && (targetPeerId.isEmpty() || MultiplayerCampaignPlugin.isActiveCoopPeer(liveTop, targetPeerId))) {
             text().addPara(partner + " is fighting " + (liveTop.getEnemyName().isEmpty() ? "a fleet" : liveTop.getEnemyName())
                     + ". You can join the battle as an ally.", Misc.getHighlightColor());
             options().addOption("Join Battle", OPT_JOIN_BATTLE, "Join your partner's battle and fight alongside them.");
@@ -237,7 +244,8 @@ public final class PartnerInteractionDialogPlugin implements InteractionDialogPl
         LiveCombatController live = LiveCombatController.get();
         if (live.getPhase() == LiveCombatController.Phase.CAN_JOIN) {
             // shown at the top
-        } else if (live.getPhase() == LiveCombatController.Phase.PVP_RECEIVED) {
+        } else if (live.getPhase() == LiveCombatController.Phase.PVP_RECEIVED
+                && (targetPeerId.isEmpty() || targetPeerId.equals(live.getPvpOpponentPeerId()))) {
             text().addPara(partner + " challenges you to a battle between your fleets.", Misc.getHighlightColor());
             boolean sim = live.isSimulatedPvp();
             options().addOption(sim ? "Accept Simulated PvP Battle" : "Accept Real PvP Battle", OPT_PVP_ACCEPT,

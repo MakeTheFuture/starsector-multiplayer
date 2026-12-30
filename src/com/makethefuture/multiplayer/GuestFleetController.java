@@ -10,6 +10,7 @@ import com.makethefuture.multiplayer.net.TradeProtocol.Bundle;
 import com.makethefuture.multiplayer.net.TradeProtocol.Entry;
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.campaign.CampaignFleetAPI;
+import com.fs.starfarer.api.campaign.CampaignUIAPI;
 import com.fs.starfarer.api.campaign.CargoAPI;
 import com.fs.starfarer.api.campaign.CargoAPI.CargoItemType;
 import com.fs.starfarer.api.campaign.LocationAPI;
@@ -17,6 +18,7 @@ import com.fs.starfarer.api.campaign.SectorAPI;
 import com.fs.starfarer.api.characters.FullName;
 import com.fs.starfarer.api.characters.PersonAPI;
 import com.fs.starfarer.api.combat.ShipVariantAPI;
+import com.fs.starfarer.api.combat.ViewportAPI;
 import com.fs.starfarer.api.fleet.FleetMemberAPI;
 
 /**
@@ -90,14 +92,22 @@ public final class GuestFleetController {
     private String lastSaved = null;
     private boolean wasLinked = false;
     private boolean setupDialogWanted = false;
+    private volatile int importSerial = 0;
+    private int importRetries = 0;
+    private volatile MultiplayerHelperClient.SaveReadResult importRead = null;
+    private long importStartedMs = 0L;
+    private String lookupChoice = "";
+    private String lookupImportSave = "";
+    private String lookupStarterPreset = "";
+    private static final long IMPORT_TIMEOUT_MS = 30000L;
     private final List<String> notes = new ArrayList<String>();
-    /** Set when a fresh/clone/import start should place the Guest next to the Host's live position. */
-    private boolean snapToHostPending = false;
-    private long snapRequestedMs = 0L;
-    /** Give up waiting for the Host's live position after this long. */
-    private static final long SNAP_TIMEOUT_MS = 15000L;
-    /** Offset from the Host so the new fleet does not stack exactly on top of the Host. */
-    public static final float SNAP_OFFSET = 220f;
+    /** Set when a fresh/clone/import start should place the Guest at a reputation-based spawn location. */
+    private boolean spawnPlacementPending = false;
+    private long spawnRequestedMs = 0L;
+    /** Wait up to this long for FactionRepSyncController to align standings with the Host before spawning. */
+    private static final long SPAWN_REP_WAIT_TIMEOUT_MS = 5000L;
+    /** Give up waiting for a valid sector/fleet to place the Guest after this long. */
+    private static final long SPAWN_TIMEOUT_MS = 15000L;
 
     private GuestFleetController() {}
 
@@ -124,6 +134,20 @@ public final class GuestFleetController {
                     s.hull = p.get(1).trim();
                     s.variant = p.get(2).trim();
                     s.stock = p.size() > 3 && "1".equals(p.get(3).trim());
+                    if (s.stock && s.hull.equals(s.variant)) {
+                        // Stock ships in vanilla saves carry only their variant ID.
+                        try {
+                            com.fs.starfarer.api.SettingsAPI st = Global.getSettings();
+                            if (st != null && st.doesVariantExist(s.variant)) {
+                                ShipVariantAPI v = st.getVariant(s.variant);
+                                if (v != null && v.getHullSpec() != null && v.getHullSpec().getHullId() != null) {
+                                    s.hull = v.getHullSpec().getHullId();
+                                }
+                            }
+                        } catch (RuntimeException ignored) {
+                            // Keep the variant ID; applying the fleet reports ships that cannot be built.
+                        }
+                    }
                     s.name = p.size() > 4 ? p.get(4).trim() : "";
                     s.slots = p.size() > 5 ? p.get(5).trim() : "";
                     s.hullmods = p.size() > 6 ? p.get(6).trim() : "";
@@ -236,8 +260,15 @@ public final class GuestFleetController {
      * Returns false (and changes nothing) if the text has no ship that can be built.
      */
     public static boolean apply(String text) {
+        return apply(text, new String[1]);
+    }
+
+    static boolean apply(String text, String[] error) {
         CampaignFleetAPI f = player();
-        if (f == null) return false;
+        if (f == null) {
+            error[0] = "player fleet is not available";
+            return false;
+        }
         FleetRecord r = parse(text);
         List<FleetMemberAPI> built = new ArrayList<FleetMemberAPI>();
         for (ShipRecord s : r.ships) {
@@ -245,7 +276,16 @@ public final class GuestFleetController {
             FleetMemberAPI m = PlayerGoods.createShipWithDesign(s.hull, s.variant, stock, s.name, s.slots, s.hullmods, s.wings, s.vents, s.caps);
             if (m != null) built.add(m);
         }
-        if (built.isEmpty()) return false;
+        if (built.isEmpty()) {
+            StringBuilder ships = new StringBuilder();
+            for (ShipRecord s : r.ships) {
+                if (ships.length() > 0) ships.append(", ");
+                ships.append(s.hull).append('/').append(s.variant);
+                if (ships.length() > 300) break;
+            }
+            error[0] = "none of the saved ships could be created in this game: " + ships;
+            return false;
+        }
         try {
             for (FleetMemberAPI m : f.getFleetData().getMembersListCopy()) {
                 f.getFleetData().removeFleetMember(m);
@@ -268,6 +308,7 @@ public final class GuestFleetController {
             }
             return true;
         } catch (RuntimeException e) {
+            error[0] = "could not apply the fleet: " + e.toString();
             log.warn("Multiplayer: could not use the kept Guest fleet", e);
             return false;
         }
@@ -532,11 +573,22 @@ public final class GuestFleetController {
 
     /** Applies an already-read and visually filtered fleet payload from a local save. */
     public synchronized void chooseImportFiltered(String filteredFleet) {
+        chooseImportFiltered(importName, filteredFleet);
+    }
+
+    public synchronized void chooseImportFiltered(String saveName, String filteredFleet) {
         if (stage != Stage.CHOOSING) return;
-        if (filteredFleet != null && hasShips(filteredFleet) && apply(filteredFleet)) {
+        String[] error = new String[1];
+        if (filteredFleet != null && hasShips(filteredFleet) && apply(filteredFleet, error)) {
             notes.add("Your selected ships were brought into this game.");
             finishSetup();
         } else {
+            MultiplayerHelperClient.SaveReadResult read = importRead;
+            if (read == null || saveName == null || !read.saveName.equals(saveName)) {
+                read = new MultiplayerHelperClient.SaveReadResult(saveName, "", "");
+            }
+            String reason = error[0] != null ? error[0] : "selected fleet contains no ships";
+            log.warn("Multiplayer: saved-fleet import failed; asking Guest to choose a fleet | " + read.logFields(reason));
             notes.add("Could not bring the selected ships into this game. Please choose again.");
             stage = Stage.CHOOSING;
             setupDialogWanted = true;
@@ -546,17 +598,40 @@ public final class GuestFleetController {
     public synchronized void chooseImport(String saveName) {
         if (stage != Stage.CHOOSING || saveName == null || saveName.isEmpty()) return;
         stage = Stage.IMPORTING;
+        setupDialogWanted = false;
         importDone = false;
         importOk = false;
         importFleet = "";
         importName = saveName;
-        MultiplayerHelperClient.readSaveFleet(saveName, new MultiplayerHelperClient.FleetCallback() {
-            public void done(boolean ok, boolean found, String fleet) {
-                importOk = ok && found;
-                importFleet = fleet == null ? "" : fleet;
-                importDone = true;
-            }
-        });
+        importRead = new MultiplayerHelperClient.SaveReadResult(saveName, "", "");
+        importStartedMs = System.currentTimeMillis();
+        final int serial = ++importSerial;
+        try {
+            MultiplayerHelperClient.readSaveFleet(saveName, new MultiplayerHelperClient.SaveFleetCallback() {
+                public void details(MultiplayerHelperClient.SaveReadResult result) {
+                    synchronized (GuestFleetController.this) {
+                        if (serial == importSerial) importRead = result;
+                    }
+                }
+                public void done(boolean ok, boolean found, String fleet) {
+                    synchronized (GuestFleetController.this) {
+                        if (serial != importSerial) return;
+                        importOk = ok && found;
+                        importFleet = fleet == null ? "" : fleet;
+                        importDone = true;
+                    }
+                }
+            });
+        } catch (RuntimeException e) {
+            importRead = new MultiplayerHelperClient.SaveReadResult(saveName, "", "could not start reading the save: " + e.toString());
+            importOk = false;
+            importDone = true;
+        }
+    }
+
+    private MultiplayerHelperClient.SaveReadResult currentImportRead() {
+        MultiplayerHelperClient.SaveReadResult read = importRead;
+        return read != null ? read : new MultiplayerHelperClient.SaveReadResult(importName, "", "");
     }
 
     /** The Guest closed the setup without choosing: keep the current fleet (same as Clone Host's fleet). */
@@ -572,10 +647,12 @@ public final class GuestFleetController {
     }
 
     private void finishSetup() {
-        snapToHostPending = true;
-        snapRequestedMs = System.currentTimeMillis();
+        spawnPlacementPending = true;
+        spawnRequestedMs = System.currentTimeMillis();
         applyConfiguredPlayerName(Global.getSector());
         markSetupDone();
+        MultiplayerConfig.consumeGuestStartChoice();
+        setupDialogWanted = false;
         stage = Stage.READY;
         lastSaveMs = 0;
         lastSaved = null;
@@ -662,10 +739,16 @@ public final class GuestFleetController {
 
     /** Called when a campaign is loaded, so a new game starts the check again. */
     public synchronized void onLoad() {
+        lookupSerial++;
+        importSerial++;
+        lookupChoice = "";
+        lookupImportSave = "";
+        lookupStarterPreset = "";
         stage = Stage.IDLE;
         key = "";
         wasLinked = false;
         setupDialogWanted = false;
+        spawnPlacementPending = false;
         lastSaved = null;
     }
 
@@ -682,9 +765,9 @@ public final class GuestFleetController {
         boolean guest = linked && !session.isHostSide();
         long now = System.currentTimeMillis();
 
-        if (snapToHostPending && guest) trySnapNextToHost(session);
+        if (spawnPlacementPending && guest) tryPlaceNewGuest(session);
         if (!guest) {
-            snapToHostPending = false;
+            spawnPlacementPending = false;
             if (wasLinked && stage == Stage.READY) saveNow();
             if (!linked) {
                 wasLinked = false;
@@ -707,6 +790,11 @@ public final class GuestFleetController {
                 String seed = "";
                 try { seed = Global.getSector().getSeedString(); } catch (RuntimeException e) { seed = ""; }
                 key = keyFor(seed);
+                MultiplayerConfig.restoreGuestStartChoice();
+                MultiplayerConfig startCfg = MultiplayerConfig.get();
+                lookupChoice = startCfg.guestStartChoice == null ? "" : startCfg.guestStartChoice.trim().toLowerCase(Locale.ROOT);
+                lookupImportSave = startCfg.guestImportSave == null ? "" : startCfg.guestImportSave.trim();
+                lookupStarterPreset = startCfg.guestStarterPreset == null ? "" : startCfg.guestStarterPreset.trim();
                 stage = Stage.LOOKING_UP;
                 lookupStartedMs = now;
                 lookupDone = false;
@@ -725,7 +813,10 @@ public final class GuestFleetController {
             }
             case LOOKING_UP: {
                 if (!lookupDone && now - lookupStartedMs < LOOKUP_TIMEOUT_MS) break;
-                String preChoice = MultiplayerConfig.get().guestStartChoice;
+                MultiplayerConfig.restoreGuestStartChoice();
+                MultiplayerConfig cfg = MultiplayerConfig.get();
+                String preChoice = cfg.guestStartChoice == null ? "" : cfg.guestStartChoice.trim().toLowerCase(Locale.ROOT);
+                if (preChoice.isEmpty() && !lookupChoice.isEmpty()) preChoice = lookupChoice;
                 if (lookupDone && shouldRestoreSavedGuestFleet(lookupFound, preChoice)) {
                     if (apply(lookupFleet)) notes.add("Your fleet from the last time you joined this game was brought back.");
                     markSetupDone();
@@ -735,14 +826,28 @@ public final class GuestFleetController {
                     stage = Stage.READY;
                 } else {
                     stage = Stage.CHOOSING;
-                    String pre = MultiplayerConfig.get().guestStartChoice;
-                    String preSave = MultiplayerConfig.get().guestImportSave;
-                    if ("fresh".equalsIgnoreCase(pre)) {
-                        chooseStartFresh(MultiplayerConfig.get().guestStarterPreset);
-                    } else if ("clone".equalsIgnoreCase(pre)) {
+                    String pre = preChoice;
+                    String preSave = cfg.guestImportSave == null ? "" : cfg.guestImportSave.trim();
+                    if (preSave.isEmpty() && "import".equals(lookupChoice)) preSave = lookupImportSave;
+                    String preset = cfg.guestStarterPreset == null ? "" : cfg.guestStarterPreset.trim();
+                    if (preset.isEmpty() && "fresh".equals(lookupChoice)) preset = lookupStarterPreset;
+                    if ("fresh".equals(pre)) {
+                        log.info("Multiplayer: applying pre-join fleet choice | choice=fresh");
+                        chooseStartFresh(preset);
+                    } else if ("clone".equals(pre)) {
+                        log.info("Multiplayer: applying pre-join fleet choice | choice=clone");
                         chooseCloneHost();
-                    } else if ("import".equalsIgnoreCase(pre) && preSave != null && !preSave.trim().isEmpty()) {
-                        chooseImport(preSave.trim());
+                    } else if ("import".equals(pre)) {
+                        if (!preSave.isEmpty()) {
+                            log.info("Multiplayer: applying pre-join fleet choice | choice=import save="
+                                    + MultiplayerHelperClient.logValue(preSave));
+                            importRetries = 0;
+                            chooseImport(preSave);
+                        } else {
+                            log.warn("Multiplayer: pre-join fleet import has no selected save | save=\"\" path=\"\" reason=\"no save was selected\"");
+                            notes.add("No save was selected for importing your fleet. Please choose again.");
+                            setupDialogWanted = true;
+                        }
                     } else {
                         setupDialogWanted = true;
                     }
@@ -750,15 +855,40 @@ public final class GuestFleetController {
                 break;
             }
             case IMPORTING: {
-                if (!importDone) break;
-                if (importOk && hasShips(importFleet) && apply(importFleet)) {
-                    notes.add("Your fleet from your save was brought into this game.");
-                    finishSetup();
-                } else {
-                    notes.add("Could not read the fleet from that save. Please choose again.");
+                boolean timedOut = !importDone && now - importStartedMs >= IMPORT_TIMEOUT_MS;
+                if (!importDone && !timedOut) break;
+                String failure = timedOut
+                        ? "timed out after " + IMPORT_TIMEOUT_MS + " ms waiting for Multiplayer Helper"
+                        : currentImportRead().reason;
+                if ((!importOk || timedOut) && importRetries < 1) {
+                    importRetries++;
+                    if (failure.isEmpty()) failure = "Multiplayer Helper did not return the saved fleet";
+                    log.info("Multiplayer: retrying saved-fleet import after helper read failure | "
+                            + currentImportRead().logFields(failure));
                     stage = Stage.CHOOSING;
-                    setupDialogWanted = true;
+                    chooseImport(importName);
+                    break;
                 }
+                String[] applyError = new String[1];
+                if (!timedOut && importOk && hasShips(importFleet)) {
+                    if (player() == null && now - importStartedMs < IMPORT_TIMEOUT_MS) break;
+                    if (apply(importFleet, applyError)) {
+                        log.info("Multiplayer: saved fleet imported | save=" + MultiplayerHelperClient.logValue(importName));
+                        notes.add("Your fleet from your save was brought into this game.");
+                        finishSetup();
+                        break;
+                    }
+                }
+                if (applyError[0] != null) failure = applyError[0];
+                else if (!timedOut && importOk && !hasShips(importFleet)) failure = "saved fleet contains no ships";
+                if (failure.isEmpty()) failure = "Multiplayer Helper did not return the saved fleet";
+                String diagnostic = currentImportRead().logFields(failure);
+                importSerial++;
+                log.warn("Multiplayer: saved-fleet import failed; asking Guest to choose a fleet | " + diagnostic);
+                notes.add("Could not read the fleet from that save. Please choose again.");
+                stage = Stage.CHOOSING;
+                setupDialogWanted = true;
+                MultiplayerConfig.consumeGuestStartChoice();
                 break;
             }
             case CHOOSING:
@@ -776,50 +906,106 @@ public final class GuestFleetController {
     }
 
     /**
-     * Places a newly joined Guest (Start Fresh, Clone Host's Fleet, Import from Save) next to the Host's
-     * current live location once the Host's position has been received. Restored saved fleets never snap.
+     * Places a newly joined Own Fleet Guest (Start Fresh, Clone Host's Fleet, Import from Save)
+     * in Corvus (unless Jangala's owner is hostile to the player) or, when it is hostile, at the
+     * home/capital market of the friendliest non-hostile faction (least unfriendly core market if
+     * every faction is hostile), once shared faction standings have aligned with the Host.
+     * Restored saved fleets, riders, and spectators are never relocated by this method.
      */
-    private void trySnapNextToHost(MultiplayerSession session) {
-        if (System.currentTimeMillis() - snapRequestedMs > SNAP_TIMEOUT_MS) {
-            snapToHostPending = false;
+    private void tryPlaceNewGuest(MultiplayerSession session) {
+        long elapsed = System.currentTimeMillis() - spawnRequestedMs;
+        if (elapsed > SPAWN_TIMEOUT_MS) {
+            spawnPlacementPending = false;
+            log.warn("Multiplayer: guest spawn placement timed out after " + elapsed + "ms");
+            return;
+        }
+        boolean repAligned = FactionRepSyncController.get().isAlignedWithHost();
+        if (!repAligned && elapsed < SPAWN_REP_WAIT_TIMEOUT_MS) {
             return;
         }
         try {
             SectorAPI sector = Global.getSector();
             CampaignFleetAPI me = sector == null ? null : sector.getPlayerFleet();
             if (me == null) return;
-            com.makethefuture.multiplayer.net.MultiplayerMessage host = null;
-            for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
-                if (rp != null && MultiplayerSession.HOST_PEER_ID.equals(rp.id) && rp.lastState != null) host = rp.lastState;
+            GuestSpawnSelector.SpawnDecision decision = GuestSpawnSelector.selectFromSector(sector, session.localPeerId());
+            if (decision == null) {
+                spawnPlacementPending = false;
+                log.warn("Multiplayer: guest spawn placement found no eligible location; keeping current position");
+                return;
             }
-            if (host == null) return;
-            LocationAPI target = PartnerFleetController.resolveLocation(sector, host.get("loc", ""));
-            if (target == null) return;
-            float hx = host.getFloat("x", 0f);
-            float hy = host.getFloat("y", 0f);
-            // Spread several Guests around the Host by peer id so they do not land on the same spot.
-            int slot = 0;
-            String myId = session.localPeerId();
-            for (int i = 0; i < myId.length(); i++) slot = slot * 31 + myId.charAt(i);
-            double angle = Math.toRadians((Math.abs(slot) % 8) * 45.0);
-            float x = hx + (float) Math.cos(angle) * SNAP_OFFSET;
-            float y = hy + (float) Math.sin(angle) * SNAP_OFFSET;
-            LocationAPI cur = me.getContainingLocation();
-            if (cur != target) {
-                if (cur != null) cur.removeEntity(me);
-                target.addEntity(me);
-                me.setContainingLocation(target);
+            LocationAPI target = decision.liveLocation != null
+                    ? decision.liveLocation
+                    : PartnerFleetController.resolveLocation(sector, decision.locationId);
+            if (target == null) {
+                spawnPlacementPending = false;
+                log.warn("Multiplayer: guest spawn location could not be resolved | loc=" + decision.locationId);
+                return;
             }
-            me.setLocation(x, y);
-            me.clearAssignments();
-            me.setVelocity(0f, 0f);
-            me.setMoveDestination(x, y);
-            snapToHostPending = false;
-            log.info("Multiplayer: placed the newly joined Guest next to the Host in " + target.getId());
+            float x = decision.x;
+            float y = decision.y;
+            LocationAPI prevView = sector.getCurrentLocation();
+            relocateLocalPlayerFleet(sector, me, target, x, y, 0f, 0f, true, true);
+            spawnPlacementPending = false;
+            String fromId = prevView == null ? "none" : prevView.getId();
+            log.info("Multiplayer: guest join view switched | from=" + fromId
+                    + " to=" + target.getId()
+                    + " pos=(" + Math.round(x) + "," + Math.round(y) + ")"
+                    + " sameLoc=" + (prevView == target));
+            log.info("Multiplayer: guest spawn placed | " + decision.logSummary(fromId, repAligned));
         } catch (RuntimeException e) {
-            snapToHostPending = false;
-            log.warn("Multiplayer: could not place the Guest next to the Host", e);
+            spawnPlacementPending = false;
+            log.warn("Multiplayer: could not place the newly joined Guest", e);
         }
+    }
+
+    /**
+     * Relocates the local player fleet to {@code target} at {@code (x, y)}, switches the active
+     * campaign view when needed, clears leftover orbit/interaction/course state, and recenters the
+     * camera on the fleet using Starsector's native API.
+     *
+     * @return true when the displayed sector location or fleet containing location changed
+     */
+    static boolean relocateLocalPlayerFleet(SectorAPI sector, CampaignFleetAPI fleet, LocationAPI target,
+                                            float x, float y, float vx, float vy,
+                                            boolean clearCourse, boolean recenterCamera) {
+        if (sector == null || fleet == null || target == null) return false;
+        LocationAPI prevLoc = fleet.getContainingLocation();
+        LocationAPI prevView = sector.getCurrentLocation();
+        boolean movedLocation = prevLoc != target || prevView != target;
+        if (prevLoc != target) {
+            if (prevLoc != null) prevLoc.removeEntity(fleet);
+            target.addEntity(fleet);
+            fleet.setContainingLocation(target);
+        }
+        fleet.setOrbit(null);
+        fleet.setInteractionTarget(null);
+        fleet.clearAssignments();
+        fleet.setLocation(x, y);
+        fleet.setVelocity(vx, vy);
+        fleet.setMoveDestination(x, y);
+        fleet.setMoveDestinationOverride(x, y);
+        if (prevView != target) {
+            sector.setCurrentLocation(target);
+        }
+        if (clearCourse || recenterCamera) {
+            try {
+                CampaignUIAPI ui = sector.getCampaignUI();
+                if (ui != null) {
+                    if (clearCourse) ui.clearLaidInCourse();
+                    if (recenterCamera) ui.resetViewOffset();
+                }
+            } catch (RuntimeException ignored) {}
+        }
+        if (recenterCamera) {
+            try {
+                ViewportAPI vp = sector.getViewport();
+                if (vp != null) {
+                    if (vp.isExternalControl()) vp.setExternalControl(false);
+                    if (fleet.getLocation() != null) vp.setCenter(fleet.getLocation());
+                }
+            } catch (RuntimeException ignored) {}
+        }
+        return movedLocation;
     }
 
     static String lower(String s) { return s == null ? "" : s.toLowerCase(Locale.ROOT); }

@@ -127,19 +127,24 @@ final class SessionWorldRoutes {
             MultiplayerSession.enqueueBounded(session.spaceEntityQueue, m, 400);
             session.broadcast(m, from.id);
             return true;
+        } else if (ContactsAndWorldProtocol.COMM_DIR_RESYNC_REQUEST.equals(type)) {
+            String mid = m.get("mid", "");
+            if (from != null && from.id != null && !from.id.isEmpty() && !mid.isEmpty() && mid.length() <= 256) {
+                ContactsAndWorldManagersController.get().queueCommDirResync(mid, from.id);
+            }
+            return true;
         } else if (ContactsAndWorldProtocol.isContactsOrWorldMgrMessage(type)) {
             if (!SessionAuthorityPolicy.canPeerSendCampaignMessage(type, from.id, session.worldAuthorityPeerId)) {
-                MultiplayerSession.log.warn("Multiplayer: dropped authority-only campaign message " + type + " from non-authority peer " + from.id);
+                MultiplayerSession.log.warn("Multiplayer [SECURITY]: dropped authority-only campaign message " + type + " from non-authority peer " + from.id);
                 return true;
             }
+            m.put("origin", from.id);
             MultiplayerSession.enqueueBounded(session.contactsWorldQueue, m, 400);
             session.broadcast(m, from.id);
             return true;
         } else if (MultiplayerProtocol.CLOCK_SYNC.equals(type)) {
-            if (SessionAuthorityPolicy.isPeerClockAuthority(from.id, session.regionSnapshot, session.worldAuthorityPeerId)) {
-                MultiplayerSession.enqueueBounded(session.clockSyncQueue, m, 16);
-                session.broadcast(m, from.id);
-            }
+            // Only the Host owns the campaign clock. Guests never change or relay it.
+            MultiplayerSession.log.warn("Multiplayer [SECURITY]: dropped campaign clock update from guest " + from.id);
             return true;
         } else if (MultiplayerProtocol.ORBIT_SYNC.equals(type)) {
             if (session.isPeerAuthorizedForRegionMessage(from.id, m)) {
@@ -160,7 +165,8 @@ final class SessionWorldRoutes {
     /** Handles Joiner-side world/campaign sync packets. Returns true if handled. */
     boolean handleJoiner(MultiplayerMessage m, String type) {
         if (com.makethefuture.multiplayer.net.MarketStockProtocol.handles(type)) {
-            if (com.makethefuture.multiplayer.net.MarketStockProtocol.SNAPSHOT.equals(type)) {
+            if (com.makethefuture.multiplayer.net.MarketStockProtocol.SNAPSHOT.equals(type)
+                    || com.makethefuture.multiplayer.net.MarketStockProtocol.REJECT.equals(type)) {
                 MultiplayerSession.enqueueBounded(session.marketEconomyQueue, m, 400);
             }
             return true;
@@ -214,7 +220,9 @@ final class SessionWorldRoutes {
             MultiplayerSession.enqueueBounded(session.contactsWorldQueue, m, 400);
             return true;
         } else if (MultiplayerProtocol.CLOCK_SYNC.equals(type)) {
-            MultiplayerSession.enqueueBounded(session.clockSyncQueue, m, 16);
+            if (OrbitAndClockSyncController.isHostClockMessage(m)) {
+                MultiplayerSession.enqueueBounded(session.clockSyncQueue, m, 16);
+            }
             return true;
         } else if (MultiplayerProtocol.ORBIT_SYNC.equals(type)) {
             MultiplayerSession.enqueueBounded(session.orbitSyncQueue, m, 64);
@@ -225,9 +233,10 @@ final class SessionWorldRoutes {
         } else if (MultiplayerProtocol.REGION_TABLE.equals(type)) {
             RegionAuthorityModel.Snapshot prevSnap = session.regionSnapshot;
             RegionAuthorityModel.Snapshot nextSnap = RegionAuthorityModel.decodeRegions(
-                    m.get("clk", MultiplayerSession.HOST_PEER_ID), m.get("r", ""));
+                    MultiplayerSession.HOST_PEER_ID,
+                    m.get("wa", m.get("clk", MultiplayerSession.HOST_PEER_ID)), m.get("r", ""));
             session.regionSnapshot = nextSnap;
-            session.worldAuthorityPeerId = nextSnap.clockAuthorityPeerId;
+            session.worldAuthorityPeerId = nextSnap.worldAuthorityPeerId;
             session.worldAuthSerial++;
             if (session.logRegionAuthorityChanges(prevSnap, nextSnap)) {
                 WorldDriftChecksumController.get().noteGraceWindow("region-authority-handoff");

@@ -176,6 +176,7 @@ public final class CampaignSpeedAndPauseController {
     private Boolean programmaticSpeedUp = null; // non-null when overridden by headless test harness
     private boolean localPauseVote = false;
     private boolean sharedPaused = false;
+    private boolean pendingSharedPauseRelease = false;
     private boolean speedUpActive = false;
     private int lastSpeedUpCount = 0;
     private int lastPauseCount = 0;
@@ -308,18 +309,37 @@ public final class CampaignSpeedAndPauseController {
         } catch (RuntimeException ignored) {}
     }
 
+    /**
+     * Single guarded unpause path for shared-pause releases.
+     * Refuses while a menu, dialog, core tab, or combat is open, deferring the release until
+     * the local block clears so closing a dialog that captured wasPaused=true cannot strand the player.
+     */
+    private boolean releaseSharedPause(SectorAPI sector, String reason) {
+        if (sector == null) return false;
+        if (isHardBlocked(sector)) {
+            pendingSharedPauseRelease = true;
+            log.info("Multiplayer: skipped shared-pause release while blocked | reason=" + reason);
+            return false;
+        }
+        pendingSharedPauseRelease = false;
+        try {
+            sector.setPaused(false);
+            return true;
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: failed to release shared pause | reason=" + reason, e);
+            return false;
+        }
+    }
+
     /** Called when a remote peer sends COOP_PAUSE_RESUME. */
     public synchronized void handleRemoteResume(String who, SectorAPI sector, long nowMs) {
         // 1.1.0: campaign unpause is fleet-captain consensus, carried by each captain's pause vote.
-        // A legacy resume message no longer forces everyone out of the shared pause.
+        // A legacy resume message no longer forces everyone out of the shared pause or unpauses local UI.
         if (sharedPaused) return;
         boolean wasPausedOrVoted = localPauseVote;
         sharedPaused = false;
         localPauseVote = false;
         suppressPauseUntilMs = nowMs + 1500L;
-        if (sector != null) {
-            try { sector.setPaused(false); } catch (RuntimeException ignored) {}
-        }
         if (wasPausedOrVoted) {
             String name = (who == null || who.trim().isEmpty()) ? "Your partner" : who.trim();
             showNotice(name + " resumed the game", 3000L, nowMs);
@@ -328,6 +348,7 @@ public final class CampaignSpeedAndPauseController {
 
     /** Immediately cancels/resets speed-up and shared pause when a new player joins. */
     public synchronized void onNewPlayerJoined(String joinerName, SectorAPI sector, long nowMs) {
+        boolean wasSharedPaused = sharedPaused;
         localRiderPauseSignal = false;
         boolean wasSpeed = speedUpActive || isLocalSpeedUpRequested() || lastSpeedUpCount > 0;
         boolean wasPause = sharedPaused || localPauseVote || lastPauseCount > 0;
@@ -341,8 +362,8 @@ public final class CampaignSpeedAndPauseController {
         lastPauseCount = 0;
         suppressPauseUntilMs = nowMs + 1500L;
         applyCampaignSpeed(sector, false);
-        if (sector != null) {
-            try { sector.setPaused(false); } catch (RuntimeException ignored) {}
+        if (wasSharedPaused) {
+            releaseSharedPause(sector, "player-joined");
         }
         String who = (joinerName == null || joinerName.trim().isEmpty()) ? "a player" : joinerName.trim();
         if (wasSpeed) {
@@ -438,11 +459,24 @@ public final class CampaignSpeedAndPauseController {
             lastRiderSignalSent = -1;
         }
         clearMisleadingRiderSpeedText(sector, session);
+        // 1.1.0 Row 4: Ride-Along / Spectator follow the Host. If the Host is paused or blocked in a
+        // dialog, hold their campaign paused even when an Own-Fleet captain keeps time running.
+        if (sector != null && OrbitAndClockSyncController.localFollowerLockedToHost(session)) {
+            try { if (!sector.isPaused()) sector.setPaused(true); } catch (RuntimeException e) {
+                log.warn("Multiplayer: could not hold follower paused with Host", e);
+            }
+        }
+    }
+
+    /** Pure: a Ride-Along/Spectator locked to a paused Host must not run its local campaign clock. */
+    public static boolean followerMayRunLocally(boolean followerLockedToHost) {
+        return !followerLockedToHost;
     }
 
     private static MethodHandle mhIsSticky;
     private static MethodHandle mhClearSticky;
     private static boolean stickyLookupAttempted = false;
+    private static Class<?> stickyDisplayClass;
 
     /** Removes vanilla's local "Speeding up time" banner on a Rider when shared time is not sped up. */
     public synchronized void clearMisleadingRiderSpeedText(SectorAPI sector, MultiplayerSession session) {
@@ -453,16 +487,17 @@ public final class CampaignSpeedAndPauseController {
             if (ui == null) return;
             com.fs.starfarer.api.campaign.MessageDisplayAPI display = ui.getMessageDisplay();
             if (display == null) return;
-            if (!stickyLookupAttempted) {
+            Class<?> cls = display.getClass();
+            if (!GameDiscovery.isStickyMessageDisplay(cls)) return;
+            if (!stickyLookupAttempted || stickyDisplayClass != cls) {
                 stickyLookupAttempted = true;
-                Class<?> cls = Class.forName("com.fs.starfarer.campaign.ui.private");
+                stickyDisplayClass = cls;
                 mhIsSticky = MethodHandles.publicLookup().findVirtual(cls, "isSticky",
                         MethodType.methodType(boolean.class, String.class));
                 mhClearSticky = MethodHandles.publicLookup().findVirtual(cls, "clearSticky",
                         MethodType.methodType(void.class));
             }
             if (mhIsSticky == null || mhClearSticky == null) return;
-            if (!"com.fs.starfarer.campaign.ui.private".equals(display.getClass().getName())) return;
             if ((boolean) mhIsSticky.invoke(display, "Speeding up time")) {
                 mhClearSticky.invoke(display);
             }
@@ -524,6 +559,9 @@ public final class CampaignSpeedAndPauseController {
                 // Keep programmaticSpeedUp only if not hard-blocked; if hard-blocked, it does not count
             }
             localPauseVote = false;
+        } else if (pendingSharedPauseRelease && !sharedPaused
+                && !OrbitAndClockSyncController.localFollowerLockedToHost(session)) {
+            releaseSharedPause(sector, "deferred-after-block");
         }
 
         // Build peer vote table
@@ -602,11 +640,12 @@ public final class CampaignSpeedAndPauseController {
                 // Someone entered combat/menu -> drop shared pause cleanly
                 sharedPaused = false;
                 localPauseVote = false;
+                releaseSharedPause(sector, "peer-blocked");
             } else if (allCaptainsReadyToResume(c)) {
                 sharedPaused = false;
                 localPauseVote = false;
                 suppressPauseUntilMs = nowMs + 1500L;
-                try { sector.setPaused(false); } catch (RuntimeException ignored) {}
+                releaseSharedPause(sector, "consensus-resume");
                 showNotice(RESUME_NOTICE, 2500L, nowMs);
             } else {
                 try { if (!sector.isPaused()) sector.setPaused(true); } catch (RuntimeException ignored) {}
@@ -614,6 +653,7 @@ public final class CampaignSpeedAndPauseController {
             }
         } else if (c.allVotedPause && nowMs >= suppressPauseUntilMs) {
             sharedPaused = true;
+            pendingSharedPauseRelease = false;
             speedUpActive = false;
             applyCampaignSpeed(sector, false);
             try { sector.setPaused(true); } catch (RuntimeException ignored) {}
@@ -715,7 +755,8 @@ public final class CampaignSpeedAndPauseController {
 
     private boolean isHardBlocked(SectorAPI sector) {
         try {
-            if (Global.getSettings().getCurrentState() == GameState.COMBAT) return true;
+            com.fs.starfarer.api.SettingsAPI settings = Global.getSettings();
+            if (settings != null && settings.getCurrentState() == GameState.COMBAT) return true;
             // An open fleet warning pop-up votes to pause instead of blocking shared pause.
             if (FleetWarningPopupController.get().isWarningPopupOpenOnly(sector)) return false;
             CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
@@ -723,6 +764,7 @@ public final class CampaignSpeedAndPauseController {
             return ui.isShowingDialog() || ui.getCurrentInteractionDialog() != null
                     || ui.getCurrentCoreTab() != null || ui.isShowingMenu();
         } catch (RuntimeException e) {
+            log.warn("Multiplayer: hard-blocked check failed", e);
             return false;
         }
     }
@@ -768,12 +810,13 @@ public final class CampaignSpeedAndPauseController {
     }
 
     public synchronized void beforeSave(SectorAPI sector) {
+        boolean wasSharedPaused = sharedPaused;
         restoreSpeedMult();
-        if (sharedPaused && sector != null) {
-            try { sector.setPaused(false); } catch (RuntimeException ignored) {}
-        }
         sharedPaused = false;
         speedUpActive = false;
+        if (wasSharedPaused) {
+            releaseSharedPause(sector, "before-save");
+        }
         if (sector != null) {
             try { if (sector.isInFastAdvance()) sector.setInFastAdvance(false); } catch (RuntimeException ignored) {}
         }
@@ -785,6 +828,7 @@ public final class CampaignSpeedAndPauseController {
         programmaticSpeedUp = null;
         localPauseVote = false;
         sharedPaused = false;
+        pendingSharedPauseRelease = false;
         speedUpActive = false;
         lastSpeedUpCount = 0;
         lastPauseCount = 0;

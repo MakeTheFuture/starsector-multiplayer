@@ -806,7 +806,13 @@ impl HostProtocol {
             let _ = send.finish();
             return Ok(());
         }
-        if !offer.mod_list_hash.is_empty() && offer.mod_list_hash != hello.mod_list_hash {
+        let host_has_exemptions = !crate::parity::normalize_cosmetic_mods(&offer.profile.cosmetic_mods).is_empty();
+        let both_have_mod_lists = offer.profile.enabled_mods.is_some()
+            && hello.profile.as_ref().and_then(|g| g.enabled_mods.as_ref()).is_some();
+        if !offer.mod_list_hash.is_empty()
+            && offer.mod_list_hash != hello.mod_list_hash
+            && !(host_has_exemptions && both_have_mod_lists)
+        {
             let detail = hello
                 .profile
                 .as_ref()
@@ -818,16 +824,23 @@ impl HostProtocol {
             return Ok(());
         }
         // 0.9.0: compare enabled mods and versions before streaming the save.
-        if let Some(guest) = &hello.profile
-            && crate::parity::profiles_differ(&offer.profile, guest)
-        {
-            tracing::info!(
-                "join refused: mod/version mismatch: {}; the save was not sent",
-                crate::parity::describe_mismatch(&offer.profile, guest)
-            );
-            write_frame(&mut send, &serde_json::to_vec(&refuse(REFUSE_MOD_MISMATCH))?).await?;
-            let _ = send.finish();
-            return Ok(());
+        if let Some(guest) = &hello.profile {
+            if crate::parity::profiles_differ(&offer.profile, guest) {
+                tracing::info!(
+                    "join refused: mod/version mismatch: {}; the save was not sent",
+                    crate::parity::describe_mismatch(&offer.profile, guest)
+                );
+                write_frame(&mut send, &serde_json::to_vec(&refuse(REFUSE_MOD_MISMATCH))?).await?;
+                let _ = send.finish();
+                return Ok(());
+            }
+            let exempted = crate::parity::exempted_differences(&offer.profile, guest);
+            if !exempted.is_empty() {
+                tracing::info!(
+                    "join accepted with host cosmeticMods exemptions: [{}]",
+                    exempted.join(", ")
+                );
+            }
         }
         if !self.stats.published.load(Ordering::SeqCst) {
             tracing::info!("join refused: the host's room is not published yet");

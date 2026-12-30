@@ -167,6 +167,7 @@ final class GroundRaidVfxSync {
                 return;
             }
             if (!LocalFleetState.locationId(sector.getCurrentLocation()).equals(p.loc)) return;
+            if (!session.isHostSide() && session.isLocalSpectator()) return;
             Limiter local = state(session).local;
             synchronized (local) {
                 if (!local.admit(p, now())) return;

@@ -4,7 +4,13 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.io.IOException;
+import java.awt.image.BufferedImage;
+import java.io.BufferedInputStream;
 import java.io.InputStream;
+import java.util.Iterator;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -28,7 +34,6 @@ import com.fs.starfarer.api.characters.PersonAPI;
 import com.fs.starfarer.api.combat.CombatEngineAPI;
 import com.fs.starfarer.api.combat.ShipAPI;
 import com.fs.starfarer.api.fleet.FleetMemberAPI;
-import com.fs.starfarer.api.graphics.SpriteAPI;
 import com.makethefuture.multiplayer.PortraitBadgeCompositor.Role;
 import com.makethefuture.multiplayer.net.RiderProtocol;
 
@@ -39,7 +44,6 @@ import com.makethefuture.multiplayer.net.RiderProtocol;
  */
 public final class HumanPortraitBadgeController {
     private static final Logger log = Logger.getLogger(HumanPortraitBadgeController.class);
-    private static final String STAR = "graphics/icons/insignia/24x_star.png";
 
     private static final class SwitchBackend implements PortraitBadgeRegistry.Backend {
         PortraitBadgeRegistry.Backend delegate = new GlBackend();
@@ -191,8 +195,9 @@ public final class HumanPortraitBadgeController {
 
             PersonAPI local = sector.getPlayerPerson();
             Desired localDesired = hostSide ? new Desired("host", Role.HOST)
+                    : session.isLocalSpectator() ? new Desired("local:" + session.localPeerId(), Role.SPECTATOR)
                     : localRider ? new Desired(localRiderOwner(session), Role.RIDER)
-                    : new Desired("local:" + session.localPeerId(), Role.RIDER);
+                    : new Desired("local:" + session.localPeerId(), independentRole(sector.getPlayerFleet()));
             put(desired, order, local, localDesired);
 
             List<PersonAPI> candidates = new ArrayList<PersonAPI>();
@@ -210,8 +215,11 @@ public final class HumanPortraitBadgeController {
                 if (commander != null && !commander.isDefault() && !commander.isPlayer()
                         && ("mtf_mp_profile_" + rp.id).equals(commander.getId())) {
                     boolean isHost = MultiplayerSession.HOST_PEER_ID.equals(rp.id);
-                    put(desired, order, commander, new Desired(isHost ? "host" : "peer:" + rp.id,
-                            isHost ? Role.HOST : Role.RIDER));
+                    Role peerRole = isHost ? Role.HOST
+                            : rp.spectator ? Role.SPECTATOR
+                            : RiderProtocol.isRiderPeer(rp.riderOf) ? Role.RIDER
+                            : PortraitBadgeCompositor.independentRole(rp.ships >= 0 ? rp.ships : shipCount(f));
+                    put(desired, order, commander, new Desired(isHost ? "host" : "peer:" + rp.id, peerRole));
                     FleetMemberAPI flag = f.getFlagship();
                     PersonAPI captain = flag == null ? null : flag.getCaptain();
                     if (captain != null && captain == commander) {
@@ -225,6 +233,14 @@ public final class HumanPortraitBadgeController {
         } catch (RuntimeException | LinkageError e) {
             log.warn("Multiplayer: human portrait badge update failed", e);
         }
+    }
+
+    private static int shipCount(CampaignFleetAPI fleet) {
+        return fleet != null && fleet.getFleetData() != null ? fleet.getFleetData().getNumMembers() : -1;
+    }
+
+    private static Role independentRole(CampaignFleetAPI fleet) {
+        return PortraitBadgeCompositor.independentRole(shipCount(fleet));
     }
 
     private static void classify(PersonAPI p, PersonAPI local, boolean localRider, Map<String, Desired> riders,
@@ -381,21 +397,29 @@ public final class HumanPortraitBadgeController {
         private final List<Resource> pending = new ArrayList<Resource>();
         private volatile Thread renderThread;
         private Map<Object, Object> cache;
+        /** Vanilla API cannot register a runtime-generated portrait texture; these handles build and initialize an internal texture from in-memory pixels. */
         private MethodHandle constructor, setWidth, setHeight, setTextureWidth, setTextureHeight, setStoreId;
-        private Pixels star;
+        private final Map<Role, Pixels> roleIcons = new java.util.EnumMap<Role, Pixels>(Role.class);
 
         @SuppressWarnings("unchecked")
         private void init() throws Throwable {
             if (cache != null) return;
             ClassLoader loader = HumanPortraitBadgeController.class.getClassLoader();
+            // Vanilla API cannot register generated portrait textures; public MethodHandles access the internal Texture class to avoid writing badge image files.
             MethodHandles.Lookup lookup = MethodHandles.publicLookup();
             Class<?> texture = Class.forName("com.fs.graphics.Texture", true, loader);
+            // Vanilla API cannot create a portrait texture from generated pixels; this constructs an internal Texture wrapping the composed badge image.
             constructor = lookup.findConstructor(texture, MethodType.methodType(void.class, int.class, int.class, String.class));
             MethodType intSetter = MethodType.methodType(void.class, int.class);
+            // Vanilla API cannot set the logical width of a generated portrait texture; this sets the internal texture's displayed image width.
             setWidth = lookup.findVirtual(texture, "setWidth", intSetter);
+            // Vanilla API cannot set the logical height of a generated portrait texture; this sets the internal texture's displayed image height.
             setHeight = lookup.findVirtual(texture, "setHeight", intSetter);
+            // Vanilla API cannot generate portrait textures at runtime; this records the internal texture storage width for the generated badge image.
             setTextureWidth = lookup.findVirtual(texture, "setTextureWidth", intSetter);
+            // Vanilla API cannot generate portrait textures at runtime; this records the internal texture storage height for the generated badge image.
             setTextureHeight = lookup.findVirtual(texture, "setTextureHeight", intSetter);
+            // Vanilla resolves portrait paths through its texture store and exposes no API for generated portraits; this assigns the generated texture its store identifier.
             setStoreId = lookup.findVirtual(texture, "setIdInTextureStore", MethodType.methodType(void.class, String.class));
             Map<Object, Object> discovered = discoverTextureCache(loader, texture);
             if (discovered == null) throw new IllegalStateException("Starsector texture cache unavailable");
@@ -414,17 +438,28 @@ public final class HumanPortraitBadgeController {
             try {
                 init();
                 if (cache.containsKey(key)) throw new IllegalStateException("Portrait texture key already in use");
+                Pixels src = read(original);
+                Pixels icon = roleIcons.get(role);
+                if (icon == null) {
+                    try {
+                        icon = read(role.badgePath());
+                        roleIcons.put(role, icon);
+                    } catch (Throwable t) {
+                        log.warn("Multiplayer: " + role + " portrait badge unavailable; using fallback", t);
+                    }
+                }
+                int[] base = PortraitBadgeCompositor.resize(src.data, src.width, src.height);
+                int[] composite;
+                if (icon != null) {
+                    composite = PortraitBadgeCompositor.composeChip(base, 128, 128, role,
+                            icon.data, icon.width, icon.height);
+                } else {
+                    composite = PortraitBadgeCompositor.compose(base, 128, 128,
+                            role == Role.HOST ? Role.HOST : Role.RIDER, null, 0, 0);
+                }
                 previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
                 store = savePixelStore();
                 resetPixelStore();
-                Pixels src = read(original);
-                if (role == Role.HOST && star == null) {
-                    try { star = read(STAR); }
-                    catch (Throwable t) { log.warn("Multiplayer: vanilla host star unavailable; using fallback star", t); }
-                }
-                int[] base = PortraitBadgeCompositor.resize(src.data, src.width, src.height);
-                int[] composite = PortraitBadgeCompositor.compose(base, 128, 128, role,
-                        star == null ? null : star.data, star == null ? 0 : star.width, star == null ? 0 : star.height);
                 id = GL11.glGenTextures();
                 if (id == 0) throw new IllegalStateException("Could not allocate portrait texture");
                 GL11.glBindTexture(GL11.GL_TEXTURE_2D, id);
@@ -432,7 +467,7 @@ public final class HumanPortraitBadgeController {
                 GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
                 GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL11.GL_CLAMP);
                 GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL11.GL_CLAMP);
-                GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, 128, 128, 0,
+                GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA, 128, 128, 0,
                         GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, buffer(composite));
 
                 Object texture = constructor.invoke(GL11.GL_TEXTURE_2D, id, key);
@@ -458,40 +493,10 @@ public final class HumanPortraitBadgeController {
             }
         }
 
-        private Pixels read(String path) throws Throwable {
+        private Pixels read(String path) throws IOException {
             SettingsAPI settings = Global.getSettings();
             if (settings == null) throw new IllegalStateException("Game settings unavailable");
-            settings.loadTexture(path);
-            SpriteAPI sprite = settings.getSprite(path);
-            if (sprite == null) throw new IllegalStateException("Sprite unavailable: " + path);
-            sprite.bindTexture();
-            int id = sprite.getTextureId();
-            if (id <= 0) throw new IllegalStateException("Texture unavailable: " + path);
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, id);
-            int tw = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH);
-            int th = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_HEIGHT);
-            if (tw <= 0 || th <= 0 || tw > 4096 || th > 4096) throw new IllegalStateException("Invalid texture size: " + path);
-
-            int x0 = Math.max(0, Math.min(tw - 1, Math.round(sprite.getTexX() * tw)));
-            int y0 = Math.max(0, Math.min(th - 1, Math.round(sprite.getTexY() * th)));
-            int w = Math.max(1, Math.min(tw - x0, Math.round(sprite.getTexWidth() * tw)));
-            int h = Math.max(1, Math.min(th - y0, Math.round(sprite.getTexHeight() * th)));
-
-            ByteBuffer bytes = BufferUtils.createByteBuffer(tw * th * 4);
-            GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, bytes);
-            int[] out = new int[w * h];
-            // Vanilla uploads image rows bottom-up.
-            for (int y = 0; y < h; y++) {
-                for (int x = 0; x < w; x++) {
-                    int i = ((y0 + h - 1 - y) * tw + x0 + x) * 4;
-                    int r = bytes.get(i) & 255;
-                    int g = bytes.get(i + 1) & 255;
-                    int b = bytes.get(i + 2) & 255;
-                    int a = bytes.get(i + 3) & 255;
-                    out[y * w + x] = (a << 24) | (r << 16) | (g << 8) | b;
-                }
-            }
-            return new Pixels(out, w, h);
+            return decodePortrait(settings, path);
         }
 
         public synchronized void retire(String key) {
@@ -583,6 +588,49 @@ public final class HumanPortraitBadgeController {
         private static void restorePixelStore(int[] values) {
             for (int i = 0; i < STORE.length; i++) GL11.glPixelStorei(STORE[i], values[i]);
         }
+    }
+
+    /**
+     * Decodes the original image on the CPU through the game's virtual filesystem, which resolves
+     * both vanilla and modded resources. Reading textures back from the GPU can stall the next
+     * upload under Mesa D3D12, so no platform uses GPU readback for portrait badges.
+     */
+    private static Pixels decodePortrait(SettingsAPI settings, String path) throws IOException {
+        if (!PortraitBadgeRegistry.isValidPath(path)) throw new IOException("Invalid portrait path: " + path);
+        InputStream opened = settings.openStream(path);
+        if (opened == null) throw new IOException("Portrait stream unavailable: " + path);
+        BufferedImage image = null;
+        try (InputStream stream = opened;
+             ImageInputStream input = ImageIO.createImageInputStream(new BufferedInputStream(stream))) {
+            if (input == null) throw new IOException("Portrait stream unavailable: " + path);
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+            if (!readers.hasNext()) throw new IOException("Unsupported or empty portrait image: " + path);
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(input, true, true);
+                int w = reader.getWidth(0);
+                int h = reader.getHeight(0);
+                if (w <= 0 || h <= 0 || w > 4096 || h > 4096) {
+                    throw new IOException("Invalid portrait size: " + path);
+                }
+                image = reader.read(0);
+            } finally {
+                reader.dispose();
+            }
+        }
+        if (image == null) throw new IOException("Portrait image unavailable: " + path);
+        int w = image.getWidth();
+        int h = image.getHeight();
+        if (w <= 0 || h <= 0 || w > 4096 || h > 4096) throw new IOException("Invalid portrait size: " + path);
+        int[] out = new int[w * h];
+        // BufferedImage is top-down and getRGB returns straight (non-premultiplied) ARGB.
+        // buffer() flips the rows for OpenGL and writes RGBA bytes.
+        image.getRGB(0, 0, w, h, out, 0, w);
+        for (int i = 0; i < out.length; i++) {
+            // Starsector stores fully transparent texture pixels as transparent black.
+            if ((out[i] >>> 24) == 0) out[i] = 0;
+        }
+        return new Pixels(out, w, h);
     }
 
     static final class DiscoveredCacheAccessor {

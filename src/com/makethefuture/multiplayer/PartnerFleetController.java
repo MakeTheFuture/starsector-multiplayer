@@ -196,6 +196,9 @@ public final class PartnerFleetController {
         interpolate();
         applyVisibility();
         advanceMirroredAbilities();
+        // Mirrored abilities (the transponder ability) can switch the stand-in's transponder off again,
+        // so the identification rule is re-applied last, every frame.
+        applyStandInTransponder();
     }
 
     /** Ability ids we switched on for the stand-in fleet, so we only switch off what we switched on. */
@@ -258,6 +261,46 @@ public final class PartnerFleetController {
      */
     private Boolean lastAlwaysShowApplied = null;
 
+    /** The partner's own transponder state as last received (FLEET_STATE "tp"). */
+    private boolean partnerTransponderOn = true;
+    private Boolean lastIdentifiedApplied = null;
+    private boolean standInTransponderWarned = false;
+
+    /**
+     * Teammate identification. Vanilla labels a fleet "Unknown" (COMPOSITION_DETAILS) when it is
+     * visible but not identified: with its transponder off that happens beyond 10% of the detection
+     * range (about 200 units in hyperspace). While Always Show Partner or Shared Radar is on, the
+     * stand-in's transponder is kept on so vanilla identifies it anywhere it is visible, whatever the
+     * partner's own transponder is doing. Only the transponder flag changes: detection ranges, sensor
+     * profile and extended detected range are untouched, so what NPC fleets can detect is unchanged.
+     * With both settings off the partner's own transponder state is mirrored as before.
+     */
+    public static boolean standInTransponderWanted(boolean partnerOn, boolean alwaysShowPartner, boolean sharedRadar) {
+        return partnerOn || alwaysShowPartner || sharedRadar;
+    }
+
+    private void applyStandInTransponder() {
+        if (fleet == null) return;
+        boolean always = MultiplayerConfig.get().isAlwaysShowPartner();
+        boolean radar = MultiplayerSession.get().isSessionSharedRadar();
+        boolean identify = always || radar;
+        boolean want = standInTransponderWanted(partnerTransponderOn, always, radar);
+        try {
+            if (fleet.isTransponderOn() != want) fleet.setTransponderOn(want);
+        } catch (RuntimeException e) {
+            if (!standInTransponderWarned) {
+                standInTransponderWarned = true;
+                log.warn("Multiplayer: could not set the teammate stand-in's transponder for identification", e);
+            }
+        }
+        if (lastIdentifiedApplied == null || lastIdentifiedApplied.booleanValue() != identify) {
+            lastIdentifiedApplied = Boolean.valueOf(identify);
+            log.info("Multiplayer: teammate stand-in " + (identify
+                    ? "kept identified (Always Show Partner or Shared Radar on)"
+                    : "mirrors the partner's transponder"));
+        }
+    }
+
     private void applyVisibility() {
         boolean always = MultiplayerConfig.get().isAlwaysShowPartner();
         if (fleet != null) {
@@ -315,7 +358,8 @@ public final class PartnerFleetController {
         }
 
         @Override public void applyTransponder(boolean on) {
-            if (fleet != null && fleet.isTransponderOn() != on) fleet.setTransponderOn(on);
+            partnerTransponderOn = on;
+            applyStandInTransponder();
         }
 
         @Override public void applyBurn(float burn, float maxBurn) {

@@ -162,6 +162,19 @@ public final class PlayerGoods implements PartnerTradeController.FleetAccess {
      * Unassigns any officer back to the sender's officer pool and reassigns the flagship
      * if the traded ship is currently the flagship.
      */
+    private static boolean isOfficerPoolEligibleSafe(PersonAPI p) {
+        if (p == null) return false;
+        String id = "";
+        try {
+            String raw = p.getId();
+            if (raw != null) id = raw;
+        } catch (RuntimeException ignored) {}
+        boolean isPlayer = false;
+        try { isPlayer = p.isPlayer(); } catch (RuntimeException ignored) {}
+        return com.makethefuture.multiplayer.net.SharedFleetProtocol.isOfficerPoolEligible(
+                id, isPlayer, RiderOfficerController.isRiderOfficer(p));
+    }
+
     public static void prepareShipForRemoval(CampaignFleetAPI fleet, FleetMemberAPI ship) {
         if (fleet == null || ship == null || fleet.getFleetData() == null) return;
         FleetDataAPI fd = fleet.getFleetData();
@@ -182,37 +195,81 @@ public final class PlayerGoods implements PartnerTradeController.FleetAccess {
             // Unassign non-player officer back to the sender's officer pool.
             // A rider officer captain is cap-exempt and unpaid, so it is never returned to the pool.
             try {
+                preserveOfficerInPool(fd, cap);
+            } catch (RuntimeException e) {
+                log.warn("Multiplayer: ship removal stopped because its officer could not be returned to the officer pool | error=" + e);
+                throw new IllegalStateException("Could not preserve ship officer", e);
+            }
+            try {
                 ship.setCaptain(null);
-                if (fd.getOfficerData(cap) == null && !RiderOfficerController.isRiderOfficer(cap)) {
-                    fd.addOfficer(cap);
-                }
-            } catch (RuntimeException ignored) {}
+            } catch (RuntimeException e) {
+                log.warn("Multiplayer: could not unassign officer from removed ship; officer preserved | error=" + e);
+            }
         }
 
         if (isPlayerFlagship) {
-            try { ship.setFlagship(false); } catch (RuntimeException ignored) {}
-            try { ship.setCaptain(null); } catch (RuntimeException ignored) {}
-            FleetMemberAPI replacement = null;
+            List<FleetMemberAPI> candidates = new ArrayList<FleetMemberAPI>();
             for (FleetMemberAPI candidate : fd.getMembersListCopy()) {
                 if (candidate != null && candidate != ship && !candidate.isFighterWing()) {
-                    replacement = candidate;
-                    break;
+                    candidates.add(candidate);
                 }
             }
-            if (replacement != null) {
-                try {
-                    PersonAPI repCap = replacement.getCaptain();
-                    if (repCap != null && !repCap.isDefault() && !repCap.isPlayer()
-                            && (playerPerson == null || repCap != playerPerson)) {
-                        replacement.setCaptain(null);
-                        if (fd.getOfficerData(repCap) == null) {
-                            fd.addOfficer(repCap);
+            if (!candidates.isEmpty()) {
+                boolean restored = false;
+                for (FleetMemberAPI replacement : candidates) {
+                    PersonAPI repCap = null;
+                    try {
+                        repCap = replacement.getCaptain();
+                        if (repCap != null && !repCap.isDefault() && !repCap.isPlayer()
+                                && (playerPerson == null || repCap != playerPerson)) {
+                            preserveOfficerInPool(fd, repCap);
+                            replacement.setCaptain(null);
+                        } else {
+                            repCap = null;
+                        }
+                        if (playerPerson != null) replacement.setCaptain(playerPerson);
+                        fd.setFlagship(replacement);
+                        restored = true;
+                        break;
+                    } catch (RuntimeException e) {
+                        log.warn("Multiplayer: flagship reassignment failed; trying to recover | error=" + e);
+                        if (repCap != null) {
+                            try {
+                                replacement.setCaptain(repCap);
+                            } catch (RuntimeException restoreError) {
+                                log.warn("Multiplayer: could not restore replacement ship captain; officer remains in pool | error=" + restoreError);
+                            }
                         }
                     }
-                    if (playerPerson != null) replacement.setCaptain(playerPerson);
-                    fd.setFlagship(replacement);
-                } catch (RuntimeException ignored) {}
+                }
+                if (!restored) {
+                    try { fd.setFlagship(ship); } catch (RuntimeException e) {
+                        log.warn("Multiplayer: could not restore original flagship | error=" + e);
+                    }
+                    try { ship.setCaptain(playerPerson != null ? playerPerson : cap); } catch (RuntimeException e) {
+                        log.warn("Multiplayer: could not restore original flagship captain | error=" + e);
+                    }
+                    log.warn("Multiplayer: ship removal stopped because no replacement flagship could be assigned");
+                    throw new IllegalStateException("Could not assign replacement flagship");
+                }
             }
+            try { ship.setFlagship(false); } catch (RuntimeException e) {
+                log.warn("Multiplayer: could not clear flagship status on removed ship | error=" + e);
+            }
+            try { ship.setCaptain(null); } catch (RuntimeException e) {
+                log.warn("Multiplayer: could not clear captain on removed flagship | error=" + e);
+            }
+        }
+    }
+
+    /** Places an officer in the fleet's pool before removing that officer from a ship. */
+    private static void preserveOfficerInPool(FleetDataAPI fd, PersonAPI officer) {
+        if (!isOfficerPoolEligibleSafe(officer)) return;
+        try {
+            if (fd.getOfficerData(officer) == null) fd.addOfficer(officer);
+        } catch (RuntimeException first) {
+            log.warn("Multiplayer: returning officer to pool failed; retrying | error=" + first);
+            if (fd.getOfficerData(officer) == null) fd.addOfficer(officer);
         }
     }
 

@@ -91,6 +91,9 @@ public final class LiveCombatController {
     private final java.util.Set<String> riderPeerIds = new java.util.HashSet<String>();
     private final java.util.Set<String> spectatorPeerIds = new java.util.HashSet<String>();
     private boolean localSpectatorObserver = false;
+    private boolean localRiderMode = false;
+    private String authorityEndSentForBattleId = "";
+    private String authorityCombatOverBattleId = "";
     private final java.util.Set<String> deployedShipKeys = new java.util.HashSet<String>();
     private int side0ReservedDp = 0;
     private int side1ReservedDp = 0;
@@ -126,6 +129,7 @@ public final class LiveCombatController {
     }
     private boolean sawBattleScreen = false;
     private long backOnMapSinceMs = 0;
+    private MultiplayerMessage pendingSupersedingInvite = null;
     /** 0.7.4: N-player (3-8) battle roster, per-peer ship rosters, DP budgets, and authority epoch. */
     private String localPeerId = "local";
     private String localPlayerName = "Player";
@@ -189,6 +193,7 @@ public final class LiveCombatController {
     private final List<String> partnerDeploys = new ArrayList<String>();
     private final List<CombatProtocol.RosterShip> partnerDeployShips = new ArrayList<CombatProtocol.RosterShip>();
     private CombatProtocol.Aftermath pendingAftermath = null;
+    private CombatProtocol.Aftermath lastBattleAftermath = null;
     private MultiplayerMessage endMessage = null;
     private final List<String> notes = new ArrayList<String>();
 
@@ -435,6 +440,14 @@ public final class LiveCombatController {
     public synchronized long getPartnerShipSenderT(String key) { Long v = partnerShipSenderT.get(key); return v == null ? 0L : v.longValue(); }
     public synchronized String getPartnerShipSender(String key) { String v = partnerShipSender.get(key); return v == null ? "" : v; }
     public synchronized long getPartnerShipRecvMs(String key) { Long v = partnerShipRecvMs.get(key); return v == null ? 0L : v.longValue(); }
+    /** Removes a cached mirrored ship/fighter state (e.g. after fighter destruction or TTL expiry) so it cannot respawn from stale state. */
+    public synchronized void removePartnerShip(String key) {
+        if (key == null || key.isEmpty()) return;
+        partnerShips.remove(key);
+        partnerShipSenderT.remove(key);
+        partnerShipSender.remove(key);
+        partnerShipRecvMs.remove(key);
+    }
     /** Increments whenever a CB_SHIPS packet is stored, so consumers can record each new sample once. */
 
     public synchronized List<CombatProtocol.RosterShip> drainDeployShips() {
@@ -447,6 +460,30 @@ public final class LiveCombatController {
         CombatProtocol.Aftermath a = pendingAftermath;
         pendingAftermath = null;
         return a;
+    }
+
+    /** Records the authority's own authoritative Aftermath when broadcasting CB_END. */
+    public synchronized void recordAuthorityAftermath(CombatProtocol.Aftermath af) {
+        if (af != null) {
+            this.lastBattleAftermath = af;
+        }
+    }
+
+    /** Returns the most recent authoritative Aftermath (survives combat-to-campaign transition for summary mirroring). */
+    public synchronized CombatProtocol.Aftermath getLastBattleAftermath() {
+        return lastBattleAftermath;
+    }
+
+    /** Returns the last authoritative Aftermath if it matches the given campaign enemy entityId (or when enemyId is unset). */
+    public synchronized CombatProtocol.Aftermath getLastBattleAftermathForEnemy(String enemyId) {
+        if (lastBattleAftermath == null) return null;
+        if (enemyId == null || enemyId.isEmpty()) return lastBattleAftermath;
+        if (lastBattleAftermath.enemyId == null || lastBattleAftermath.enemyId.isEmpty()) return lastBattleAftermath;
+        return enemyId.equals(lastBattleAftermath.enemyId) ? lastBattleAftermath : null;
+    }
+
+    public synchronized void clearLastBattleAftermath() {
+        lastBattleAftermath = null;
     }
 
     public synchronized boolean hasSyncedMap() {
@@ -910,6 +947,21 @@ public final class LiveCombatController {
                 recordFinishedBattle(battleId);
                 reset("");
             }
+            // If the Host started a brand-new co-op battle while a Ride-Along/Spectator client is still
+            // inside an older battle, end the old battle immediately so Riders are never stranded behind.
+            if (!incomingPvp && phase == Phase.IN_BATTLE && battleId != null && !id.equals(battleId)
+                    && (localRiderMode || localSpectatorObserver)
+                    && (MultiplayerSession.HOST_PEER_ID.equals(inviteFrom)
+                        || (!inviteFrom.isEmpty() && inviteFrom.equals(inviterPeerId)))) {
+                log.info("Multiplayer: combat rider_battle_end | battleId=" + battleId
+                        + " reason=host_new_battle newBattleId=" + id);
+                recordFinishedBattle(battleId);
+                pendingSupersedingInvite = m;
+                endMessage = m;
+                phase = Phase.ENDED;
+                phaseSinceMs = now;
+                return;
+            }
             if (phase != Phase.IDLE || (incomingPvp && localBusyForPvp)) {
                 // Already busy: refuse a join-type invite quietly, reply "busy" to a PvP challenge.
                 if (incomingPvp) {
@@ -1142,8 +1194,12 @@ public final class LiveCombatController {
                     continue;
                 }
                 if (s.has(CombatProtocol.F_DESTROYED) || (!s.has(CombatProtocol.F_ALIVE) && !s.has(CombatProtocol.F_DISABLED))) {
-                    destroyedRemoteKeys.add(s.key);
+                    // Carrier fighters can land and relaunch with the same ShipAPI key, so only permanently tombstone non-fighters.
+                    if (!s.has(CombatProtocol.F_FIGHTER)) {
+                        destroyedRemoteKeys.add(s.key);
+                    }
                     partnerShips.put(s.key, s);
+                    partnerShipRecvMs.put(s.key, Long.valueOf(now));
                     continue;
                 }
                 if (destroyedRemoteKeys.contains(s.key)) {
@@ -1191,6 +1247,7 @@ public final class LiveCombatController {
             recordFinishedBattle(id);
             endMessage = m;
             pendingAftermath = CombatProtocol.decodeAftermath(m);
+            lastBattleAftermath = pendingAftermath;
             phase = Phase.ENDED;
             phaseSinceMs = now;
             if (m.getBool("claimedVictory", false)) {
@@ -1236,13 +1293,27 @@ public final class LiveCombatController {
                 recordFinishedBattle(id);
             }
             if (phase == Phase.IN_BATTLE) {
-                if (participants.size() > 2 && !fromPeer.isEmpty()) {
+                if (shouldEndLocalBattleOnHostLeave(overAuthorized, localRiderMode, localSpectatorObserver)) {
+                    log.info("Multiplayer: combat rider_battle_end | battleId=" + id + " reason=host_leave_over");
+                    recordFinishedBattle(id);
+                    endMessage = m;
+                    phase = Phase.ENDED;
+                    phaseSinceMs = now;
+                    if (localSpectatorObserver) {
+                        note("The Host's battle has ended.");
+                    }
+                } else if (participants.size() > 2 && !fromPeer.isEmpty()) {
                     if (!participants.containsKey(fromPeer) || disconnectedPeers.contains(fromPeer)) return;
                     handleParticipantDeparture(fromPeer, m.get("name", "A player"), false, out, now);
                 } else {
                     if (!fromPeer.isEmpty() && !participants.isEmpty() && !participants.containsKey(fromPeer)) return;
-                    partnerLeft = true;
-                    note("Your partner left the battle. Your ships are back under your command.");
+                    if (localSpectatorObserver) {
+                        partnerLeft = true;
+                        note("The Host left the battle.");
+                    } else {
+                        partnerLeft = true;
+                        note("Your partner left the battle. Your ships are back under your command.");
+                    }
                 }
             } else if (phase == Phase.HOSTING_COOP || phase == Phase.CAN_JOIN || phase == Phase.JOIN_REQUESTED) {
                 if ((id.isEmpty() || id.equals(battleId)) && overAuthorized) {
@@ -1506,7 +1577,7 @@ public final class LiveCombatController {
         }
         if (now - newestRemoteShipsMs > PARTNER_SILENT_MS) {
             boolean alreadyFinished = battleId != null && !battleId.isEmpty() && recentlyFinishedBattleIds.contains(battleId);
-            String silentMsg = partnerSilentNotice(isPvp(), phase, partnerLeft, endMessage != null, alreadyFinished);
+            String silentMsg = partnerSilentNotice(isPvp(), phase, partnerLeft, endMessage != null, alreadyFinished, localSpectatorObserver);
             if (!silentMsg.isEmpty()) {
                 partnerLeft = true;
                 note(silentMsg);
@@ -1544,11 +1615,14 @@ public final class LiveCombatController {
     }
 
     public synchronized void onLinkEnded() {
+        lastBattleAftermath = null;
         if (phase == Phase.IDLE) return;
         if (phase == Phase.IN_BATTLE) {
             if (!partnerLeft) {
                 partnerLeft = true;
-                note("The Multiplayer connection ended during the battle. Your ships are back under your command.");
+                note(localSpectatorObserver
+                        ? "The Multiplayer connection ended during the battle."
+                        : "The Multiplayer connection ended during the battle. Your ships are back under your command.");
             }
             return;
         }
@@ -1561,7 +1635,14 @@ public final class LiveCombatController {
      */
     public static String partnerSilentNotice(boolean pvp, Phase phase, boolean partnerLeft,
                                              boolean hasEndMessage, boolean battleAlreadyFinished) {
+        return partnerSilentNotice(pvp, phase, partnerLeft, hasEndMessage, battleAlreadyFinished, false);
+    }
+
+    public static String partnerSilentNotice(boolean pvp, Phase phase, boolean partnerLeft,
+                                             boolean hasEndMessage, boolean battleAlreadyFinished,
+                                             boolean spectatorObserver) {
         if (phase != Phase.IN_BATTLE || partnerLeft || hasEndMessage || battleAlreadyFinished) return "";
+        if (spectatorObserver) return "Lost contact with the Host in battle.";
         if (pvp) return "Lost contact with your PvP opponent in battle.";
         return "Lost contact with your partner in battle. Your ships are back under your command.";
     }
@@ -1599,7 +1680,12 @@ public final class LiveCombatController {
     /** Back to idle after the battle screen closed and results were applied. */
     public synchronized void finishBattle() {
         if (authority || phase == Phase.ENDED) recordFinishedBattle(battleId);
+        MultiplayerMessage replay = pendingSupersedingInvite;
+        pendingSupersedingInvite = null;
         reset("");
+        if (replay != null) {
+            handle(replay, new Sender() { @Override public void send(MultiplayerMessage m) {} }, System.currentTimeMillis());
+        }
     }
 
     /**
@@ -1614,6 +1700,19 @@ public final class LiveCombatController {
 
     public synchronized boolean checkBattleWatchdog(boolean inBattleScreen, boolean onCampaignMap, long now,
                                                     Sender out, boolean linked) {
+        return checkBattleWatchdog(inBattleScreen, onCampaignMap, false, now, out, linked);
+    }
+
+    public synchronized boolean checkBattleWatchdog(boolean inBattleScreen, boolean onCampaignMap,
+                                                    boolean spectatorDialogBlockingEntry, long now,
+                                                    Sender out, boolean linked) {
+        return checkBattleWatchdog(inBattleScreen, onCampaignMap, spectatorDialogBlockingEntry, false, now, out, linked);
+    }
+
+    public synchronized boolean checkBattleWatchdog(boolean inBattleScreen, boolean onCampaignMap,
+                                                    boolean spectatorDialogBlockingEntry,
+                                                    boolean inPostBattleDialog, long now,
+                                                    Sender out, boolean linked) {
         if (phase != Phase.IN_BATTLE && phase != Phase.ENDED) {
             sawBattleScreen = false;
             backOnMapSinceMs = 0;
@@ -1624,8 +1723,22 @@ public final class LiveCombatController {
             backOnMapSinceMs = 0;
             return false;
         }
+        // Protect real active post-battle dialogs (summary, ship recovery, salvage, respawn)
+        // for Ride-Along/Spectator battles based on live CampaignUI + BattleAPI state.
+        // Own-Fleet-only and PvP battles keep the existing BATTLE_RETURN_GRACE_MS watchdog unchanged.
+        boolean riderOrSpectatorPostBattle = !isPvp()
+                && (localRiderMode || localSpectatorObserver || hasActiveRiderOrSpectatorParticipants());
+        if (sawBattleScreen && inPostBattleDialog && riderOrSpectatorPostBattle) {
+            backOnMapSinceMs = 0;
+            return false;
+        }
         if (!onCampaignMap) return false;
         if (!sawBattleScreen) {
+            if (localSpectatorObserver && spectatorDialogBlockingEntry && phase == Phase.IN_BATTLE) {
+                phaseSinceMs = now;
+                battleEnteredMs = now;
+                return false;
+            }
             if (phase == Phase.IN_BATTLE && now - phaseSinceMs > BATTLE_START_TIMEOUT_MS) {
                 log.info("Multiplayer: battle watchdog reset (never entered battle screen after " + (now - phaseSinceMs) + "ms, battleId=" + battleId + ")");
                 if (authority && !isPvp() && battleId != null && linked && out != null) {
@@ -1647,6 +1760,9 @@ public final class LiveCombatController {
         if (now - backOnMapSinceMs > BATTLE_RETURN_GRACE_MS) {
             log.info("Multiplayer: battle watchdog cleared lingering post-battle state after " + (now - backOnMapSinceMs) + "ms on campaign map (battleId=" + battleId + ")");
             if (authority && !isPvp() && battleId != null && linked && out != null) {
+                if (markAuthorityEndSent(battleId)) {
+                    out.send(CombatProtocol.endMessage(battleId, new CombatProtocol.Aftermath()));
+                }
                 out.send(CombatProtocol.msg(CombatProtocol.CB_LEAVE, battleId)
                         .put("from", myPeerIdResolved()).put("why", "over"));
             }
@@ -1664,6 +1780,8 @@ public final class LiveCombatController {
         clearClaimState();
         clearAttribution();
         claimEndSent = false;
+        authorityEndSentForBattleId = "";
+        authorityCombatOverBattleId = "";
         phase = Phase.IDLE;
         battleId = null;
         kind = CombatProtocol.KIND_COOP;
@@ -1720,9 +1838,99 @@ public final class LiveCombatController {
         localSpectatorObserver = false;
         seenLinkEndSerial = 0;
         pendingAftermath = null;
+        lastBattleAftermath = null;
     }
 
     // ------------------------------------------------------------------ 0.7.4: N-player roster, DP & authority handoff
+
+    /** Sets whether this client is currently riding in the Host's fleet (Ride-Along). */
+    public synchronized void setLocalRiderMode(boolean rider) {
+        this.localRiderMode = rider;
+    }
+
+    /** True when peerId is a Ride-Along member of the Host's shared fleet. */
+    public synchronized boolean isRiderPeer(String peerId) {
+        return peerId != null && !peerId.isEmpty() && riderPeerIds.contains(peerId);
+    }
+
+    /** Marks CB_END as sent by authority for the given battleId; returns true only on the first call per battle. */
+    public synchronized boolean markAuthorityEndSent(String id) {
+        if (id == null || id.isEmpty()) return false;
+        if (id.equals(authorityEndSentForBattleId)) return false;
+        authorityEndSentForBattleId = id;
+        return true;
+    }
+
+    /** Records that the authority's CombatEngine reported isCombatOver() for battleId. */
+    public synchronized void noteAuthorityCombatOver(String id) {
+        if (id != null && !id.isEmpty()) authorityCombatOverBattleId = id;
+    }
+
+    /** True when the authority's CombatEngine reported isCombatOver() for battleId. */
+    public synchronized boolean wasAuthorityCombatOver(String id) {
+        return id != null && !id.isEmpty() && id.equals(authorityCombatOverBattleId);
+    }
+
+    /** True when CB_END has already been marked sent for battleId. */
+    public synchronized boolean wasAuthorityEndSent(String id) {
+        return id != null && !id.isEmpty() && id.equals(authorityEndSentForBattleId);
+    }
+
+    /** True when at least one fighting, non-disconnected side-0 participant is a Ride-Along or Spectator peer. */
+    public synchronized boolean hasActiveRiderOrSpectatorParticipants() {
+        if (isPvp()) return false;
+        String me = myPeerIdResolved();
+        for (Participant p : participants.values()) {
+            if (p == null || p.peerId == null || p.peerId.isEmpty() || p.peerId.equals(me)) continue;
+            if (p.side != 0 || !p.isFighting() || disconnectedPeers.contains(p.peerId)) continue;
+            if (riderPeerIds.contains(p.peerId) || spectatorPeerIds.contains(p.peerId)) return true;
+        }
+        return !riderPeerIds.isEmpty() || !spectatorPeerIds.isEmpty();
+    }
+
+    /** True when at least one active, non-disconnected side-0 co-op guest is an Own-Fleet player (not a Rider or Spectator). */
+    public synchronized boolean hasActiveOwnFleetCoopGuests() {
+        if (isPvp()) return false;
+        String me = myPeerIdResolved();
+        for (Participant p : participants.values()) {
+            if (p == null || p.peerId == null || p.peerId.isEmpty() || p.peerId.equals(me)) continue;
+            if (p.side != 0 || !p.isFighting() || disconnectedPeers.contains(p.peerId)) continue;
+            if (riderPeerIds.contains(p.peerId) || spectatorPeerIds.contains(p.peerId)) continue;
+            return true;
+        }
+        return false;
+    }
+
+    /** True when peerId has sent no CB_SHIPS update for longer than PARTNER_SILENT_MS (vanished/hung peer). */
+    public synchronized boolean isPeerSilent(String peerId, long now) {
+        if (peerId == null || peerId.isEmpty()) return true;
+        if (disconnectedPeers.contains(peerId)) return true;
+        Long last = lastShipsMsByPeer.get(peerId);
+        long ref = last != null ? last.longValue() : battleEnteredMs;
+        return ref > 0L && now > ref && (now - ref) > PARTNER_SILENT_MS;
+    }
+
+    /** True when at least one fighting, non-disconnected, non-silent Ride-Along peer is active in this battle. */
+    public synchronized boolean hasNonSilentRiderPeer(long now) {
+        if (isPvp()) return false;
+        String me = myPeerIdResolved();
+        for (Participant p : participants.values()) {
+            if (p == null || p.peerId == null || p.peerId.isEmpty() || p.peerId.equals(me)) continue;
+            if (p.side != 0 || !p.isFighting() || !riderPeerIds.contains(p.peerId)) continue;
+            if (!isPeerSilent(p.peerId, now)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Pure: true when an authorized CB_LEAVE(why=over) from the Host/authority must end this client's
+     * battle immediately instead of promoting a participant to authority. Ride-Along and Spectator players
+     * share the Host's battle lifecycle; Own-Fleet guests keep existing mid-battle continuation rules.
+     */
+    public static boolean shouldEndLocalBattleOnHostLeave(boolean overAuthorized, boolean localIsRider,
+                                                          boolean localIsSpectator) {
+        return overAuthorized && (localIsRider || localIsSpectator);
+    }
 
     /** Sets the current Ride-Along peer IDs so authority handoff prefers Host -> Own-Fleet -> Ride-Along. */
     public synchronized void setRiderPeerIds(java.util.Collection<String> ids) {
@@ -1747,6 +1955,11 @@ public final class LiveCombatController {
     /** 1.1.0: True when {@code peerId} is a read-only Spectator peer. */
     public synchronized boolean isSpectatorPeer(String peerId) {
         return peerId != null && !peerId.isEmpty() && spectatorPeerIds.contains(peerId);
+    }
+
+    /** 1.1.0: True when this authority is hosting a co-op battle with at least one connected read-only Spectator. */
+    public synchronized boolean isHostingForSpectators() {
+        return authority && !isPvp() && phase == Phase.HOSTING_COOP && !spectatorPeerIds.isEmpty();
     }
 
     /** 1.1.0: True when local client is watching the active battle as a read-only Spectator observer. */

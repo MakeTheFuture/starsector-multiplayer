@@ -149,7 +149,9 @@ public final class SpaceEntitiesSyncController {
         if (pollTimer < POLL_INTERVAL_S) return;
         pollTimer = 0f;
 
-        pollContainers(sector, session, localId);
+        if (SessionAuthorityPolicy.canLocalPlayerMutateWorld(true, session.isLocalSpectator())) {
+            pollContainers(sector, session, localId);
+        }
         pollMegastructures(sector, session, localId);
         if (session.isHostSide()) {
             pollWormholes(sector, session, localId);
@@ -223,6 +225,16 @@ public final class SpaceEntitiesSyncController {
         }
     }
 
+    /** True when an open dialog is a read-only mirrored Rider/Spectator dialog that must never be dismissed by or claim salvage entity locks. */
+    public static boolean isMirroredDialog(com.fs.starfarer.api.campaign.InteractionDialogAPI dlg) {
+        if (dlg == null) return false;
+        try {
+            return dlg.getPlugin() instanceof RiderMirroredDialogPlugin;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
     /** Single-authority lock preventing two players from double-looting or double-spawning defenders on the same salvage entity. */
     private void pollSalvageEntityLock(SectorAPI sector, MultiplayerSession session, String localId) {
         long now = System.currentTimeMillis();
@@ -230,11 +242,16 @@ public final class SpaceEntitiesSyncController {
         while (it.hasNext()) {
             if (it.next().getValue().longValue() < now) it.remove();
         }
+        if (session != null && session.isLocalSpectator()) {
+            localLockedEntityId = "";
+            lastDeniedEntityId = "";
+            return;
+        }
         String curId = "";
         try {
             com.fs.starfarer.api.campaign.CampaignUIAPI ui = sector.getCampaignUI();
             com.fs.starfarer.api.campaign.InteractionDialogAPI dlg = ui == null ? null : ui.getCurrentInteractionDialog();
-            if (dlg != null && dlg.getInteractionTarget() != null) {
+            if (dlg != null && !isMirroredDialog(dlg) && dlg.getInteractionTarget() != null) {
                 SectorEntityToken t = dlg.getInteractionTarget();
                 boolean isFleet = t instanceof com.fs.starfarer.api.campaign.CampaignFleetAPI;
                 MarketAPI mk = t.getMarket();
@@ -301,10 +318,29 @@ public final class SpaceEntitiesSyncController {
         return created || fromHost;
     }
 
+    /**
+     * Pure: true when the local player is allowed to broadcast container (cargo pod / abandoned station)
+     * mutations. Spectators never mutate; Ride-Along guests may only broadcast while they hold the
+     * shared-fleet edit lock or are actively in the Host's shared market view (otherwise their local
+     * fleet cargo is pinned to the Host snapshot and broadcasting a local pod would duplicate items).
+     */
+    public static boolean canLocalPlayerBroadcastContainers(boolean isHost, boolean isSpectator,
+                                                            boolean isRider, boolean riderCanEditCargo) {
+        if (!SessionAuthorityPolicy.canLocalPlayerMutateWorld(true, isSpectator)) return false;
+        if (isHost) return true;
+        if (isRider) return riderCanEditCargo;
+        return true;
+    }
+
     private void pollContainers(SectorAPI sector, MultiplayerSession session, String localId) {
         try {
             SharedFleetMirrorController.get().purgeBeforeContainerSync(sector, session);
             boolean isHost = session.isHostSide();
+            boolean isRider = !isHost && RiderFleetController.get().isLocalRider();
+            boolean riderCanEdit = isRider && SharedFleetMirrorController.get().canLocalRiderSyncContainers(sector);
+            if (!canLocalPlayerBroadcastContainers(isHost, session.isLocalSpectator(), isRider, riderCanEdit)) {
+                return;
+            }
             List<LocationAPI> locs = new ArrayList<LocationAPI>();
             if (sector.getPlayerFleet() != null && sector.getPlayerFleet().getContainingLocation() != null) {
                 locs.add(sector.getPlayerFleet().getContainingLocation());
@@ -651,6 +687,18 @@ public final class SpaceEntitiesSyncController {
                             lastMegaSig.put(mapKey, sv);
                             diffs.add(new MegaFlag("_sector", "", k, sv));
                         }
+                    }
+                }
+                // Share effective Wormhole Scanner access without copying the physical item.
+                boolean wormholeScanner = StoryUnlockSync.hasWormholeScanner(sector);
+                String wormholeKey = com.fs.starfarer.api.campaign.impl.items.WormholeScannerPlugin.PLAYER_CAN_USE_WORMHOLES;
+                boolean wormholeEffective = sm.getBoolean(wormholeKey) || wormholeScanner;
+                String wormholeMapKey = "_sector|" + wormholeKey;
+                if (sm.contains(wormholeKey) || wormholeEffective || lastMegaSig.containsKey(wormholeMapKey)) {
+                    String sv = wormholeEffective ? "1" : "0";
+                    if (!sv.equals(lastMegaSig.get(wormholeMapKey))) {
+                        lastMegaSig.put(wormholeMapKey, sv);
+                        diffs.add(new MegaFlag("_sector", "", wormholeKey, sv));
                     }
                 }
             }

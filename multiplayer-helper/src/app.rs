@@ -431,6 +431,7 @@ impl App {
         if let Some(dht) = app.dht.clone() {
             let weak = Arc::downgrade(&app);
             tokio::spawn(async move {
+                let mut previous: Option<(usize, usize)> = None;
                 loop {
                     let Some(app) = weak.upgrade() else { break };
                     let known: Vec<_> = app.gossip_neighbors.lock().await.iter().copied().collect();
@@ -439,19 +440,58 @@ impl App {
                     for a in &found {
                         app.memory.add_endpoint_info(a.clone());
                     }
-                    let new: Vec<_> = found
-                        .into_iter()
+                    let mut new: Vec<_> = found
+                        .iter()
                         .map(|a| a.id)
                         .filter(|id| !known.contains(id))
                         .collect();
+                    // Gossip forwards advertisements. Limit new connections to reduce
+                    // relay traffic when several helpers start behind the same public IP.
+                    let limit = if known.is_empty() {
+                        6
+                    } else if known.len() < 3 {
+                        3
+                    } else {
+                        2
+                    };
+                    for i in (1..new.len()).rev() {
+                        let j = (rand::random::<u64>() % (i as u64 + 1)) as usize;
+                        new.swap(i, j);
+                    }
+                    new.truncate(limit);
+
+                    // Existing game tunnels provide another path into the lobby channel.
+                    let mut tunnel_peers = Vec::new();
+                    {
+                        let session = app.session.lock().await;
+                        if let Some(j) = session.joined.as_ref()
+                            && j.conn.close_reason().is_none()
+                        {
+                            tunnel_peers.push(j.conn.remote_id());
+                        }
+                    }
+                    for id in tunnel_peers {
+                        if !known.contains(&id) && !new.contains(&id) {
+                            new.push(id);
+                        }
+                    }
+                    let summary = (found.len(), known.len());
+                    if previous != Some(summary) {
+                        tracing::info!(
+                            "lobby discovery: found {} members, {} gossip neighbors, joining {}",
+                            found.len(), known.len(), new.len()
+                        );
+                        previous = Some(summary);
+                    }
                     if !new.is_empty()
                         && let Some(sender) = app.gossip_sender.lock().await.as_ref()
                     {
-                        tracing::debug!("found {} lobby members", new.len());
                         let _ = sender.join_peers(new).await;
                     }
                     drop(app);
-                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    // Jitter keeps helpers started on the same computer from writing together.
+                    let jitter = rand::random::<u64>() % 10_000;
+                    tokio::time::sleep(Duration::from_millis(30_000 + jitter)).await;
                 }
             });
         }
@@ -745,6 +785,7 @@ impl App {
             req.game_version.clone().or_else(|| req.starsector_version.clone()),
             req.mod_version.clone(),
         )
+        .with_cosmetic_mods(req.cosmetic_mods.clone())
         .fill_from_install(&self.config.saves_dir);
         let password = req.password.clone().unwrap_or_default();
         let password_hash = lobby::hash_password(&password);
@@ -855,7 +896,9 @@ impl App {
             req.enabled_mods.clone(),
             req.game_version.clone().or_else(|| req.starsector_version.clone()),
             req.mod_version.clone(),
-        ).fill_from_install(&self.config.saves_dir);
+        )
+        .with_cosmetic_mods(req.cosmetic_mods.clone())
+        .fill_from_install(&self.config.saves_dir);
         let portrait = crate::metadata::portrait(req.host_portrait.as_ref());
         let ad_base = LobbyAd {
             host_portrait: if portrait.is_empty() { Default::default() } else {
@@ -1610,6 +1653,11 @@ impl App {
             s.message = "Connected to host".into();
             s.save_name = Some(outcome.folder.clone());
         }
+        // Use the connected host as an immediate bootstrap for lobby discovery.
+        // Only public hosts broadcast advertisements on this channel.
+        if self.config.online && self.config.use_dht {
+            let _ = self.introduce_lobby_peer(addr.clone()).await;
+        }
         Ok(JoinResponse {
             room_code,
             node_id: addr.id.to_string(),
@@ -1679,6 +1727,11 @@ impl App {
                                 }
                             }
                         }
+                    }
+                } else if saves::joined_save_was_modified(dir, mtime) {
+                    // The player saved this game, so it is now one of their own local saves.
+                    if let Err(e) = saves::keep_modified_joined_save(dir) {
+                        tracing::warn!("could not keep modified joined save {}: {e:#}", dir.display());
                     }
                 }
             }
@@ -1755,6 +1808,8 @@ pub struct HostStartRequest {
     pub game_version: Option<String>,
     /// 0.9.0: Multiplayer mod version. Read from mod_info.json when omitted.
     pub mod_version: Option<String>,
+    /// Host-configured look-only mod IDs that may differ between Host and Guests.
+    pub cosmetic_mods: Option<Vec<String>>,
     /// 1.1.0: prepare the room locally without publishing it to the lobby or sharing
     /// the room code online (Host New Game flow). Publish later with /host/publish.
     pub hold_publish: bool,
@@ -1964,5 +2019,123 @@ mod rider_approval_progress_tests {
         apply_save_progress(&mut idle, 1024, 4096);
         assert_eq!(idle.state, State::Idle);
         assert_eq!((idle.bytes_transferred, idle.total_bytes), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod downloaded_host_save_join_tests {
+    use super::*;
+    use serde_json::Value;
+
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+
+    fn write_save(root: &std::path::Path, name: &str, captain: &str) {
+        let d = root.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("campaign.xml"),
+            r#"<CampaignEngine><playerFleet ref="10"></playerFleet><Flt z="10"><fD><m><FMmbr z="11" sid="wolf_Assault" sN="Wolf" t="SHIP"></FMmbr></m><cargo z="20"></cargo></fD></Flt></CampaignEngine>"#).unwrap();
+        std::fs::write(d.join("descriptor.xml"),
+            format!("<SaveGameData><characterName>{captain}</characterName></SaveGameData>")).unwrap();
+    }
+
+    async fn get(app: &SharedApp, path: &str) -> Vec<Value> {
+        let req = crate::bridge::Request {
+            method: "GET".into(), path: path.into(), body: Vec::new(), forbidden: false,
+        };
+        let (code, body) = crate::bridge::route(app, &req).await;
+        assert_eq!(code, 200, "{path}: {body}");
+        body["saves"].as_array().unwrap().clone()
+    }
+
+    fn find<'a>(list: &'a [Value], name: &str) -> Option<&'a Value> {
+        list.iter().find(|s| s["name"] == name)
+    }
+
+    #[tokio::test]
+    async fn downloaded_host_save_is_verifiable_but_hidden_from_local_pickers() {
+        let t = Temp(std::env::temp_dir().join(format!("mp_join_verify_{:016x}", rand::random::<u64>())));
+        let host = t.0.join("host");
+        let guest = t.0.join("guest");
+        write_save(&host, "save_Host_1", "Host");
+        write_save(&host, "save_Shared_1", "Host");
+        write_save(&guest, "save_Local_2", "Guest");
+        write_save(&guest, "save_Shared_1", "Guest");
+        write_save(&guest, "mp_join_legacy", "Legacy Host");
+        let app = App::start(Config {
+            saves_dir: guest.clone(),
+            bridge_port: 0,
+            game_port: 0,
+            local_game_port: 0,
+            display_name: "JoinVerifyTest".into(),
+            identity_file: Some(t.0.join("id.key")),
+            prefs_path: None,
+            update_continue: false,
+            use_dht: false,
+            dht_bootstrap: None,
+            ..Config::default()
+        }).await.expect("start app");
+
+        // Collect failures so the test always shuts the helper down.
+        let work = async {
+            let zip = crate::saves::zip_save(&host, "save_Host_1").unwrap();
+            crate::saves::extract_save_zip(&zip, &guest, "save_Host_1").unwrap();
+            let zip = crate::saves::zip_save(&host, "save_Shared_1").unwrap();
+            crate::saves::extract_save_zip(&zip, &guest, "save_Shared_1").unwrap();
+
+            let mut failures: Vec<String> = Vec::new();
+            let all = get(&app, "/saves?include_temp=1").await;
+            for name in ["save_Host_1", "save_Shared_1", "mp_join_legacy"] {
+                match find(&all, name) {
+                    Some(s) if s["valid"] == true && s["temporaryHostSave"] == true => {}
+                    other => failures.push(format!("join verification cannot see downloaded {name}: {other:?}")),
+                }
+            }
+            if let Some(s) = find(&all, "save_Shared_1") {
+                if s["characterName"] != "Host" {
+                    failures.push(format!("join verification returned backup metadata: {s}"));
+                }
+            }
+            if find(&all, "save_Local_2").is_none() { failures.push("local save missing from join list".into()); }
+            if find(&all, "save_Missing").is_some() { failures.push("missing save reported".into()); }
+
+            for path in ["/saves", "/saves?include_temp=0", "/saves?include_temp=10"] {
+                let normal = get(&app, path).await;
+                let mut names: Vec<&str> = normal.iter().map(|s| s["name"].as_str().unwrap()).collect();
+                names.sort();
+                if names != ["save_Local_2", "save_Shared_1"] {
+                    failures.push(format!("{path} exposed temporary saves or lost local saves: {names:?}"));
+                }
+                if find(&normal, "save_Shared_1").map(|s| s["characterName"] != "Guest").unwrap_or(true) {
+                    failures.push(format!("{path} did not preserve the guest's original save"));
+                }
+                if normal.iter().any(|s| s.get("temporaryHostSave").is_some()) {
+                    failures.push(format!("{path} changed the default response format"));
+                }
+            }
+            for name in ["save_Host_1", "mp_join_legacy"] {
+                if crate::extras::read_fleet_from_save(&guest, name).is_ok() {
+                    failures.push(format!("temporary save {name} was importable"));
+                }
+            }
+
+            // Removing the downloaded campaign must not let the original backup stand in for it.
+            std::fs::remove_file(guest.join("save_Shared_1/campaign.xml")).unwrap();
+            std::fs::remove_file(guest.join("save_Shared_1/descriptor.xml")).unwrap();
+            std::fs::remove_dir_all(guest.join("save_Host_1")).unwrap();
+            let after = get(&app, "/saves?include_temp=1").await;
+            if find(&after, "save_Host_1").is_some() {
+                failures.push("deleted downloaded save still reported".into());
+            }
+            if find(&after, "save_Shared_1").map(|s| s["valid"] == true).unwrap_or(false) {
+                failures.push("empty downloaded save reported as valid".into());
+            }
+            failures
+        };
+        let failures = work.await;
+        app.shutdown().await;
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

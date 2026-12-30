@@ -34,6 +34,7 @@ import com.fs.starfarer.api.campaign.comm.IntelManagerAPI;
 import com.fs.starfarer.api.campaign.econ.MarketAPI;
 import com.fs.starfarer.api.campaign.econ.MarketAPI.SurveyLevel;
 import com.fs.starfarer.api.campaign.rules.MemoryAPI;
+import com.fs.starfarer.api.impl.campaign.GateEntityPlugin;
 import com.fs.starfarer.api.impl.campaign.ids.Tags;
 import com.fs.starfarer.api.impl.campaign.intel.misc.CommSnifferIntel;
 import com.fs.starfarer.api.util.Misc;
@@ -142,6 +143,11 @@ public final class WorldProgressSyncController {
             handleIncoming(sector, session, msg);
         }
 
+        // 1.1.0 security: Spectators receive world-progress updates read-only and never broadcast local mutations.
+        if (!SessionAuthorityPolicy.canLocalPlayerMutateWorld(true, session.isLocalSpectator())) {
+            return;
+        }
+
         float dt = amount > 0f ? amount : 0.016f;
         surveyTimer += dt;
         entityTimer += dt;
@@ -163,6 +169,7 @@ public final class WorldProgressSyncController {
         if (entityTimer >= ENTITY_POLL_S) {
             entityTimer = 0f;
             pollSalvageAndGates(sector, session);
+            pollAbilities(sector, session);
         }
         if (relayTimer >= RELAY_POLL_S) {
             relayTimer = 0f;
@@ -183,17 +190,20 @@ public final class WorldProgressSyncController {
         knownSalvageByLoc.clear();
         knownBounties.clear();
 
+        boolean canMutate = SessionAuthorityPolicy.canLocalPlayerMutateWorld(true, session.isLocalSpectator());
+
         // 1. Surveys: both sides exchange surveyed planets (monotonic merge).
         lastSharedSurveysEnabled = session.isSessionSharedSurveys();
         if (lastSharedSurveysEnabled) {
             List<SurveyProgress> surveys = surveyTracker.seedAndSnapshot(captureSurveys(sector));
-            sendSurveysChunked(session, surveys);
+            if (canMutate) sendSurveysChunked(session, surveys);
         }
 
-        // 2. Salvageable entities & gates: seed current entities & send any already-recorded events.
+        // 2. Salvageable entities, gates & permanently unlocked abilities: seed and send snapshot.
         seedSalvageableEntities(sector);
+        seedAbilities(sector);
         List<EntityProgress> knownEntities = entityTracker.snapshotAll();
-        if (!knownEntities.isEmpty()) {
+        if (canMutate && !knownEntities.isEmpty()) {
             sendEntitiesChunked(session, knownEntities);
         }
 
@@ -250,8 +260,8 @@ public final class WorldProgressSyncController {
                             EntityProgress ep = new EntityProgress(e.getId(), locId, WorldProgressProtocol.STATE_EXPLORED, "$explored");
                             if (entityTracker.recordIfNew(ep)) emitted.add(ep);
                         }
-                        if (e.hasTag(Tags.GATE) && (mem.getBoolean("$gateScanned") || mem.getBoolean("$scanned"))) {
-                            EntityProgress ep = new EntityProgress(e.getId(), locId, WorldProgressProtocol.STATE_GATE_SCANNED, "$gateScanned");
+                        if (StoryUnlockSync.isGate(e) && (mem.getBoolean(GateEntityPlugin.GATE_SCANNED) || mem.getBoolean("$scanned"))) {
+                            EntityProgress ep = new EntityProgress(e.getId(), locId, WorldProgressProtocol.STATE_GATE_SCANNED, GateEntityPlugin.GATE_SCANNED);
                             if (entityTracker.recordIfNew(ep)) emitted.add(ep);
                         }
                     }
@@ -271,6 +281,32 @@ public final class WorldProgressSyncController {
             }
         } catch (RuntimeException e) {
             log.warn("Multiplayer: error polling salvage/gate entities", e);
+        }
+    }
+
+    private void seedAbilities(SectorAPI sector) {
+        try {
+            for (String abilityId : StoryUnlockSync.collectShareableAbilities(sector)) {
+                EntityProgress ep = new EntityProgress(abilityId, "_ability", WorldProgressProtocol.STATE_ABILITY_UNLOCKED, "");
+                entityTracker.recordIfNew(ep);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: error seeding unlocked abilities", e);
+        }
+    }
+
+    private void pollAbilities(SectorAPI sector, MultiplayerSession session) {
+        try {
+            List<EntityProgress> emitted = new ArrayList<EntityProgress>();
+            for (String abilityId : StoryUnlockSync.collectShareableAbilities(sector)) {
+                EntityProgress ep = new EntityProgress(abilityId, "_ability", WorldProgressProtocol.STATE_ABILITY_UNLOCKED, "");
+                if (entityTracker.recordIfNew(ep)) emitted.add(ep);
+            }
+            if (!emitted.isEmpty()) {
+                sendEntitiesChunked(session, emitted);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: error polling unlocked abilities", e);
         }
     }
 
@@ -395,6 +431,11 @@ public final class WorldProgressSyncController {
     }
 
     private void applyEntityProgress(SectorAPI sector, EntityProgress ep) {
+        if (ep == null) return;
+        if (WorldProgressProtocol.STATE_ABILITY_UNLOCKED.equals(ep.state)) {
+            StoryUnlockSync.applyAbilityUnlock(sector, ep.entityId, "peer");
+            return;
+        }
         LocationAPI loc = findLocation(sector, ep.locationId);
         SectorEntityToken entity = sector.getEntityById(ep.entityId);
         if (entity == null && loc != null) {
@@ -434,8 +475,15 @@ public final class WorldProgressSyncController {
             } else if (WorldProgressProtocol.STATE_EXPLORED.equals(ep.state)) {
                 mem.set("$explored", true);
             } else if (WorldProgressProtocol.STATE_GATE_SCANNED.equals(ep.state)) {
-                mem.set("$gateScanned", true);
+                if (!StoryUnlockSync.isGate(entity)) {
+                    log.warn("Multiplayer: rejected STATE_GATE_SCANNED for non-Gate entity=" + ep.entityId);
+                    return;
+                }
+                mem.set(GateEntityPlugin.GATE_SCANNED, true);
                 mem.set("$scanned", true);
+                if (StoryUnlockSync.registerScannedGate(sector, entity)) {
+                    log.info("Multiplayer: registered scanned gate in GateData id=" + ep.entityId);
+                }
             }
         }
     }
@@ -676,8 +724,9 @@ public final class WorldProgressSyncController {
         if (mem == null) return;
         for (String key : new ArrayList<String>(mem.getKeys())) {
             if (!WorldProgressProtocol.isSyncableMemoryKey(key)) continue;
-            // Skip expiring transient memory keys.
-            if (mem.getExpire(key) > 0f && mem.getExpire(key) < 30f) continue;
+            float exp = mem.getExpire(key);
+            // Skip short-lived transient rule flags (0..1 day); keep persistent (<0) or multi-day (>1) flags.
+            if (exp >= 0f && exp <= 1f) continue;
             Object val = mem.get(key);
             if (val instanceof Boolean) {
                 out.add(new MemoryFlagDelta(scope, key, WorldProgressProtocol.MEM_BOOL, ((Boolean) val).booleanValue() ? "1" : "0"));
@@ -700,7 +749,7 @@ public final class WorldProgressSyncController {
         if (mgr == null) return out;
         for (IntelInfoPlugin intel : mgr.getIntel()) {
             if (intel == null || intel.isEnded() || intel.isEnding()) continue;
-            if (!isBountyOrBaseIntel(intel)) continue;
+            if (!isBountyOrBaseIntel(sector, intel)) continue;
             String key = intelKeyOf(intel);
             if (key.isEmpty()) continue;
             SectorEntityToken locEnt = intel.getMapLocation(null);
@@ -713,19 +762,12 @@ public final class WorldProgressSyncController {
         return out;
     }
 
-    private static boolean isBountyOrBaseIntel(IntelInfoPlugin intel) {
-        Set<String> tags = intel.getIntelTags(null);
-        if (tags != null) {
-            for (String t : tags) {
-                if (t == null) continue;
-                String low = t.toLowerCase(Locale.ROOT);
-                if (low.contains("bount") || low.contains("pirate") || low.contains("luddic") || low.contains("base")) {
-                    return true;
-                }
-            }
-        }
-        String cn = intel.getClass().getSimpleName().toLowerCase(Locale.ROOT);
-        return cn.contains("bounty") || cn.contains("piratebase") || cn.contains("pathercell");
+    public static boolean isBountyOrBaseIntel(SectorAPI sector, IntelInfoPlugin intel) {
+        if (intel == null) return false;
+        // Align with MissionFlagFilter.allowedRemoval so WLD_MEM never broadcasts personal or
+        // storyline missions (such as Pirate/Luddic-faction SurveyPlanetMissionIntel) that
+        // mission-quarantine rejects on both guests and Host.
+        return MissionFlagFilter.allowedRemoval(sector, intel, false);
     }
 
     private static String intelKeyOf(IntelInfoPlugin intel) {

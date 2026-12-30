@@ -50,12 +50,28 @@ public final class SessionAuthorityPolicy {
                 || MultiplayerProtocol.PONG.equals(type)
                 || MultiplayerProtocol.BYE.equals(type)
                 || MultiplayerProtocol.CHAT.equals(type)
-                || ModSyncProtocol.isModSyncMessage(type);
+                || ModSyncProtocol.isModSyncMessage(type)
+                || ContactsAndWorldProtocol.COMM_DIR_RESYNC_REQUEST.equals(type);
     }
 
     /** 1.1.0 security: True when Host must drop packet {@code type} because the sender is a read-only Spectator. */
     public static boolean isSpectatorMutationBlocked(boolean senderIsSpectator, String type) {
         return senderIsSpectator && !isSpectatorAllowedHostMessage(type);
+    }
+
+    /** 1.1.0 security: True when the local client is allowed to mutate campaign/market/planet state. */
+    public static boolean canLocalPlayerMutateWorld(boolean isLinked, boolean isLocalSpectator) {
+        return !isLinked || !isLocalSpectator;
+    }
+
+    /** 1.1.0 security: Active economy player count for shared colony income split: the local player plus remote players running their own fleet, excluding Spectators and Ride-Along Riders. */
+    public static int countActiveEconomyPlayers(int nonSpectatorRemotePeers) {
+        return Math.max(1, nonSpectatorRemotePeers + 1);
+    }
+
+    /** Player-facing read-only notice shown when a Spectator attempts a blocked trade or mutation. */
+    public static String spectatorReadOnlyNotice() {
+        return "Spectator Mode is read-only.";
     }
 
     /** Security: captain identity is locked on join/reconnect; reject mid-session PLAYER_PROFILE packets from either side. */
@@ -86,6 +102,7 @@ public final class SessionAuthorityPolicy {
                 || WorldStateProtocol.STOCK_SYNC.equals(type)
                 || WorldStateProtocol.CRISIS_SYNC.equals(type)
                 || ContactsAndWorldProtocol.COMM_DIR_SYNC.equals(type)
+                || ContactsAndWorldProtocol.PERSON_REL_SYNC.equals(type)
                 || ContactsAndWorldProtocol.WORLD_MGR_SYNC.equals(type)
                 || ContactsAndWorldProtocol.CRISIS_SYNC.equals(type)
                 || PlayerFactionProtocol.AI_REP_SYNC.equals(type)
@@ -117,6 +134,9 @@ public final class SessionAuthorityPolicy {
 
     /** True when peerId is allowed to send campaign message type (drops Host-only snapshots from non-authority peers). */
     public static boolean canPeerSendCampaignMessage(String type, String peerId, String worldAuthorityPeerId) {
+        if (ContactsAndWorldProtocol.PERSON_REL_SYNC.equals(type)) {
+            return MultiplayerSession.HOST_PEER_ID.equals(peerId);
+        }
         if (!isHostOnlyCampaignMessage(type)) return true;
         return isPeerWorldAuthority(peerId, worldAuthorityPeerId);
     }
@@ -128,16 +148,13 @@ public final class SessionAuthorityPolicy {
 
     /** True when the local player is the global campaign clock authority. */
     public static boolean isClockAuthority(RegionAuthorityModel.Snapshot snap, String me, boolean worldAuthority) {
-        if (snap == null || snap.regions.isEmpty()) return worldAuthority;
-        return me != null && !me.isEmpty() && me.equals(snap.clockAuthorityPeerId);
+        return MultiplayerSession.HOST_PEER_ID.equals(me);
     }
 
     /** True when peerId is authorized to broadcast CLOCK_SYNC. */
     public static boolean isPeerClockAuthority(String peerId, RegionAuthorityModel.Snapshot snap,
                                                String worldAuthorityPeerId) {
-        if (peerId == null || peerId.isEmpty()) return false;
-        if (snap == null) return peerId.equals(worldAuthorityPeerId);
-        return peerId.equals(snap.clockAuthorityPeerId);
+        return MultiplayerSession.HOST_PEER_ID.equals(peerId);
     }
 
     /** Pure: does locId name the location covered by region rs? */
@@ -176,11 +193,22 @@ public final class SessionAuthorityPolicy {
         if (peerId == null || peerId.isEmpty()) return false;
         if (snap == null || snap.regions.isEmpty()) return peerId.equals(worldAuthorityPeerId);
         String reg = m == null ? "" : m.get("reg", "");
+        String loc = m == null ? "" : m.get("loc", "");
         if (!reg.isEmpty()) {
             RegionAuthorityModel.RegionState rs = snap.regions.get(reg);
+            if (!loc.isEmpty()) {
+                boolean matches;
+                if (rs != null) {
+                    matches = locationMatchesRegion(loc, rs);
+                } else if (RegionAuthorityModel.HYPERSPACE_LOC.equals(loc)) {
+                    matches = reg.startsWith(RegionAuthorityModel.HYP_PREFIX);
+                } else {
+                    matches = reg.equals(RegionAuthorityModel.SYS_PREFIX + loc);
+                }
+                if (!matches) return false;
+            }
             if (rs != null) return peerId.equals(rs.authorityPeerId);
         }
-        String loc = m == null ? "" : m.get("loc", "");
         if (!loc.isEmpty() && !RegionAuthorityModel.HYPERSPACE_LOC.equals(loc)) {
             RegionAuthorityModel.RegionState rs = snap.regionForSystem(loc);
             if (rs != null) return peerId.equals(rs.authorityPeerId);

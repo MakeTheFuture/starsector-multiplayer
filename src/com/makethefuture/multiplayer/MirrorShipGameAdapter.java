@@ -211,6 +211,8 @@ public final class MirrorShipGameAdapter {
                 } catch (RuntimeException ignored) {
                     if (s.isAlive()) s.setHitpoints(0f);
                 }
+                detachFighterOnTermination(engine, s);
+                clearStaleTargetsFor(engine, s);
             }
             @Override public void destroyWithExplosion(float x, float y) {
                 try {
@@ -229,8 +231,35 @@ public final class MirrorShipGameAdapter {
                     }
                 } catch (RuntimeException ignored) { log.debug("Multiplayer: ignored mirrored ship error in MirrorShipGameAdapter", ignored); }
                 if (s.isAlive()) s.setHitpoints(0f);
+                detachFighterOnTermination(engine, s);
+                clearStaleTargetsFor(engine, s);
             }
         };
+    }
+
+    /** Belt-and-suspenders: ensures a terminated mirrored fighter is never left in CombatFleetManager.getDeployed(). */
+    static void detachFighterOnTermination(CombatEngineAPI engine, ShipAPI s) {
+        if (engine == null || s == null || !s.isFighter()) return;
+        try {
+            int orig = s.getOriginalOwner();
+            if (orig == 0 || orig == 1) MirrorShipSpawner.detachFighterFromFleetManager(engine.getFleetManager(orig), s);
+            int cur = s.getOwner();
+            if ((cur == 0 || cur == 1) && cur != orig) MirrorShipSpawner.detachFighterFromFleetManager(engine.getFleetManager(cur), s);
+        } catch (RuntimeException ignored) { log.debug("Multiplayer: ignored mirrored fighter detach error in MirrorShipGameAdapter", ignored); }
+    }
+
+    /** Clears shipTarget references pointing at a destroyed/expired ship so surviving ships never keep targeting a dead entity. */
+    public static void clearStaleTargetsFor(CombatEngineAPI engine, ShipAPI deadShip) {
+        if (engine == null || deadShip == null) return;
+        try {
+            List<ShipAPI> ships = engine.getShips();
+            if (ships == null) return;
+            for (ShipAPI other : ships) {
+                if (other != null && other != deadShip && other.getShipTarget() == deadShip) {
+                    other.setShipTarget(null);
+                }
+            }
+        } catch (RuntimeException ignored) { log.debug("Multiplayer: ignored stale target clear error in MirrorShipGameAdapter", ignored); }
     }
 
     /** Kills or disables all alive child modules of a multi-module station so core destruction finishes in lockstep. */

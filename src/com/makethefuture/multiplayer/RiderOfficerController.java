@@ -26,6 +26,7 @@ import com.fs.starfarer.api.characters.OfficerDataAPI;
 import com.fs.starfarer.api.characters.PersonAPI;
 import com.fs.starfarer.api.characters.SkillSpecAPI;
 import com.fs.starfarer.api.fleet.FleetMemberAPI;
+import com.fs.starfarer.api.impl.campaign.ids.Factions;
 
 /**
  * Rider Officer Character Model (Ride in Host's Fleet, design Section 13).
@@ -90,8 +91,16 @@ public final class RiderOfficerController {
             }
             CampaignFleetAPI hostFleet = sector.getPlayerFleet();
             if (hostFleet != null) {
+                boolean fleetTabOpen = isFleetTabOpen(sector);
+                if (fleetTabOpen) {
+                    detectHostReassignmentOnFleetScreen(sector, session, hostFleet);
+                }
                 applyAssignedOfficersOnHost(session, hostFleet);
-                sweepOfficerPoolOnHost(hostFleet);
+                if (shouldExposeRiderInHostPicker(true, fleetTabOpen)) {
+                    syncHostPickerPool(hostFleet.getFleetData(), collectHostRiderOfficers(session, hostFleet), true);
+                } else {
+                    sweepOfficerPoolOnHost(hostFleet);
+                }
             }
         } else if (session.isLinked()) {
             advanceGuest(sector, session);
@@ -374,10 +383,9 @@ public final class RiderOfficerController {
             }
 
             updateOfficerPerson(officer, sync);
+            ensurePlayerFaction(officer);
             HumanPortraitBadgeController.markRider(officer);
             if (member.getCaptain() != officer) member.setCaptain(officer);
-            // Never addOfficer: keep the rider captain out of the officer pool.
-            removeFromOfficerPool(hostFleet.getFleetData(), officer);
 
             if (prevShip == null || !prevShip.equals(member.getId())) {
                 log.info("Multiplayer: rider officer assigned peer=" + peer + " ship=" + member.getId()
@@ -421,8 +429,160 @@ public final class RiderOfficerController {
             stats.setSkillLevel(e.getKey(), e.getValue().floatValue());
         }
         try { stats.refreshCharacterStatsEffects(); } catch (RuntimeException ignored) {}
+        ensurePlayerFaction(officer);
         // Host side: a rider is another human player, shown as "<Name> (Player)" without "Commander".
         SharedFleetMirrorController.labelMirroredHumanOfficer(officer);
+    }
+
+    /** Sets Factions.PLAYER so vanilla coreui.Y colors the rider officer name identically to the Host commander. */
+    public static void ensurePlayerFaction(PersonAPI officer) {
+        if (officer == null) return;
+        try { officer.setFaction(Factions.PLAYER); } catch (RuntimeException ignored) {}
+    }
+
+    /**
+     * Pure: connected Ride-Along Guests are exposed in Host's FleetData officer list ONLY while
+     * Host has the Fleet tab open (so vanilla CaptainPickerDialog / Select Captain lists them),
+     * and swept immediately when the tab closes so officer cap, monthly payroll, and saves stay clean.
+     */
+    public static boolean shouldExposeRiderInHostPicker(boolean isHostSide, boolean fleetTabOpen) {
+        return isHostSide && fleetTabOpen;
+    }
+
+    /**
+     * Synchronizes connected rider officers into (when expose=true) or out of (when expose=false)
+     * Host's FleetData officer list for vanilla Select Captain picker visibility.
+     */
+    public static void syncHostPickerPool(FleetDataAPI fd, java.util.Collection<PersonAPI> riderOfficers, boolean expose) {
+        if (fd == null) return;
+        if (!expose) {
+            List<OfficerDataAPI> pool = fd.getOfficersCopy();
+            if (pool != null) {
+                for (OfficerDataAPI od : new ArrayList<OfficerDataAPI>(pool)) {
+                    if (od == null || od.getPerson() == null) continue;
+                    PersonAPI p = od.getPerson();
+                    if (isRiderOfficer(p) || RiderProtocol.isRiderOfficerIdentity(p.getId(), null)) {
+                        fd.removeOfficer(p);
+                    }
+                }
+            }
+            return;
+        }
+        if (riderOfficers == null) return;
+        for (PersonAPI officer : riderOfficers) {
+            if (officer == null) continue;
+            ensurePlayerFaction(officer);
+            OfficerDataAPI od = fd.getOfficerData(officer);
+            if (od == null) {
+                fd.addOfficer(officer);
+                od = fd.getOfficerData(officer);
+            }
+            if (od != null) {
+                try { od.setActivated(true); } catch (RuntimeException ignored) {}
+            }
+        }
+    }
+
+    private static boolean isFleetTabOpen(SectorAPI sector) {
+        try {
+            CampaignUIAPI ui = sector == null ? null : sector.getCampaignUI();
+            return ui != null && ui.getCurrentCoreTab() == CoreUITabId.FLEET;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Host side: detects when the Host used vanilla Select Captain on the Fleet screen to move
+     * a connected Ride-Along Guest onto a different non-flagship ship, and syncs RIDER_ASSIGN.
+     */
+    private void detectHostReassignmentOnFleetScreen(SectorAPI sector, MultiplayerSession session, CampaignFleetAPI hostFleet) {
+        Map<String, PersonAPI> snapshot;
+        Map<String, String> shipSnap;
+        synchronized (this) {
+            if (hostOfficerByPeer.isEmpty()) return;
+            snapshot = new LinkedHashMap<String, PersonAPI>(hostOfficerByPeer);
+            shipSnap = new LinkedHashMap<String, String>(hostOfficerShipByPeer);
+        }
+        List<FleetMemberAPI> members = hostFleet.getFleetData().getMembersListCopy();
+        if (members == null) return;
+        for (Map.Entry<String, PersonAPI> en : snapshot.entrySet()) {
+            String peer = en.getKey();
+            PersonAPI officer = en.getValue();
+            if (peer == null || officer == null) continue;
+            String expectedShip = shipSnap.get(peer);
+            for (FleetMemberAPI m : members) {
+                if (m == null || m.isFighterWing()) continue;
+                PersonAPI cap = null;
+                try { cap = m.getCaptain(); } catch (RuntimeException ignored) {}
+                if (cap != officer) continue;
+                if (m.isFlagship()) {
+                    // Host's flagship belongs to Host: restore Host commander onto flagship.
+                    try {
+                        PersonAPI hostPlayer = sector.getPlayerPerson();
+                        if (hostPlayer != null) m.setCaptain(hostPlayer);
+                    } catch (RuntimeException ignored) {}
+                    break;
+                }
+                String actualShip = m.getId() == null ? "" : m.getId();
+                if (!actualShip.isEmpty() && !actualShip.equals(expectedShip)) {
+                    if (RiderFleetController.get().reassignRiderShipOnHost(sector, session, hostFleet, peer, actualShip)) {
+                        synchronized (this) {
+                            hostOfficerShipByPeer.put(peer, actualShip);
+                        }
+                        log.info("Multiplayer: Host reassigned rider " + peer + " via Select Captain to ship=" + actualShip);
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    /** Host side: collects (or creates lightweight placeholder) PersonAPI for every connected rider peer. */
+    private List<PersonAPI> collectHostRiderOfficers(MultiplayerSession session, CampaignFleetAPI hostFleet) {
+        List<PersonAPI> out = new ArrayList<PersonAPI>();
+        if (session == null || hostFleet == null) return out;
+        Map<String, String> assigned = RiderFleetController.get().getHostRiderShipToPeer();
+        Map<String, String> peerToShip = new LinkedHashMap<String, String>();
+        if (assigned != null) {
+            for (Map.Entry<String, String> e : assigned.entrySet()) {
+                if (e.getValue() != null && e.getKey() != null) peerToShip.put(e.getValue(), e.getKey());
+            }
+        }
+        for (MultiplayerSession.RemotePeer rp : session.getRemotePeers()) {
+            if (rp == null || rp.id == null || rp.spectator || !RiderProtocol.isRiderPeer(rp.riderOf)) continue;
+            PersonAPI officer;
+            synchronized (this) { officer = hostOfficerByPeer.get(rp.id); }
+            if (officer == null) {
+                String ownerKey = RiderProtocol.ownerKeyFor(session.getPeerNodeId(rp.id), rp.id);
+                officer = findExistingOfficer(hostFleet, ownerKey);
+                if (officer == null) {
+                    try {
+                        officer = Global.getFactory().createPerson();
+                        officer.setId(RiderProtocol.riderOfficerPersonId(ownerKey));
+                        MemoryAPI mem = officer.getMemoryWithoutUpdate();
+                        if (mem != null) mem.set(RiderProtocol.MEM_RIDER_OFFICER_NODE, ownerKey.isEmpty() ? rp.id : ownerKey);
+                        RiderOfficerSync placeholder = new RiderOfficerSync();
+                        placeholder.riderPeerId = rp.id;
+                        placeholder.displayName = rp.name == null || rp.name.trim().isEmpty() ? rp.id : rp.name.trim();
+                        placeholder.level = 1;
+                        updateOfficerPerson(officer, placeholder);
+                        synchronized (this) {
+                            hostOfficerByPeer.put(rp.id, officer);
+                            String sid = peerToShip.get(rp.id);
+                            if (sid != null) hostOfficerShipByPeer.put(rp.id, sid);
+                        }
+                    } catch (RuntimeException ignored) {
+                        officer = null;
+                    }
+                }
+            }
+            if (officer != null) {
+                ensurePlayerFaction(officer);
+                out.add(officer);
+            }
+        }
+        return out;
     }
 
     static boolean isRiderOfficer(PersonAPI p) {
@@ -488,6 +648,12 @@ public final class RiderOfficerController {
      * Host: rider disconnected. Unassign the rider officer from their ship for every disconnect choice
      * (Keep, Keep & Mothball, Remove) and restore the captain that was displaced.
      */
+    /** Host side: clears a rider's ship assignment when the rider becomes shipless (e.g. Host claimed flagship). */
+    public synchronized void clearHostRiderShip(String peerId) {
+        if (peerId == null || peerId.isEmpty()) return;
+        hostOfficerShipByPeer.remove(peerId);
+    }
+
     public void onRiderDisconnectedOnHost(SectorAPI sector, String peerId, String shipId) {
         if (sector == null || peerId == null) return;
         CampaignFleetAPI hostFleet = sector.getPlayerFleet();

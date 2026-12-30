@@ -13,17 +13,78 @@ import java.util.List;
  */
 public final class ContactsAndWorldProtocol {
     public static final String COMM_DIR_SYNC = "COMM_DIR_SYNC";
+    /** Read-only request from a client asking the Host to resend one market's COMM_DIR_SYNC. */
+    public static final String COMM_DIR_RESYNC_REQUEST = "COMM_DIR_RESYNC_REQUEST";
     public static final String BAR_EVENT_SYNC = "BAR_EVENT_SYNC";
     public static final String CRISIS_SYNC = "CRISIS_SYNC";
     public static final String WORLD_MGR_SYNC = "WORLD_MGR_SYNC";
     public static final String CONTACT_SYNC = "CONTACT_SYNC";
+    public static final String PERSON_REL_SYNC = "PERSON_REL_SYNC";
+    public static final int MAX_PERSON_REL_ENTRIES = 1024;
 
     private ContactsAndWorldProtocol() {}
 
     public static boolean isContactsOrWorldMgrMessage(String type) {
         return COMM_DIR_SYNC.equals(type) || BAR_EVENT_SYNC.equals(type)
                 || CRISIS_SYNC.equals(type) || WORLD_MGR_SYNC.equals(type)
-                || CONTACT_SYNC.equals(type);
+                || CONTACT_SYNC.equals(type) || PERSON_REL_SYNC.equals(type);
+    }
+
+    public static boolean isValidPersonRel(float rel) {
+        return !Float.isNaN(rel) && !Float.isInfinite(rel) && rel >= -1.0f && rel <= 1.0f;
+    }
+
+    public static Float parsePersonRel(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (s.isEmpty()) return null;
+        try {
+            float v = WireCodec.parseFiniteFloat(s);
+            return isValidPersonRel(v) ? Float.valueOf(v) : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    public static MultiplayerMessage buildPersonRelSyncMsg(String origin, long seq, java.util.Map<String, Float> relByPersonId) {
+        MultiplayerMessage m = new MultiplayerMessage(PERSON_REL_SYNC);
+        m.put("origin", origin == null ? "" : origin);
+        m.put("seq", seq);
+        StringBuilder sb = new StringBuilder();
+        if (relByPersonId != null) {
+            int count = 0;
+            for (java.util.Map.Entry<String, Float> e : relByPersonId.entrySet()) {
+                if (count >= MAX_PERSON_REL_ENTRIES) break;
+                String pid = e.getKey() == null ? "" : e.getKey().trim();
+                Float v = e.getValue();
+                if (pid.isEmpty() || v == null || !isValidPersonRel(v.floatValue())) continue;
+                if (sb.length() > 0) sb.append(';');
+                sb.append(esc(pid)).append(',').append(String.format(java.util.Locale.US, "%.4f", v));
+                count++;
+            }
+        }
+        m.put("r", sb.toString());
+        return m;
+    }
+
+    public static java.util.Map<String, Float> decodePersonRelSyncMsg(MultiplayerMessage m) {
+        java.util.Map<String, Float> out = new java.util.LinkedHashMap<String, Float>();
+        if (m == null) return out;
+        String raw = m.get("r", "");
+        if (raw.isEmpty()) return out;
+        for (String rec : raw.split(";")) {
+            if (out.size() >= MAX_PERSON_REL_ENTRIES) break;
+            if (rec == null || rec.isEmpty()) continue;
+            String[] f = rec.split(",", -1);
+            if (f.length < 2) continue;
+            String pid = unesc(f[0]).trim();
+            if (pid.isEmpty()) continue;
+            Float v = parsePersonRel(f[1]);
+            if (v != null) {
+                out.put(pid, v);
+            }
+        }
+        return out;
     }
 
     public static final class CommPerson {
@@ -36,6 +97,7 @@ public final class ContactsAndWorldProtocol {
         public String portrait = "";
         public String importance = "";
         public boolean hidden = false;
+        public boolean hasValidRel = true;
         public float relToPlayer = 0f;
         public String tags = "";
         public String skills = ""; // skill=lvl;...
@@ -76,6 +138,13 @@ public final class ContactsAndWorldProtocol {
         return m;
     }
 
+    public static MultiplayerMessage buildCommDirResyncRequest(String origin, String marketId) {
+        MultiplayerMessage m = new MultiplayerMessage(COMM_DIR_RESYNC_REQUEST);
+        m.put("origin", origin == null ? "" : origin);
+        m.put("mid", marketId == null ? "" : marketId);
+        return m;
+    }
+
     public static List<CommPerson> decodeCommDirMsg(MultiplayerMessage m) {
         List<CommPerson> out = new ArrayList<CommPerson>();
         if (m == null) return out;
@@ -95,7 +164,14 @@ public final class ContactsAndWorldProtocol {
             p.portrait = unesc(f[6]);
             p.importance = unesc(f[7]);
             p.hidden = "1".equals(f[8]);
-            p.relToPlayer = WireCodec.parseInt(f[9].trim(), 0) / 1000f;
+            try {
+                float parsedRel = Integer.parseInt(f[9].trim()) / 1000f;
+                p.hasValidRel = isValidPersonRel(parsedRel);
+                p.relToPlayer = p.hasValidRel ? parsedRel : 0f;
+            } catch (NumberFormatException e) {
+                p.hasValidRel = false;
+                p.relToPlayer = 0f;
+            }
             p.tags = unesc(f[10]);
             p.skills = unesc(f[11]);
             out.add(p);
@@ -173,6 +249,7 @@ public final class ContactsAndWorldProtocol {
         public String factionId = "";
         public String portrait = "";
         public String importance = "";
+        public boolean hasValidRel = true;
         public float relToPlayer = 0f;
         public String tags = "";
         public String marketId = "";
@@ -236,7 +313,14 @@ public final class ContactsAndWorldProtocol {
             c.factionId = unesc(f[5]);
             c.portrait = unesc(f[6]);
             c.importance = unesc(f[7]);
-            c.relToPlayer = WireCodec.parseInt(f[8].trim(), 0) / 1000f;
+            try {
+                float parsedRel = Integer.parseInt(f[8].trim()) / 1000f;
+                c.hasValidRel = isValidPersonRel(parsedRel);
+                c.relToPlayer = c.hasValidRel ? parsedRel : 0f;
+            } catch (NumberFormatException e) {
+                c.hasValidRel = false;
+                c.relToPlayer = 0f;
+            }
             c.tags = unesc(f[9]);
             c.marketId = unesc(f[10]);
             c.state = unesc(f[11]);

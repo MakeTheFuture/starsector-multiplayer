@@ -225,8 +225,8 @@ public final class PvpFleetStrength {
     public static final String SLIDER_TOOLTIP = "Compares both sides' remaining fleets, including ships not yet deployed. The marker sits in the middle when both sides are even.";
 
     /**
-     * 1.1.0 layout in UI coordinates (origin bottom-left): the bars and the balance-of-forces slider sit
-     * directly above the bottom-right Concede button, at roughly the Concede button's width.
+     * Layout in UI coordinates (origin bottom-left): the bars and the balance-of-forces slider sit
+     * above the tactical map controls, horizontally aligned with the Concede button.
      * Order from the top: bars label, bars (stacked upward), slider label, slider.
      */
     public static Layout layout(float screenW, float screenH, int playerCount, float pipFromLeft) {
@@ -241,7 +241,7 @@ public final class PvpFleetStrength {
         L.w = cb[2];
         L.x = cb[0];
         L.shifted = false;
-        float sliderY = cb[1] + cb[3] + CONCEDE_GAP;
+        float sliderY = Math.max(cb[1] + cb[3], ConcedeTacticalLayout.raisedToolbarTop()) + CONCEDE_GAP;
         L.slider = new float[] { L.x, sliderY, L.w, sliderH };
         float sliderLabelY = sliderY + sliderH + dockGap;
         L.sliderLabel = new float[] { L.x, sliderLabelY, L.w, LABEL_H };

@@ -1,8 +1,11 @@
 package com.makethefuture.multiplayer;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.log4j.Logger;
 
@@ -18,11 +21,13 @@ import com.fs.starfarer.api.campaign.SectorAPI;
 import com.fs.starfarer.api.util.Misc;
 
 /**
- * Shared Faction Reputation sync controller (0.5.0).
+ * Shared Faction Reputation & Intel-tab visibility sync controller.
  *
  * Generic across all factions in {@link SectorAPI#getAllFactions()} (vanilla or modded).
- *  - On connect, Commander sends REP_SNAPSHOT for all known factions; Officer aligns local standings.
- *  - During play, either side's standing changes emit REP_DELTA without ping-pong loops.
+ *  - On connect, Commander sends REP_SNAPSHOT for all known factions (standings + revealed Intel-tab factions);
+ *    Officer aligns local standings and monotonically reveals any hidden factions revealed on Host.
+ *  - During play, either side's standing changes or hidden-faction Intel-tab reveals emit REP_DELTA
+ *    without ping-pong loops.
  */
 public final class FactionRepSyncController {
     private static final Logger log = Global.getLogger(FactionRepSyncController.class);
@@ -34,6 +39,7 @@ public final class FactionRepSyncController {
     private static final float NOTICE_THRESHOLD = 0.01f;
 
     private final SyncTracker tracker = new SyncTracker();
+    private final Set<String> knownRevealed = new LinkedHashSet<String>();
     private long seq = 0;
     private long lastPollMs = 0;
     private int lastLinkSerial = -1;
@@ -59,14 +65,21 @@ public final class FactionRepSyncController {
 
     public void resetAll() {
         tracker.reset();
+        knownRevealed.clear();
         lastPollMs = 0;
         lastLinkSerial = -1;
         saving = false;
     }
 
-    /** 0.7.1: Called when any new peer (Player 3..8) joins so they get the full faction standing snapshot. */
+    /** Called when any new peer (Player 3..8) joins so they get the full faction standing snapshot. */
     public void triggerSnapshotForNewPeer() {
         tracker.reset();
+        knownRevealed.clear();
+    }
+
+    /** True once this peer has aligned faction standings with the Host (or seeded as Host). */
+    public boolean isAlignedWithHost() {
+        return tracker.isInitialized();
     }
 
     /** Immediately polls and sends any local faction standing changes (e.g. hostility change right before combat). */
@@ -77,9 +90,11 @@ public final class FactionRepSyncController {
 
     public void advance() {
         if (saving) return;
-        SectorAPI sector = Global.getSector();
-        MultiplayerSession session = MultiplayerSession.get();
-        if (sector == null) return;
+        advanceWith(Global.getSector(), MultiplayerSession.get());
+    }
+
+    void advanceWith(SectorAPI sector, MultiplayerSession session) {
+        if (saving || sector == null || session == null) return;
 
         if (!session.isLinked()) {
             session.drainFactionRepUpdates();
@@ -93,6 +108,7 @@ public final class FactionRepSyncController {
         int linkSerial = session.getLinkEndSerial();
         if (linkSerial != lastLinkSerial) {
             tracker.reset();
+            knownRevealed.clear();
             lastLinkSerial = linkSerial;
             lastPollMs = 0;
         }
@@ -114,18 +130,22 @@ public final class FactionRepSyncController {
                         for (Map.Entry<String, Float> w : writes.entrySet()) {
                             local.put(w.getKey(), w.getValue());
                         }
+                        applyRevealedFactions(sector, FactionRepProtocol.decodeRevealedFactions(m.get("v", "")));
+                        knownRevealed.addAll(captureRevealedFactions(sector));
                         log.info("Multiplayer: aligned faction standings with Host (" + writes.size() + " updated)");
                     }
                 } else if (FactionRepProtocol.REP_DELTA.equals(m.type)) {
                     List<FactionDelta> deltas = FactionRepProtocol.decodeDeltas(m.get("d", ""));
                     if (!tracker.isInitialized() && MultiplayerConfig.ROLE_COMMANDER.equals(session.getActiveRole())) {
                         tracker.seedFromLocal(local);
+                        knownRevealed.addAll(captureRevealedFactions(sector));
                     }
                     Map<String, Float> writes = tracker.applyRemoteDeltas(deltas, local);
                     applyWrites(sector, playerFactionId, writes, true);
                     for (Map.Entry<String, Float> w : writes.entrySet()) {
                         local.put(w.getKey(), w.getValue());
                     }
+                    applyRevealedFactions(sector, FactionRepProtocol.decodeRevealedFactions(m.get("v", "")));
                 }
             }
         }
@@ -134,27 +154,41 @@ public final class FactionRepSyncController {
         if (MultiplayerConfig.ROLE_COMMANDER.equals(session.getActiveRole()) && !tracker.isInitialized()) {
             Map<String, Float> local = captureLocalStandings(sector, playerFactionId);
             List<FactionStanding> snap = tracker.seedFromLocal(local);
+            List<String> revealed = captureRevealedFactions(sector);
+            knownRevealed.clear();
+            knownRevealed.addAll(revealed);
             seq++;
-            session.send(FactionRepProtocol.snapshotMessage(seq, snap));
+            session.send(FactionRepProtocol.snapshotMessage(seq, snap, revealed));
             lastPollMs = System.currentTimeMillis();
-            log.info("Multiplayer: sent initial faction standings (" + snap.size() + " factions)");
+            log.info("Multiplayer: sent initial faction standings (" + snap.size() + " factions, " + revealed.size() + " revealed)");
             return;
         }
 
-        // 3. Periodic two-way local standing change detection (once initialized).
+        if (!SessionAuthorityPolicy.canLocalPlayerMutateWorld(true, session.isLocalSpectator())) return;
+
+        // 3. Periodic two-way local standing & hidden-faction reveal change detection (once initialized).
         long now = System.currentTimeMillis();
         if (tracker.isInitialized() && now - lastPollMs >= POLL_INTERVAL_MS) {
             lastPollMs = now;
             Map<String, Float> local = captureLocalStandings(sector, playerFactionId);
             List<FactionDelta> deltas = tracker.pollLocalChanges(local);
-            if (!deltas.isEmpty()) {
+            List<String> newlyRevealed = new ArrayList<String>();
+            for (String fid : captureRevealedFactions(sector)) {
+                if (knownRevealed.add(fid)) {
+                    newlyRevealed.add(fid);
+                }
+            }
+            if (!deltas.isEmpty() || !newlyRevealed.isEmpty()) {
                 for (FactionDelta fd : deltas) {
                     if (fd != null && fd.resultingRel <= -0.5f) {
                         log.info("Multiplayer: syncing faction hostility for " + fd.factionId + " (rel=" + fd.resultingRel + ")");
                     }
                 }
+                if (!newlyRevealed.isEmpty()) {
+                    log.info("Multiplayer: syncing newly revealed factions=" + newlyRevealed);
+                }
                 seq++;
-                session.send(FactionRepProtocol.deltaMessage(seq, deltas));
+                session.send(FactionRepProtocol.deltaMessage(seq, deltas, newlyRevealed));
             }
         }
     }
@@ -167,18 +201,54 @@ public final class FactionRepSyncController {
 
     private static Map<String, Float> captureLocalStandings(SectorAPI sector, String playerFactionId) {
         Map<String, Float> out = new LinkedHashMap<String, Float>();
-        List<FactionAPI> all = sector.getAllFactions();
-        if (all == null) return out;
-        for (FactionAPI f : all) {
+        List<FactionAPI> factions = sector.getAllFactions();
+        if (factions == null) return out;
+        for (FactionAPI f : factions) {
             if (f == null || f.getId() == null || f.getId().isEmpty()) continue;
             if (playerFactionId.equals(f.getId())) continue;
             try {
                 out.put(f.getId(), Float.valueOf(FactionRepProtocol.clampRel(f.getRelationship(playerFactionId))));
-            } catch (RuntimeException e) {
-                // Skip faction if relationship is unavailable.
+            } catch (RuntimeException ex) {
+                DiagnosticLog.warn(FactionRepSyncController.class, "reading faction relationship", ex);
             }
         }
         return out;
+    }
+
+    private static List<String> captureRevealedFactions(SectorAPI sector) {
+        List<String> out = new ArrayList<String>();
+        List<FactionAPI> factions = sector.getAllFactions();
+        if (factions == null) return out;
+        for (FactionAPI f : factions) {
+            if (f == null || f.getId() == null || f.getId().isEmpty()) continue;
+            try {
+                if (f.isShowInIntelTab()) {
+                    out.add(f.getId());
+                }
+            } catch (RuntimeException ex) {
+                DiagnosticLog.warn(FactionRepSyncController.class, "reading faction visibility", ex);
+            }
+        }
+        return out;
+    }
+
+    /** Monotonically reveals hidden factions in the Intel tab (never hides an already-revealed faction). */
+    private void applyRevealedFactions(SectorAPI sector, List<String> revealed) {
+        if (revealed == null || revealed.isEmpty()) return;
+        for (String fid : revealed) {
+            if (fid == null || fid.isEmpty()) continue;
+            FactionAPI f = sector.getFaction(fid);
+            if (f == null) continue;
+            knownRevealed.add(fid);
+            try {
+                if (!f.isShowInIntelTab()) {
+                    f.setShowInIntelTab(true);
+                    log.info("Multiplayer: revealed hidden faction in Intel tab id=" + fid);
+                }
+            } catch (RuntimeException ex) {
+                log.warn("Multiplayer: could not reveal faction in Intel tab id=" + fid, ex);
+            }
+        }
     }
 
     private static void applyWrites(

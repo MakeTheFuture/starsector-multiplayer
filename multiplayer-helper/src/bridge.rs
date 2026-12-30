@@ -200,7 +200,14 @@ pub async fn route(app: &SharedApp, req: &Request) -> (u16, Value) {
             json!({ "ok": true, "status": "Online", "version": VERSION, "nodeId": app.node_id() }),
         ),
         ("GET", "/saves") => {
-            let saves = saves::list_saves(&app.config.saves_dir);
+            let include_temp = req.path.split_once('?')
+                .map(|(_, query)| query.split('&').any(|part| part == "include_temp=1"))
+                .unwrap_or(false);
+            let saves = if include_temp {
+                saves::list_saves_for_join(&app.config.saves_dir)
+            } else {
+                saves::list_saves(&app.config.saves_dir)
+            };
             (200, json!({ "ok": true, "saves": saves }))
         }
         ("GET", "/lobbies") => {
@@ -380,9 +387,21 @@ pub async fn route(app: &SharedApp, req: &Request) -> (u16, Value) {
         ("POST", "/save-fleet") => {
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
             let name = body.get("saveName").and_then(|t| t.as_str()).unwrap_or("");
+            let path = crate::extras::import_save_path(&app.config.saves_dir, name);
+            let path = path.display().to_string();
             match crate::extras::read_fleet_from_save(&app.config.saves_dir, name) {
-                Ok(f) => (200, json!({ "ok": true, "found": true, "fleet": f })),
-                Err(_) => err(409, "Could not read the fleet from that save"),
+                Ok(f) => (200, json!({ "ok": true, "found": true, "fleet": f, "path": path })),
+                Err(e) => {
+                    let reason = format!("{e:#}").replace(['\r', '\n'], " ");
+                    tracing::warn!("saved-fleet import failed | save={:?} path={:?} reason={:?}", name, path, reason);
+                    (409, json!({
+                        "ok": false,
+                        "error": "Could not read the fleet from that save",
+                        "reason": reason,
+                        "saveName": name,
+                        "path": path
+                    }))
+                }
             }
         }
         ("POST", "/debug/bundle") => {

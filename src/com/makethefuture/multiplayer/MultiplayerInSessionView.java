@@ -1,5 +1,6 @@
 package com.makethefuture.multiplayer;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import com.fs.starfarer.api.ui.ButtonAPI;
@@ -53,6 +54,59 @@ final class MultiplayerInSessionView {
     }
 
     private MultiplayerInSessionView() {}
+
+    /** One In-Session Players entry: either the local player or a remote peer. */
+    static final class PlayerEntry {
+        final boolean local;
+        final MultiplayerSession.RemotePeer peer;
+        final PlayerListOrder.Role role;
+        final PlayerListOrder.Key key;
+
+        final PlayerListOrder.Branch branch;
+
+        PlayerEntry(boolean local, MultiplayerSession.RemotePeer peer, PlayerListOrder.Role role,
+                    String name, String peerId) {
+            this(local, peer, new PlayerListOrder.Key(role, name, peerId), PlayerListOrder.Branch.NONE);
+        }
+
+        PlayerEntry(boolean local, MultiplayerSession.RemotePeer peer, PlayerListOrder.Key key,
+                    PlayerListOrder.Branch branch) {
+            this.local = local;
+            this.peer = peer;
+            this.role = key.role;
+            this.key = key;
+            this.branch = branch == null ? PlayerListOrder.Branch.NONE : branch;
+        }
+    }
+
+    /** Unified local + remote roster, using the same ordering as the Players HUD. */
+    static List<PlayerEntry> playerEntries(MultiplayerSession session) {
+        List<PlayerEntry> entries = new ArrayList<PlayerEntry>();
+        if (session == null) return entries;
+        PlayerListOrder.Role localRole = PlayerListOrder.localRole(session);
+        entries.add(new PlayerEntry(true, null, new PlayerListOrder.Key(localRole,
+                session.myDisplayName(), session.getMyPeerId(), PlayerListOrder.localParent(session)),
+                PlayerListOrder.Branch.NONE));
+        List<MultiplayerSession.RemotePeer> peers = session.getRemotePeers();
+        if (peers != null) {
+            for (MultiplayerSession.RemotePeer rp : peers) {
+                if (rp != null) {
+                    PlayerListOrder.Role role = PlayerListOrder.remoteRole(rp);
+                    entries.add(new PlayerEntry(false, rp, new PlayerListOrder.Key(role, rp.name, rp.id,
+                            PlayerListOrder.remoteParent(rp)), PlayerListOrder.Branch.NONE));
+                }
+            }
+        }
+        List<PlayerEntry> out = new ArrayList<PlayerEntry>();
+        for (PlayerListOrder.Placed<PlayerEntry> pl : PlayerListOrder.arrange(entries,
+                new PlayerListOrder.KeyExtractor<PlayerEntry>() {
+                    @Override public PlayerListOrder.Key key(PlayerEntry entry) { return entry.key; }
+                })) {
+            PlayerEntry e = pl.item;
+            out.add(new PlayerEntry(e.local, e.peer, e.key, pl.branch));
+        }
+        return out;
+    }
 
     static String distressButtonLabel(boolean distressActive) {
         return distressActive ? "Cancel Distress Beacon" : "Distress Beacon";
@@ -131,25 +185,26 @@ final class MultiplayerInSessionView {
         // Players section
         lt.addPara("Players", MultiplayerMenuShared.COL_HEAD_TEXT, 10f);
         if (session != null) {
-            // Local player row first
-            String myId = session.getMyPeerId();
-            String myPortrait = session.portraitForPeer(myId);
-            String myMode = isHost ? "Host" : (CampaignSpeedAndPauseController.localIsRider() ? "Ride-Along" : "Own Fleet");
-            if (myPortrait == null || myPortrait.isEmpty()) {
-                PlayerProfileConfig.Profile lp = PlayerProfileConfig.get();
-                myPortrait = lp != null ? lp.portraitPath : PlayerProfileConfig.DEFAULT_PORTRAIT;
-            }
-            CustomPanelAPI selfRow = MultiplayerMenuShared.createForwardingCustom(lw, 46f);
-            CustomPanelAPI selfBox = MultiplayerMenuShared.createInnerPane(selfRow, 0f, 0f, lw, 44f, false);
-            MultiplayerMenuShared.addPortraitOrEmblem(selfBox, myPortrait, 10f, 8f, 28f);
-            TooltipMakerAPI st = selfBox.createUIElement(Math.max(100f, lw - 58f), 32f, false);
-            st.addPara(session.myDisplayName() + " (You)   -   " + myMode, MpUiPrimitives.safeBrightPlayerColor(), 8f);
-            selfBox.addUIElement(st).inTL(46f, 6f);
-            lt.addCustom(selfRow, 6f);
-
-            List<MultiplayerSession.RemotePeer> peers = session.getRemotePeers();
-            if (peers != null) {
-                for (MultiplayerSession.RemotePeer rp : peers) {
+            for (PlayerEntry entry : playerEntries(session)) {
+                if (entry.local) {
+                    String myId = session.getMyPeerId();
+                    String myPortrait = session.portraitForPeer(myId);
+                    String myMode = entry.role == PlayerListOrder.Role.HOST ? "Host"
+                            : entry.role == PlayerListOrder.Role.SPECTATOR ? "Spectator"
+                            : entry.role == PlayerListOrder.Role.RIDE_ALONG ? "Ride-Along" : "Own Fleet";
+                    if (myPortrait == null || myPortrait.isEmpty()) {
+                        PlayerProfileConfig.Profile lp = PlayerProfileConfig.get();
+                        myPortrait = lp != null ? lp.portraitPath : PlayerProfileConfig.DEFAULT_PORTRAIT;
+                    }
+                    CustomPanelAPI selfRow = MultiplayerMenuShared.createForwardingCustom(lw, 46f);
+                    CustomPanelAPI selfBox = MultiplayerMenuShared.createInnerPane(selfRow, 0f, 0f, lw, 44f, false);
+                    MultiplayerMenuShared.addPortraitOrEmblem(selfBox, myPortrait, 10f, 8f, 28f);
+                    TooltipMakerAPI st = selfBox.createUIElement(Math.max(100f, lw - 58f), 32f, false);
+                    st.addPara(session.myDisplayName() + " (You)   -   " + myMode, MpUiPrimitives.safeBrightPlayerColor(), 8f);
+                    selfBox.addUIElement(st).inTL(46f, 6f);
+                    lt.addCustom(selfRow, 6f);
+                } else {
+                    MultiplayerSession.RemotePeer rp = entry.peer;
                     boolean remoteIsHost = MultiplayerSession.HOST_PEER_ID.equals(rp.id);
                     boolean canKick = isHost && !remoteIsHost && rp.id != null && !rp.id.isEmpty();
                     String rpPort = session.portraitForPeer(rp.id);
@@ -158,7 +213,9 @@ final class MultiplayerInSessionView {
                     CustomPanelAPI box = MultiplayerMenuShared.createInnerPane(row, 0f, 0f, lw, 44f, false);
                     MultiplayerMenuShared.addPortraitOrEmblem(box, rpPort, 10f, 8f, 28f);
 
-                    String mode = remoteIsHost ? "Host" : (rp.riderOf != null && !rp.riderOf.isEmpty() ? "Ride-Along" : "Own Fleet");
+                    String mode = remoteIsHost ? "Host"
+                            : entry.role == PlayerListOrder.Role.SPECTATOR ? "Spectator"
+                            : entry.role == PlayerListOrder.Role.RIDE_ALONG ? "Ride-Along" : "Own Fleet";
                     String ping = rp.pingMs >= 0 ? (rp.pingMs + " ms") : "--";
                     float infoW = Math.max(100f, lw - (canKick ? 148f : 58f));
                     TooltipMakerAPI it = box.createUIElement(infoW, 32f, false);

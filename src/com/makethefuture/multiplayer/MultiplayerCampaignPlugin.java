@@ -94,12 +94,23 @@ public final class MultiplayerCampaignPlugin extends BaseCampaignPlugin {
         return shouldInterceptCoopTarget(isPlayer, isFleet, isStation, hasMarket);
     }
 
+    /** True when the peer invited us to the current battle or is already participating in it. */
+    static boolean isActiveCoopPeer(LiveCombatController live, String peerId) {
+        if (live == null || peerId == null || peerId.isEmpty()) return false;
+        if (peerId.equals(live.getInviterPeerId())) return true;
+        for (com.makethefuture.multiplayer.net.CombatProtocol.Participant part : live.getParticipants()) {
+            if (part != null && peerId.equals(part.peerId)) return true;
+        }
+        return false;
+    }
+
     /** The clicked fleet is close to the partner's fleet, so it is likely the fleet the partner is fighting. */
     static boolean isPartnerFightingNear(SectorEntityToken target) {
         try {
             if (target == null || target.getContainingLocation() == null) return false;
             for (CampaignFleetAPI f : target.getContainingLocation().getFleets()) {
                 if (f != null && PartnerInteractionDialogPlugin.isPartnerFleet(f) && f.getLocation() != null
+                        && isActiveCoopPeer(LiveCombatController.get(), PartnerFleetController.peerIdOf(f))
                         && target.getLocation() != null
                         && com.fs.starfarer.api.util.Misc.getDistance(f.getLocation(), target.getLocation()) < 1500f) {
                     return true;

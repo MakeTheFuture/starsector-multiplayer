@@ -199,6 +199,13 @@ public final class MirrorShipSpawner {
                 fm.setSuppressDeploymentMessages(prevSuppress);
             }
             if (spawned != null) {
+                // Vanilla carrier-launched fighters and ship-system drones are never registered in
+                // CombatFleetManager.getDeployed(). CombatFleetManager.spawnShipOrWing(variantId, ...) creates a
+                // FleetMemberType.SHIP entry when variantId does not end with "_wing", and shipDisabled()/shipDestroyed()
+                // both return early for isFighter() -- leaving a stale deployed entry that permanently blocks
+                // CombatEngine from ending the battle (no Victory/Defeat). Detach immediately while keeping the live
+                // fighter entity in CombatEngine.getShips().
+                detachFighterFromFleetManager(fm, spawned);
                 spawned.setOwner(localSide);
                 try {
                     spawned.setCRAtDeployment(0.7f);
@@ -215,6 +222,27 @@ public final class MirrorShipSpawner {
         } catch (RuntimeException e) {
             log.warn("Multiplayer: could not spawn mirrored fighter " + st.hullOrWing, e);
             return null;
+        }
+    }
+
+    /**
+     * Unregisters a mirrored fighter/drone from CombatFleetManager deployed and reserve sets without removing
+     * the live ShipAPI from CombatEngine, matching vanilla carrier fighter and drone bookkeeping.
+     */
+    public static void detachFighterFromFleetManager(CombatFleetManagerAPI fm, ShipAPI fighter) {
+        if (fm == null || fighter == null || !fighter.isFighter()) return;
+        try {
+            fm.removeDeployed(fighter, false);
+        } catch (RuntimeException ignored) {
+            log.debug("Multiplayer: ignored mirrored fighter removeDeployed error in MirrorShipSpawner", ignored);
+        }
+        try {
+            FleetMemberAPI m = fighter.getFleetMember();
+            if (m != null && fm.getReservesCopy().contains(m)) {
+                fm.removeFromReserves(m);
+            }
+        } catch (RuntimeException ignored) {
+            log.debug("Multiplayer: ignored mirrored fighter removeFromReserves error in MirrorShipSpawner", ignored);
         }
     }
 

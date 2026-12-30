@@ -11,7 +11,7 @@ import com.fs.starfarer.api.campaign.SectorAPI;
  * game load, and keeps the partner's stand-in fleet out of save files.
  */
 public class MultiplayerModPlugin extends BaseModPlugin {
-    public static final String MOD_VERSION = "1.1.0";
+    public static final String MOD_VERSION = "2.0.0";
     private static final Logger log = Global.getLogger(MultiplayerModPlugin.class);
 
     private static MultiplayerCampaignScript script;
@@ -20,6 +20,8 @@ public class MultiplayerModPlugin extends BaseModPlugin {
     public void onApplicationLoad() throws Exception {
         StarterShipCatalog.warmCache();
         MultiplayerConfig cfg = MultiplayerConfig.get();
+        // Guests can join from the main menu before any campaign is loaded.
+        MultiplayerHelperClient.setDefaultPortFromConfig(cfg.helperPort);
         log.info("Multiplayer " + MOD_VERSION + " loaded. Role setting: " + cfg.effectiveRoleSetting()
                 + ", port " + cfg.port + ", host " + cfg.hostAddress);
     }

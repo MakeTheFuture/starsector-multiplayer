@@ -186,6 +186,7 @@ public final class CombatPauseController {
     }
 
     private void send(MultiplayerSession session, LiveCombatController c) {
+        if (session == null || (!session.isHostSide() && session.isLocalSpectator())) return;
         try {
             MultiplayerMessage m = CombatProtocol.msg(MSG_TIME, c.getBattleId())
                     .put("from", session.getMyPeerId())

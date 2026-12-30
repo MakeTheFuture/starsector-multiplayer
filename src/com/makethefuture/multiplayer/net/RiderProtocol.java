@@ -281,7 +281,7 @@ public final class RiderProtocol {
      *  2. Preferred hull size (e.g. "size:FRIGATE") among non-flagship, non-mothballed, unassigned ships
      *  3. Smallest non-flagship, non-mothballed, unassigned ship (escort/frigate first)
      *  4. Any non-flagship unassigned ship
-     *  5. null if Host has no unassigned non-flagship ship (caller should clone an escort copy)
+     *  5. null if Host has no unassigned non-flagship ship (caller keeps rider shipless until a spare ship exists)
      */
     public static ShipCandidate pickRiderShip(List<ShipCandidate> hostShips,
                                               Set<String> alreadyAssignedIds,

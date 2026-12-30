@@ -284,10 +284,25 @@ pub fn mod_profile(v: Option<&Value>) -> Option<crate::parity::ModProfile> {
             _ => Err(()),
         }
     };
+    let cosmetic_mods = match o.get("cosmeticMods") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(carr)) => {
+            if carr.len() > crate::parity::MAX_COSMETIC_MODS { return None; }
+            let mut raw = Vec::with_capacity(carr.len());
+            for c in carr {
+                let s = c.as_str()?;
+                if !crate::parity::is_valid_cosmetic_mod_id(s) { return None; }
+                raw.push(s.to_string());
+            }
+            crate::parity::normalize_cosmetic_mods(&raw)
+        }
+        _ => return None,
+    };
     Some(crate::parity::ModProfile {
         enabled_mods: Some(mods),
         game_version: version("gameVersion").ok()?,
         mod_version: version("modVersion").ok()?,
+        cosmetic_mods,
     })
 }
 

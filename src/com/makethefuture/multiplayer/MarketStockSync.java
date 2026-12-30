@@ -8,11 +8,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 import org.apache.log4j.Logger;
 
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.SettingsAPI;
+import com.fs.starfarer.api.campaign.CampaignFleetAPI;
 import com.fs.starfarer.api.campaign.CargoAPI;
 import com.fs.starfarer.api.campaign.CargoAPI.CargoItemType;
 import com.fs.starfarer.api.campaign.CargoStackAPI;
@@ -23,6 +25,8 @@ import com.fs.starfarer.api.campaign.SpecialItemData;
 import com.fs.starfarer.api.campaign.SubmarketPlugin;
 import com.fs.starfarer.api.campaign.econ.MarketAPI;
 import com.fs.starfarer.api.campaign.econ.SubmarketAPI;
+import com.fs.starfarer.api.characters.OfficerDataAPI;
+import com.fs.starfarer.api.characters.PersonAPI;
 import com.fs.starfarer.api.combat.ShipHullSpecAPI;
 import com.fs.starfarer.api.combat.ShipVariantAPI;
 import com.fs.starfarer.api.fleet.FleetMemberAPI;
@@ -33,6 +37,8 @@ import com.fs.starfarer.api.impl.campaign.submarkets.StoragePlugin;
 import com.fs.starfarer.api.loading.VariantSource;
 import com.fs.starfarer.api.loading.WeaponGroupSpec;
 import com.fs.starfarer.api.loading.WeaponGroupType;
+import com.fs.starfarer.api.util.Misc;
+import com.fs.starfarer.api.util.MutableValue;
 import com.makethefuture.multiplayer.net.MarketEconomyProtocol;
 import com.makethefuture.multiplayer.net.MarketEconomyProtocol.CargoDelta;
 import com.makethefuture.multiplayer.net.MarketEconomyProtocol.MarketTxEvent;
@@ -48,6 +54,7 @@ import com.makethefuture.multiplayer.net.MultiplayerMessage;
 final class MarketStockSync {
     private static final Logger log = Global.getLogger(MarketStockSync.class);
     private static final int MAX_TRACKED_MARKETS = 64;
+    private static final int MAX_PENDING_TXS = 64;
     private static final float POLL_S = 1.0f;
 
     private long revision;
@@ -58,8 +65,10 @@ final class MarketStockSync {
     private final Map<String, Long> hostAcks = new LinkedHashMap<String, Long>();
     private final Map<String, Snapshot> guestSnapshots = new LinkedHashMap<String, Snapshot>();
     private final Map<String, Long> guestPending = new LinkedHashMap<String, Long>();
+    private final Map<Long, PendingGuestTx> pendingTxs = new LinkedHashMap<Long, PendingGuestTx>();
     private final MarketStockProtocol.Assembler assembler = new MarketStockProtocol.Assembler();
     private long lastWarning;
+    private final Map<String, String> lastStagedLogBySub = new LinkedHashMap<String, String>();
 
     void reset() {
         // Revisions remain increasing across reconnects within this game process.
@@ -70,7 +79,9 @@ final class MarketStockSync {
         hostAcks.clear();
         guestSnapshots.clear();
         guestPending.clear();
+        pendingTxs.clear();
         assembler.clear();
+        lastStagedLogBySub.clear();
     }
 
     static boolean isShared(SectorAPI sector, MarketAPI market, SubmarketAPI sub) {
@@ -129,6 +140,19 @@ final class MarketStockSync {
             String prefix = old.length() + ":" + old;
             hostContent.keySet().removeIf(k -> k.startsWith(prefix));
             guestSnapshots.keySet().removeIf(k -> k.startsWith(prefix));
+        }
+    }
+
+    void trackHostMarket(SectorAPI sector, MarketAPI market) {
+        if (sector == null || market == null || sector.getEconomy() == null) return;
+        if (sector.getEconomy().getMarket(market.getId()) != market) return;
+        List<SubmarketAPI> subs = market.getSubmarketsCopy();
+        if (subs == null) return;
+        for (SubmarketAPI sub : subs) {
+            if (isShared(sector, market, sub)) {
+                track(market.getId());
+                return;
+            }
         }
     }
 
@@ -238,10 +262,13 @@ final class MarketStockSync {
                 track(mid);
                 for (SubmarketAPI sub : m.getSubmarketsCopy()) {
                     if (!isShared(sector, m, sub)) continue;
-                    if (sub.getPlugin() != null) sub.getPlugin().updateCargoPrePlayerInteraction();
+                    if (sub.getPlugin() != null && readLocalStagedDelta(sector, m, sub) == null) {
+                        sub.getPlugin().updateCargoPrePlayerInteraction();
+                    }
                     if (sub.getCargoNullOk() == null) sub.getCargo();
                     if (sub.getCargoNullOk() == null) continue;
-                    Snapshot s = capture(m, sub);
+                    Snapshot s = captureCommitted(sector, m, sub);
+                    if (s == null) continue;
                     String k = MarketStockProtocol.key(mid, sub.getSpecId());
                     boolean changed = !s.content().equals(hostContent.get(k));
                     // Broadcast changed Host stock; otherwise answer only the requesting player.
@@ -264,15 +291,29 @@ final class MarketStockSync {
                 String k = MarketStockProtocol.key(s.marketId, s.submarketId);
                 MarketAPI m = sector.getEconomy().getMarket(s.marketId);
                 SubmarketAPI sub = m.getSubmarket(s.submarketId);
+                long ack = s.ack(session.getMyPeerId());
+                prunePendingUpTo(ack);
                 Long pending = guestPending.get(k);
                 if (pending != null) {
-                    if (s.ack(session.getMyPeerId()) < pending.longValue()) return;
+                    if (ack < pending.longValue()) return;
                     guestPending.remove(k);
                 }
-                apply(m, sub, s);
                 track(m.getId());
                 guestSnapshots.put(k, s);
-                refresh(sector);
+                if (applyForLocalView(sector, m, sub, s)) {
+                    refresh(sector);
+                }
+            } else if (MarketStockProtocol.REJECT.equals(msg.type)) {
+                if (session.isHostSide()) throw new IllegalArgumentException("guest cannot reject stock");
+                MarketStockProtocol.Reject r = MarketStockProtocol.parseReject(msg);
+                PendingGuestTx pending = pendingTxs.get(Long.valueOf(r.seq));
+                if (pending == null) return;
+                if (!r.marketId.equals(pending.marketId) || !r.submarketId.equals(pending.submarketId)) {
+                    throw new IllegalArgumentException("rejection market mismatch");
+                }
+                pendingTxs.remove(Long.valueOf(r.seq));
+                recomputeGuestPending(pending.subKey);
+                rollbackGuestTransaction(sector, pending, r);
             }
         } catch (RuntimeException e) {
             warn("rejected market stock message " + msg.type, e);
@@ -283,7 +324,8 @@ final class MarketStockSync {
                          String target, boolean force) {
         try {
             if (!isShared(sector, m, sub) || sub.getCargoNullOk() == null) return;
-            Snapshot s = capture(m, sub);
+            Snapshot s = captureCommitted(sector, m, sub);
+            if (s == null) return;
             String k = MarketStockProtocol.key(m.getId(), sub.getSpecId());
             String content = s.content();
             if (!force && content.equals(hostContent.get(k))) return;
@@ -317,13 +359,173 @@ final class MarketStockSync {
         Snapshot s = guestSnapshots.get(k);
         if (s == null || guestPending.containsKey(k)) return false;
         try {
-            if (sub.getCargoNullOk() != null && capture(m, sub).content().equals(s.content())) return false;
-            apply(m, sub, s);
-            return true;
+            return applyForLocalView(sector, m, sub, s);
         } catch (RuntimeException e) {
             warn("could not restore Host market stock for " + m.getId(), e);
             return false;
         }
+    }
+
+    /**
+     * Local unconfirmed delta on a single open shared submarket:
+     * {@code displayed = committed + delta}, where {@code delta = sold - bought - cursorFromMarket}.
+     */
+    static final class StagedDelta {
+        final Map<String, Float> deltaByKey = new LinkedHashMap<String, Float>();
+        final Map<String, String[]> metaByKey = new LinkedHashMap<String, String[]>();
+        boolean defer;
+
+        void add(String[] meta, float amount) {
+            if (meta == null || amount == 0f) return;
+            String k = MarketStockProtocol.encode(meta[0], meta[1], meta[2]);
+            metaByKey.putIfAbsent(k, meta);
+            float next = deltaByKey.getOrDefault(k, Float.valueOf(0f)).floatValue() + amount;
+            if (Math.abs(next) < 1e-4f) {
+                deltaByKey.remove(k);
+            } else {
+                deltaByKey.put(k, Float.valueOf(next));
+            }
+        }
+    }
+
+    private static String[] stackItemMeta(CargoStackAPI st) {
+        if (st == null || st.isNull() || st.getType() == null || st.getType() == CargoItemType.NULL) return null;
+        float q = st.getSize();
+        if (q == 0f) return null;
+        String type = st.getType().name();
+        String id;
+        String data = "";
+        if (st.getType() == CargoItemType.SPECIAL) {
+            SpecialItemData sp = st.getSpecialDataIfSpecial();
+            if (sp == null) throw new IllegalArgumentException("special item has no data");
+            id = sp.getId();
+            data = nz(sp.getData());
+        } else if (st.getType() == CargoItemType.RESOURCES) {
+            id = st.getCommodityId();
+        } else {
+            id = st.getData() instanceof String ? (String) st.getData() : null;
+        }
+        if (id == null || id.isEmpty()) throw new IllegalArgumentException("cargo stack has no item id");
+        return new String[] { type, id, data };
+    }
+
+    static StagedDelta readLocalStagedDelta(SectorAPI sector, MarketAPI m, SubmarketAPI sub) {
+        if (sector == null || sector.getCampaignUI() == null || m == null || sub == null) return null;
+        VanillaScreenRefreshBridge.StagedMarketTrade staged =
+                VanillaScreenRefreshBridge.getStagedMarketTrade(sector.getCampaignUI());
+        if (staged == null || staged.submarket == null || !staged.hasUnconfirmedChanges()) return null;
+        SubmarketAPI openSub = staged.submarket;
+        boolean sameSub = openSub == sub
+                || (openSub.getMarket() != null
+                    && m.getId().equals(openSub.getMarket().getId())
+                    && sub.getSpecId().equals(openSub.getSpecId()));
+        if (!sameSub) return null;
+
+        StagedDelta d = new StagedDelta();
+        if (staged.uncertain) {
+            d.defer = true;
+            return d;
+        }
+        try {
+            if (staged.sold != null && staged.sold.getStacksCopy() != null) {
+                for (CargoStackAPI st : staged.sold.getStacksCopy()) {
+                    String[] meta = stackItemMeta(st);
+                    if (meta != null) d.add(meta, st.getSize());
+                }
+            }
+            if (staged.bought != null && staged.bought.getStacksCopy() != null) {
+                for (CargoStackAPI st : staged.bought.getStacksCopy()) {
+                    String[] meta = stackItemMeta(st);
+                    if (meta != null) d.add(meta, -st.getSize());
+                }
+            }
+            if (staged.cursorFromMarket && staged.pickedUpStack != null) {
+                String[] meta = stackItemMeta(staged.pickedUpStack);
+                if (meta != null) d.add(meta, -staged.pickedUpStack.getSize());
+            }
+        } catch (RuntimeException e) {
+            d.defer = true;
+            return d;
+        }
+        return (!d.defer && d.deltaByKey.isEmpty()) ? null : d;
+    }
+
+    static Snapshot adjustSnapshot(Snapshot base, StagedDelta staged, float sign) {
+        if (base == null || staged == null || staged.deltaByKey.isEmpty()) return base;
+        Snapshot out = new Snapshot();
+        out.marketId = base.marketId;
+        out.submarketId = base.submarketId;
+        out.revision = base.revision;
+        out.acks = base.acks;
+        out.cargoTimer = base.cargoTimer;
+        out.shipTimer = base.shipTimer;
+
+        Map<String, String[]> items = new TreeMap<String, String[]>();
+        List<String[]> nonItems = new ArrayList<String[]>();
+        for (String[] e : base.entries) {
+            if ("I".equals(e[0])) {
+                String k = MarketStockProtocol.encode(e[1], e[2], e[3]);
+                items.put(k, e.clone());
+            } else {
+                nonItems.add(e);
+            }
+        }
+        for (Map.Entry<String, Float> entry : staged.deltaByKey.entrySet()) {
+            String k = entry.getKey();
+            float adj = sign * entry.getValue().floatValue();
+            String[] cur = items.get(k);
+            float baseQty = cur == null ? 0f : com.makethefuture.multiplayer.net.WireCodec.parseFiniteFloat(cur[4]);
+            float nextQty = baseQty + adj;
+            if (nextQty <= 1e-4f) {
+                items.remove(k);
+            } else {
+                if (nextQty > MarketStockProtocol.MAX_QUANTITY) nextQty = MarketStockProtocol.MAX_QUANTITY;
+                if (cur != null) {
+                    cur[4] = Float.toString(nextQty);
+                } else {
+                    String[] meta = staged.metaByKey.get(k);
+                    if (meta != null) {
+                        items.put(k, new String[] {"I", meta[0], meta[1], meta[2], Float.toString(nextQty)});
+                    }
+                }
+            }
+        }
+        out.entries.addAll(items.values());
+        out.entries.addAll(nonItems);
+        return out;
+    }
+
+    private void logStagedTransition(MarketAPI m, SubmarketAPI sub, StagedDelta staged) {
+        String subKey = MarketStockProtocol.key(m.getId(), sub.getSpecId());
+        String state = (staged == null) ? null
+                : (m.getId() + "/" + sub.getSpecId() + "|items=" + staged.deltaByKey.size() + "|defer=" + staged.defer);
+        String prev = lastStagedLogBySub.get(subKey);
+        if (state == null ? prev == null : state.equals(prev)) return;
+        if (state == null) {
+            lastStagedLogBySub.remove(subKey);
+            log.info("Multiplayer: market stock staged delta cleared | market=" + m.getId() + "/" + sub.getSpecId());
+        } else {
+            lastStagedLogBySub.put(subKey, state);
+            log.info("Multiplayer: market stock staged delta active | " + state);
+        }
+    }
+
+    Snapshot captureCommitted(SectorAPI sector, MarketAPI m, SubmarketAPI sub) {
+        StagedDelta staged = readLocalStagedDelta(sector, m, sub);
+        logStagedTransition(m, sub, staged);
+        if (staged != null && staged.defer) return null;
+        Snapshot displayed = capture(m, sub);
+        return (staged == null) ? displayed : adjustSnapshot(displayed, staged, -1f);
+    }
+
+    private boolean applyForLocalView(SectorAPI sector, MarketAPI m, SubmarketAPI sub, Snapshot committed) {
+        StagedDelta staged = readLocalStagedDelta(sector, m, sub);
+        logStagedTransition(m, sub, staged);
+        if (staged != null && staged.defer) return false;
+        Snapshot target = (staged == null) ? committed : adjustSnapshot(committed, staged, 1f);
+        if (sub.getCargoNullOk() != null && capture(m, sub).content().equals(target.content())) return false;
+        apply(m, sub, target);
+        return true;
     }
 
     private static void refresh(SectorAPI sector) {
@@ -341,31 +543,17 @@ final class MarketStockSync {
         s.submarketId = sub.getSpecId();
         CargoAPI cargo = sub.getCargoNullOk();
         if (cargo == null) return s;
-        Map<String, String[]> items = new LinkedHashMap<String, String[]>();
+        Map<String, String[]> items = new TreeMap<String, String[]>();
         List<CargoStackAPI> stacks = cargo.getStacksCopy();
         if (stacks != null) {
             for (CargoStackAPI st : stacks) {
-                if (st == null || st.isNull() || st.getType() == null || st.getType() == CargoItemType.NULL) continue;
+                String[] meta = stackItemMeta(st);
+                if (meta == null) continue;
                 float q = st.getSize();
-                if (q == 0f) continue;
-                String type = st.getType().name();
-                String id;
-                String data = "";
-                if (st.getType() == CargoItemType.SPECIAL) {
-                    SpecialItemData sp = st.getSpecialDataIfSpecial();
-                    if (sp == null) throw new IllegalArgumentException("special item has no data");
-                    id = sp.getId();
-                    data = nz(sp.getData());
-                } else if (st.getType() == CargoItemType.RESOURCES) {
-                    id = st.getCommodityId();
-                } else {
-                    id = st.getData() instanceof String ? (String) st.getData() : null;
-                }
-                if (id == null || id.isEmpty()) throw new IllegalArgumentException("cargo stack has no item id");
-                String k = MarketStockProtocol.encode(type, id, data);
+                String k = MarketStockProtocol.encode(meta[0], meta[1], meta[2]);
                 String[] prev = items.get(k);
                 if (prev == null) {
-                    items.put(k, new String[] {"I", type, id, data, Float.toString(q)});
+                    items.put(k, new String[] {"I", meta[0], meta[1], meta[2], Float.toString(q)});
                 } else {
                     prev[4] = Float.toString(com.makethefuture.multiplayer.net.WireCodec.parseFiniteFloat(prev[4]) + q);
                 }
@@ -613,10 +801,23 @@ final class MarketStockSync {
         MultiplayerMessage msg = MarketEconomyProtocol.buildMarketTx(ev);
         msg.put("bought", encodeCargo(ev.boughtCargo));
         msg.put("sold", encodeCargo(ev.soldCargo));
+        String subKey = MarketStockProtocol.key(m.getId(), sub.getSpecId());
+        float creditValue = tx.getCreditValue();
+        if (Float.isNaN(creditValue) || Float.isInfinite(creditValue)) creditValue = 0f;
+        PendingGuestTx pendingTx = new PendingGuestTx(ev.seq, m.getId(), sub.getSpecId(), subKey, creditValue,
+                ev.boughtCargo, ev.soldCargo);
+        captureLineItemPrices(tx, pendingTx);
         List<String> boughtIds = new ArrayList<String>();
         if (tx.getShipsBought() != null) {
             for (PlayerMarketTransaction.ShipSaleInfo info : tx.getShipsBought()) {
-                if (info != null && info.getMember() != null) boughtIds.add(nz(info.getMember().getId()));
+                if (info != null && info.getMember() != null) {
+                    FleetMemberAPI fm = info.getMember();
+                    String id = nz(fm.getId());
+                    boughtIds.add(id);
+                    float price = info.getPrice();
+                    if (Float.isNaN(price) || Float.isInfinite(price) || price < 0f) price = 0f;
+                    pendingTx.boughtShips.add(new PendingBoughtShip(id, price, fm));
+                }
             }
         }
         List<String> encodedIds = new ArrayList<String>();
@@ -626,15 +827,44 @@ final class MarketStockSync {
         if (tx.getShipsSold() != null) {
             for (PlayerMarketTransaction.ShipSaleInfo info : tx.getShipsSold()) {
                 if (info != null && info.getMember() != null) {
+                    FleetMemberAPI fm = info.getMember();
                     List<String[]> captured = new ArrayList<String[]>();
-                    captureShip(info.getMember(), captured);
+                    captureShip(fm, captured);
                     for (String[] e : captured) sold.add(MarketStockProtocol.encode(e));
+                    float price = info.getPrice();
+                    if (Float.isNaN(price) || Float.isInfinite(price) || price < 0f) price = 0f;
+                    PersonAPI cap = fm.getCaptain();
+                    if (cap != null && (cap.isDefault() || cap.isPlayer())) cap = null;
+                    String storedOfficerId = nz(fm.getIdOfOfficerAssignedBeforeShipStored());
+                    pendingTx.soldShips.add(new PendingSoldShip(nz(fm.getId()), price, fm, cap, storedOfficerId, captured));
                 }
             }
         }
         msg.put("ssoldFull", String.join(";", sold));
-        guestPending.put(MarketStockProtocol.key(m.getId(), sub.getSpecId()), Long.valueOf(ev.seq));
+        recordPendingTx(pendingTx);
+        guestPending.put(subKey, Long.valueOf(ev.seq));
         session.sendMarketEconomy(msg);
+    }
+
+    /**
+     * Evicts stale pre-confirm cached stock after a Ride-Along client confirms a market
+     * transaction, so the poll timer cannot reapply pre-confirm stock before the Host's
+     * arbitrated snapshot arrives.
+     */
+    void riderTransactionConfirmed(SectorAPI sector, PlayerMarketTransaction tx) {
+        if (sector == null || tx == null) return;
+        MarketAPI m = tx.getMarket();
+        SubmarketAPI sub = tx.getSubmarket();
+        if (!isShared(sector, m, sub)) return;
+        boolean hasItems = (tx.getBought() != null && !tx.getBought().isEmpty())
+                || (tx.getSold() != null && !tx.getSold().isEmpty())
+                || (tx.getShipsBought() != null && !tx.getShipsBought().isEmpty())
+                || (tx.getShipsSold() != null && !tx.getShipsSold().isEmpty());
+        if (!hasItems) return;
+        String k = MarketStockProtocol.key(m.getId(), sub.getSpecId());
+        if (guestSnapshots.remove(k) != null) {
+            log.debug("Multiplayer: cleared cached stock for rider-confirmed trade on " + m.getId() + "/" + sub.getSpecId());
+        }
     }
 
     private static String encodeCargo(List<CargoDelta> list) {
@@ -680,6 +910,8 @@ final class MarketStockSync {
         String smid = msg.get("smid", "");
         boolean authorized = false;
         boolean fresh = false;
+        boolean applying = false;
+        long txSeq = 0L;
         try {
             if (!session.isHostSide() || peer.isEmpty() || session.isPeerSpectator(peer)
                     || !nz(session.getPeerRiderOf(peer)).isEmpty()) {
@@ -692,6 +924,7 @@ final class MarketStockSync {
             if (prev != null && seq <= prev.longValue()) throw new IllegalArgumentException("replayed market transaction");
             if (prev == null && hostAcks.size() >= 64) throw new IllegalArgumentException("too many transaction peers");
             hostAcks.put(peer, Long.valueOf(seq));
+            txSeq = seq;
             fresh = true;
 
             MarketTxEvent ev = MarketStockProtocol.parseTransaction(msg);
@@ -710,10 +943,18 @@ final class MarketStockSync {
                 removals.put(k, Float.valueOf(removals.getOrDefault(k, Float.valueOf(0f)).floatValue() + d.qty));
                 removalItems.put(k, d);
             }
+            StagedDelta hostStaged = readLocalStagedDelta(sector, m, sub);
             for (Map.Entry<String, Float> e : removals.entrySet()) {
                 CargoDelta d = removalItems.get(e.getKey());
                 String type = cargoType(d.type);
                 float available = cargo.getQuantity(CargoItemType.valueOf(type), itemData(st, type, d.id, d.data));
+                if (hostStaged != null && !hostStaged.defer) {
+                    String itemKey = MarketStockProtocol.encode(type, d.id, nz(d.data));
+                    float stagedDelta = hostStaged.deltaByKey.getOrDefault(itemKey, Float.valueOf(0f)).floatValue();
+                    if (stagedDelta > 0f) {
+                        available = Math.max(0f, available - stagedDelta);
+                    }
+                }
                 if (e.getValue().floatValue() > available) throw new IllegalArgumentException("purchase exceeds Host stock");
             }
             for (CargoDelta d : ev.soldCargo) {
@@ -793,6 +1034,7 @@ final class MarketStockSync {
                 if (fleet == null) throw new IllegalArgumentException("submarket ship storage unavailable");
             }
 
+            applying = true;
             for (CargoDelta d : ev.boughtCargo) {
                 String type = cargoType(d.type);
                 cargo.removeItems(CargoItemType.valueOf(type), itemData(st, type, d.id, d.data), d.qty);
@@ -807,10 +1049,439 @@ final class MarketStockSync {
             publish(sector, session, m, sub, null, true);
         } catch (RuntimeException e) {
             warn("rejected guest market transaction from " + peer, e);
-            if (authorized && fresh && isShared(sector, mid, smid)) {
-                MarketAPI m = sector.getEconomy().getMarket(mid);
-                publish(sector, session, m, m.getSubmarket(smid), peer, true);
+            if (authorized && fresh) {
+                String reason = MarketStockProtocol.sanitizeReason(e.getMessage());
+                if (!applying) {
+                    log.info("Multiplayer: rejected guest shared-market tx | peer=" + peer
+                            + " mid=" + mid + " smid=" + smid + " seq=" + txSeq + " reason=" + reason);
+                    if (MarketStockProtocol.validId(mid) && MarketStockProtocol.validId(smid)) {
+                        session.sendTo(peer, MarketStockProtocol.rejectMessage(mid, smid, txSeq, reason));
+                    }
+                } else {
+                    log.warn("Multiplayer: error after applying guest shared-market tx (no rollback sent) | peer=" + peer
+                            + " mid=" + mid + " smid=" + smid + " seq=" + txSeq + " reason=" + reason);
+                }
+                if (isShared(sector, mid, smid)) {
+                    MarketAPI m = sector.getEconomy().getMarket(mid);
+                    publish(sector, session, m, m.getSubmarket(smid), peer, true);
+                }
             }
         }
+    }
+
+    // ------------------------------------------------------------------ guest rollback ledger
+
+    private static final class PendingBoughtShip {
+        final String id;
+        final float price;
+        final FleetMemberAPI ref;
+
+        PendingBoughtShip(String id, float price, FleetMemberAPI ref) {
+            this.id = id;
+            this.price = price;
+            this.ref = ref;
+        }
+    }
+
+    private static final class PendingSoldShip {
+        final String id;
+        final float price;
+        final FleetMemberAPI ref;
+        final PersonAPI originalCaptain;
+        final String storedOfficerId;
+        final List<String[]> capturedEntries;
+
+        PendingSoldShip(String id, float price, FleetMemberAPI ref, PersonAPI originalCaptain,
+                        String storedOfficerId, List<String[]> capturedEntries) {
+            this.id = id;
+            this.price = price;
+            this.ref = ref;
+            this.originalCaptain = originalCaptain;
+            this.storedOfficerId = storedOfficerId;
+            this.capturedEntries = capturedEntries;
+        }
+    }
+
+    private static final class PendingGuestTx {
+        final long seq;
+        final String marketId;
+        final String submarketId;
+        final String subKey;
+        final float creditValue;
+        final List<CargoDelta> boughtCargo;
+        final List<CargoDelta> soldCargo;
+        final List<PendingBoughtShip> boughtShips = new ArrayList<PendingBoughtShip>();
+        final List<PendingSoldShip> soldShips = new ArrayList<PendingSoldShip>();
+        final Map<String, Float> boughtUnitPrices = new LinkedHashMap<String, Float>();
+        final Map<String, Float> soldUnitPrices = new LinkedHashMap<String, Float>();
+
+        PendingGuestTx(long seq, String marketId, String submarketId, String subKey, float creditValue,
+                       List<CargoDelta> boughtCargo, List<CargoDelta> soldCargo) {
+            this.seq = seq;
+            this.marketId = marketId;
+            this.submarketId = submarketId;
+            this.subKey = subKey;
+            this.creditValue = creditValue;
+            this.boughtCargo = new ArrayList<CargoDelta>(boughtCargo);
+            this.soldCargo = new ArrayList<CargoDelta>(soldCargo);
+        }
+    }
+
+    private void recordPendingTx(PendingGuestTx tx) {
+        pendingTxs.put(Long.valueOf(tx.seq), tx);
+        while (pendingTxs.size() > MAX_PENDING_TXS) {
+            Iterator<Long> it = pendingTxs.keySet().iterator();
+            if (it.hasNext()) {
+                it.next();
+                it.remove();
+            } else {
+                break;
+            }
+        }
+    }
+
+    private void prunePendingUpTo(long ack) {
+        if (ack <= 0L || pendingTxs.isEmpty()) return;
+        Iterator<Map.Entry<Long, PendingGuestTx>> it = pendingTxs.entrySet().iterator();
+        while (it.hasNext()) {
+            if (it.next().getKey().longValue() <= ack) it.remove();
+        }
+    }
+
+    private void recomputeGuestPending(String subKey) {
+        long maxSeq = 0L;
+        for (PendingGuestTx tx : pendingTxs.values()) {
+            if (subKey.equals(tx.subKey) && tx.seq > maxSeq) maxSeq = tx.seq;
+        }
+        if (maxSeq > 0L) guestPending.put(subKey, Long.valueOf(maxSeq));
+        else guestPending.remove(subKey);
+    }
+
+    /**
+     * Starsector's TransactionLineItem.getPrice() and getTariff() are totals for the stack's
+     * quantity (verified from com.fs.starfarer.campaign.ui.trade.F.addLineItems).
+     */
+    private static void captureLineItemPrices(PlayerMarketTransaction tx, PendingGuestTx out) {
+        List<PlayerMarketTransaction.TransactionLineItem> items = tx.getLineItems();
+        if (items == null || items.isEmpty()) return;
+        for (PlayerMarketTransaction.TransactionLineItem li : items) {
+            if (li == null || li.getCargoType() == null || li.getId() == null || li.getQuantity() <= 0f) continue;
+            String key = li.getCargoType().name() + "|" + li.getId();
+            if (li.getItemType() == PlayerMarketTransaction.LineItemType.BOUGHT) {
+                float total = Math.abs(li.getPrice()) + Math.abs(li.getTariff());
+                if (!Float.isNaN(total) && !Float.isInfinite(total) && total > 0f) {
+                    out.boughtUnitPrices.put(key, Float.valueOf(total / li.getQuantity()));
+                }
+            } else if (li.getItemType() == PlayerMarketTransaction.LineItemType.SOLD) {
+                float netTotal = Math.max(0f, Math.abs(li.getPrice()) - Math.abs(li.getTariff()));
+                if (!Float.isNaN(netTotal) && !Float.isInfinite(netTotal) && netTotal > 0f) {
+                    out.soldUnitPrices.put(key, Float.valueOf(netTotal / li.getQuantity()));
+                }
+            }
+        }
+    }
+
+    /** Matches a bought ship strictly by object identity or exact non-empty ID (never by hull/variant). */
+    private static FleetMemberAPI findPlayerBoughtShip(List<FleetMemberAPI> members, PendingBoughtShip target,
+                                                       Set<FleetMemberAPI> used) {
+        for (FleetMemberAPI fm : members) {
+            if (fm != null && !used.contains(fm) && fm == target.ref) return fm;
+        }
+        if (!target.id.isEmpty()) {
+            for (FleetMemberAPI fm : members) {
+                if (fm != null && !used.contains(fm) && target.id.equals(fm.getId())) return fm;
+            }
+        }
+        return null;
+    }
+
+    private static void removeShipFromSubmarket(SectorAPI sector, String marketId, String submarketId,
+                                                FleetMemberAPI ship) {
+        if (sector == null || sector.getEconomy() == null || ship == null) return;
+        MarketAPI m = sector.getEconomy().getMarket(marketId);
+        if (m == null) return;
+        SubmarketAPI sub = m.getSubmarket(submarketId);
+        if (sub == null || sub.getCargoNullOk() == null) return;
+        FleetDataAPI subShips = sub.getCargoNullOk().getMothballedShips();
+        if (subShips == null) return;
+        subShips.removeFleetMember(ship);
+    }
+
+    private void rollbackGuestTransaction(SectorAPI sector, PendingGuestTx pending, MarketStockProtocol.Reject r) {
+        int boughtRemoved = 0;
+        int soldRestored = 0;
+        int shipsRemoved = 0;
+        int shipsRestored = 0;
+        int cargoShortfallCount = 0;
+        int shipShortfallCount = 0;
+        int soldSkippedCount = 0;
+        float appliedCreditDelta = 0f;
+
+        CampaignFleetAPI pf = sector == null ? null : sector.getPlayerFleet();
+        CargoAPI playerCargo = pf == null ? null : pf.getCargo();
+        FleetDataAPI playerFleetData = pf == null ? null : pf.getFleetData();
+        SettingsAPI st = Global.getSettings();
+
+        float unreturnedShipValue = 0f;
+        float unreturnedCargoValue = 0f;
+        float boughtShipsPriceSum = 0f;
+        for (PendingBoughtShip bs : pending.boughtShips) boughtShipsPriceSum += bs.price;
+        float soldShipsPriceSum = 0f;
+        for (PendingSoldShip ss : pending.soldShips) soldShipsPriceSum += ss.price;
+        float totalBoughtCargoQty = 0f;
+        for (CargoDelta d : pending.boughtCargo) totalBoughtCargoQty += d.qty;
+        float totalSoldCargoQty = 0f;
+        for (CargoDelta d : pending.soldCargo) totalSoldCargoQty += d.qty;
+
+        float netBuyCargoSpend = Math.max(0f, -pending.creditValue - boughtShipsPriceSum);
+        float fallbackCargoWithhold = 0f;
+
+        // 1. Reverse bought cargo (withholding value for any portion the guest already used/consumed)
+        if (playerCargo != null && st != null) {
+            for (CargoDelta d : pending.boughtCargo) {
+                try {
+                    String type = cargoType(d.type);
+                    CargoItemType itemType = CargoItemType.valueOf(type);
+                    Object data = itemData(st, type, d.id, d.data);
+                    float have = Math.max(0f, playerCargo.getQuantity(itemType, data));
+                    float toRemove = Math.min(have, d.qty);
+                    if (toRemove > 0f) {
+                        playerCargo.removeItems(itemType, data, toRemove);
+                        boughtRemoved++;
+                    }
+                    float shortfall = d.qty - toRemove;
+                    if (shortfall > 1e-4f) {
+                        cargoShortfallCount++;
+                        Float unit = pending.boughtUnitPrices.get(type + "|" + d.id);
+                        if (unit != null && unit.floatValue() > 0f) {
+                            unreturnedCargoValue += unit.floatValue() * shortfall;
+                        } else if (totalBoughtCargoQty > 0f && netBuyCargoSpend > 0f) {
+                            fallbackCargoWithhold += netBuyCargoSpend * (shortfall / totalBoughtCargoQty);
+                        }
+                    }
+                } catch (RuntimeException e) {
+                    warn("could not roll back bought cargo " + d.id, e);
+                }
+            }
+            if (fallbackCargoWithhold > 0f) {
+                unreturnedCargoValue += Math.min(fallbackCargoWithhold, netBuyCargoSpend);
+            }
+        }
+
+        // 2. Reverse bought ships (strict identity/ID match, vanilla flagship handoff, never empty fleet)
+        boolean fleetChanged = false;
+        List<FleetMemberAPI> members = new ArrayList<FleetMemberAPI>();
+        if (playerFleetData != null) {
+            if (playerFleetData.getMembersListCopy() != null) {
+                members.addAll(playerFleetData.getMembersListCopy());
+            }
+            Set<FleetMemberAPI> used = java.util.Collections.newSetFromMap(
+                    new java.util.IdentityHashMap<FleetMemberAPI, Boolean>());
+            for (PendingBoughtShip bs : pending.boughtShips) {
+                FleetMemberAPI fm = findPlayerBoughtShip(members, bs, used);
+                if (fm == null || members.size() <= 1) {
+                    shipShortfallCount++;
+                    unreturnedShipValue += bs.price;
+                    continue;
+                }
+                used.add(fm);
+                if (fm.isFlagship()) {
+                    for (FleetMemberAPI other : members) {
+                        if (other != null && other != fm) {
+                            playerFleetData.setFlagship(other);
+                            break;
+                        }
+                    }
+                }
+                if (fm.getCaptain() != null && !fm.getCaptain().isDefault() && !fm.getCaptain().isPlayer()) {
+                    fm.setCaptain(null);
+                }
+                playerFleetData.removeFleetMember(fm);
+                members.remove(fm);
+                shipsRemoved++;
+                fleetChanged = true;
+            }
+        }
+
+        float unreturnedTotal = unreturnedShipValue + unreturnedCargoValue;
+        if (pending.soldCargo.isEmpty() && pending.soldShips.isEmpty() && pending.creditValue < 0f
+                && unreturnedTotal > -pending.creditValue) {
+            unreturnedTotal = -pending.creditValue;
+        }
+
+        // 3. Determine whether the guest can pay back the full sold side without going negative.
+        //    If not, restore only the share of sold goods/ships the guest can pay back for (no value duplication).
+        MutableValue credits = playerCargo == null ? null : playerCargo.getCredits();
+        float creditsNow = credits == null ? 0f : Math.max(0f, credits.get());
+        float fullCreditDelta = -pending.creditValue - unreturnedTotal;
+        boolean creditConstrained = credits != null && (creditsNow + fullCreditDelta) < -0.01f
+                && (!pending.soldCargo.isEmpty() || !pending.soldShips.isEmpty());
+
+        // Compute per-unit sell proceeds for sold cargo (used when credit-constrained or if a restore fails)
+        float knownSoldCargoTotal = 0f;
+        for (CargoDelta d : pending.soldCargo) {
+            String type = cargoType(d.type);
+            Float u = pending.soldUnitPrices.get(type + "|" + d.id);
+            if (u != null && u.floatValue() > 0f) knownSoldCargoTotal += u.floatValue() * d.qty;
+        }
+        float netSoldCargoProceeds = knownSoldCargoTotal > 0f
+                ? knownSoldCargoTotal
+                : Math.max(0f, pending.creditValue - soldShipsPriceSum);
+        float totalSoldProceeds = soldShipsPriceSum + netSoldCargoProceeds;
+        // Budget available to pay back for restoring sold items = creditsNow + buyRefund
+        // Note: -pending.creditValue = totalBuySpend - totalSoldProceeds, so buyRefund = totalSoldProceeds + fullCreditDelta
+        float availableBudget = Math.max(0f, creditsNow + totalSoldProceeds + fullCreditDelta);
+        float unrestoredSoldValue = 0f;
+
+        // 4. Restore sold ships (prefer original FleetMemberAPI ref; restore officer if still unassigned)
+        if (playerFleetData != null && !pending.soldShips.isEmpty()) {
+            Set<String> existingIds = new HashSet<String>();
+            for (FleetMemberAPI fm : members) {
+                if (fm != null && fm.getId() != null && !fm.getId().isEmpty()) existingIds.add(fm.getId());
+            }
+            for (PendingSoldShip ss : pending.soldShips) {
+                if (!ss.id.isEmpty() && existingIds.contains(ss.id)) {
+                    soldSkippedCount++;
+                    unrestoredSoldValue += ss.price;
+                    continue;
+                }
+                if (creditConstrained && ss.price > availableBudget + 0.01f) {
+                    soldSkippedCount++;
+                    continue;
+                }
+                try {
+                    FleetMemberAPI toRestore = null;
+                    if (ss.ref != null) {
+                        removeShipFromSubmarket(sector, pending.marketId, pending.submarketId, ss.ref);
+                        toRestore = ss.ref;
+                    } else {
+                        List<FleetMemberAPI> rebuilt = buildShips(ss.capturedEntries, null);
+                        if (!rebuilt.isEmpty()) toRestore = rebuilt.get(0);
+                    }
+                    if (toRestore == null) {
+                        soldSkippedCount++;
+                        unrestoredSoldValue += ss.price;
+                        continue;
+                    }
+                    playerFleetData.addFleetMember(toRestore);
+                    if (ss.originalCaptain != null
+                            && playerFleetData.getOfficerData(ss.originalCaptain) != null
+                            && playerFleetData.getMemberWithCaptain(ss.originalCaptain) == null) {
+                        toRestore.setCaptain(ss.originalCaptain);
+                    } else if (!ss.storedOfficerId.isEmpty() && playerFleetData.getOfficersCopy() != null) {
+                        for (OfficerDataAPI od : playerFleetData.getOfficersCopy()) {
+                            if (od == null || od.getPerson() == null || !od.isActivated()) continue;
+                            if (!ss.storedOfficerId.equals(od.getPerson().getId())) continue;
+                            if (playerFleetData.getMemberWithCaptain(od.getPerson()) == null) {
+                                toRestore.setCaptain(od.getPerson());
+                                toRestore.setIdOfOfficerAssignedBeforeShipStored(null);
+                            }
+                            break;
+                        }
+                    }
+                    if (toRestore.getId() != null && !toRestore.getId().isEmpty()) existingIds.add(toRestore.getId());
+                    if (creditConstrained) availableBudget = Math.max(0f, availableBudget - ss.price);
+                    shipsRestored++;
+                    fleetChanged = true;
+                } catch (RuntimeException e) {
+                    soldSkippedCount++;
+                    unrestoredSoldValue += ss.price;
+                    warn("could not restore sold ship " + ss.id, e);
+                }
+            }
+        }
+        if (fleetChanged && playerFleetData != null) {
+            try {
+                playerFleetData.setSyncNeeded();
+            } catch (RuntimeException e) {
+                warn("could not mark fleet data sync needed after rollback", e);
+            }
+        }
+
+        // 5. Restore sold cargo (if credit-constrained, only restore the affordable share; never charge for failed restores)
+        if (playerCargo != null && st != null && !pending.soldCargo.isEmpty()) {
+            for (CargoDelta d : pending.soldCargo) {
+                String type;
+                try {
+                    type = cargoType(d.type);
+                } catch (RuntimeException e) {
+                    soldSkippedCount++;
+                    warn("could not restore sold cargo " + d.id, e);
+                    continue;
+                }
+                Float knownUnit = pending.soldUnitPrices.get(type + "|" + d.id);
+                float unitSellPrice = (knownUnit != null && knownUnit.floatValue() > 0f)
+                        ? knownUnit.floatValue()
+                        : (totalSoldCargoQty > 0f && netSoldCargoProceeds > 0f
+                                ? netSoldCargoProceeds / totalSoldCargoQty : 0f);
+                float qtyToRestore = d.qty;
+                if (creditConstrained && unitSellPrice > 0f) {
+                    float affordable = (float) Math.floor((availableBudget + 0.01f) / unitSellPrice);
+                    qtyToRestore = Math.max(0f, Math.min(d.qty, affordable));
+                }
+                if (qtyToRestore <= 1e-4f) {
+                    soldSkippedCount++;
+                    continue;
+                }
+                try {
+                    CargoItemType itemType = CargoItemType.valueOf(type);
+                    Object data = itemData(st, type, d.id, d.data);
+                    playerCargo.addItems(itemType, data, qtyToRestore);
+                    soldRestored++;
+                    if (creditConstrained) {
+                        availableBudget = Math.max(0f, availableBudget - qtyToRestore * unitSellPrice);
+                        if (d.qty - qtyToRestore > 1e-4f) soldSkippedCount++;
+                    }
+                } catch (RuntimeException e) {
+                    soldSkippedCount++;
+                    unrestoredSoldValue += qtyToRestore * unitSellPrice;
+                    warn("could not restore sold cargo " + d.id, e);
+                }
+            }
+        }
+
+        // 6. Apply exact credit adjustment
+        if (credits != null) {
+            float before = credits.get();
+            if (creditConstrained) {
+                float target = Math.max(0f, availableBudget);
+                credits.set(target);
+                appliedCreditDelta = target - before;
+            } else {
+                float creditDelta = fullCreditDelta + unrestoredSoldValue;
+                if (!Float.isNaN(creditDelta) && !Float.isInfinite(creditDelta) && Math.abs(creditDelta) >= 0.01f) {
+                    float target = Math.max(0f, before + creditDelta);
+                    credits.set(target);
+                    appliedCreditDelta = target - before;
+                }
+            }
+        }
+
+        if (sector != null) {
+            refresh(sector);
+            if (fleetChanged && sector.getCampaignUI() != null) {
+                VanillaScreenRefreshBridge.refreshOpenSurface(sector.getCampaignUI(),
+                        com.makethefuture.multiplayer.net.SharedScreenSyncProtocol.Surface.FLEET);
+            }
+            if (sector.getCampaignUI() != null) {
+                try {
+                    String notice = "Market trade cancelled by Host and rolled back.";
+                    MultiplayerChatUI.recordSystemNotice(notice);
+                    sector.getCampaignUI().addMessage(
+                            "Multiplayer: " + notice,
+                            Misc.getNegativeHighlightColor());
+                } catch (RuntimeException e) {
+                    warn("could not display market rollback notice", e);
+                }
+            }
+        }
+
+        log.info("Multiplayer: rolled back rejected shared-market tx | mid=" + r.marketId
+                + " smid=" + r.submarketId + " seq=" + r.seq
+                + " creditsDelta=" + Math.round(appliedCreditDelta)
+                + " boughtRemoved=" + boughtRemoved + " soldRestored=" + soldRestored
+                + " shipsRemoved=" + shipsRemoved + " shipsRestored=" + shipsRestored
+                + " cargoShortfall=" + cargoShortfallCount + " shipShortfall=" + shipShortfallCount
+                + " soldSkipped=" + soldSkippedCount + " reason=" + r.reason);
     }
 }

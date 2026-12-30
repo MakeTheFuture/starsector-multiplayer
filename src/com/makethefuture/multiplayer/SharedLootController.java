@@ -125,6 +125,7 @@ public final class SharedLootController {
     private void onRemoteLootShare(SectorAPI sector, MultiplayerSession session, MultiplayerMessage msg) {
         if (session.isHosting()) return; // Host already kept its own share
         if (RiderFleetController.get().isLocalRider()) return; // Riders share Host fleet cargo
+        if (session.isLocalSpectator()) return; // Spectators are read-only and never receive loot shares
 
         FleetLootShare share = SharedLootProtocol.decodeLootShare(msg);
         if (share == null) {
@@ -192,6 +193,7 @@ public final class SharedLootController {
                 String pid = part.peerId;
                 if (pid.equals(hostPeer)) continue;
                 if (RiderProtocol.isRiderPeer(session.getPeerRiderOf(pid))) continue;
+                if (session.isPeerSpectator(pid)) continue;
                 if (!commanders.contains(pid)) commanders.add(pid);
             }
         }

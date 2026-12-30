@@ -81,6 +81,7 @@ public final class CustomEntitySyncController {
 
     // ---------------- Officer
     private final Map<String, Received> received = new HashMap<String, Received>();
+    private int seenWorldAuthSerial = -1;
     private final List<MultiplayerMessage> inbox = new ArrayList<MultiplayerMessage>();
     private final Map<String, Long> spawnFailedAt = new HashMap<String, Long>();
     private final Map<String, Set<String>> pendingRemoved = new HashMap<String, Set<String>>();
@@ -125,6 +126,8 @@ public final class CustomEntitySyncController {
     private static final class Received {
         long seq = -1;
         long appliedSeq = -2;
+        int epoch = 0;
+        boolean acceptAnySeq = false;
         Map<String, EntityState> list = new LinkedHashMap<String, EntityState>();
         /** Objects as they were right after the last apply. */
         Map<String, Known> known = new LinkedHashMap<String, Known>();
@@ -152,10 +155,16 @@ public final class CustomEntitySyncController {
         }
         if (pendingCleanup && deferredRemovals.isEmpty()) finishPendingCleanup(sector);
         if (saving) return;
+        int authSerial = session.getWorldAuthSerial();
+        if (authSerial != seenWorldAuthSerial) {
+            seenWorldAuthSerial = authSerial;
+            // The new authority may restart its snapshot numbering.
+            for (Received r : received.values()) r.acceptAnySeq = true;
+        }
         CampaignFleetAPI myPf = sector.getPlayerFleet();
         String myLocId = (myPf != null && myPf.getContainingLocation() != null)
                 ? LocalFleetState.locationId(myPf.getContainingLocation()) : "";
-        if (session.isRegionAuthorityForLocation(myLocId)) {
+        if (!session.isLocalSpectator() && session.isRegionAuthorityForLocation(myLocId)) {
             // Authority handoff: keep every live object exactly where it is and only take over sync ownership.
             // Deleting and respawning here would restore old save copies (e.g. a relay at its old orbit phase).
             if (officerActive) adoptLiveEntitiesOnHandoff(sector);
@@ -173,9 +182,16 @@ public final class CustomEntitySyncController {
     private void commanderAdvance(SectorAPI sector, String officerLoc) {
         long now = System.currentTimeMillis();
         LinkedHashMap<String, LocationAPI> locs = sharedLocations(sector, officerLoc);
+        MultiplayerSession sess = MultiplayerSession.get();
+        for (String id : new ArrayList<String>(locs.keySet())) {
+            if (!sess.isRegionAuthorityForLocation(id)) locs.remove(id);
+        }
         for (String old : new ArrayList<String>(sharedLocs)) {
             if (!locs.containsKey(old)) {
-                MultiplayerSession.get().send(Phase2Protocol.entityClearMessage(old));
+                // Another authority now owns this location; its objects must remain.
+                if (sess.isRegionAuthorityForLocation(old)) {
+                    sess.send(Phase2Protocol.entityClearMessage(old));
+                }
                 sharedLocs.remove(old);
                 lastIds.remove(old);
             }
@@ -500,8 +516,15 @@ public final class CustomEntitySyncController {
                 }
                 Received r = received.get(loc);
                 if (r == null) { r = new Received(); received.put(loc, r); }
+                int ep = m.getInt("ep", 0);
+                if (ep > r.epoch) {
+                    if (r.seq >= 0) r.acceptAnySeq = true;
+                    r.epoch = ep;
+                }
                 long s = m.getLong("seq", 0);
-                if (s < r.seq) continue;
+                if (s < r.seq && !r.acceptAnySeq) continue;
+                if (r.acceptAnySeq) r.appliedSeq = -2; // Apply the new authority's state even if its sequence matches.
+                r.acceptAnySeq = false;
                 r.seq = s;
                 r.list = Phase2Protocol.entitiesById(Phase2Protocol.decodeEntities(m.get("e", "")));
             } else if (m.is(Phase2Protocol.ENTITY_CLEAR)) {
@@ -530,7 +553,9 @@ public final class CustomEntitySyncController {
             if (pendFac == null) { pendFac = new HashMap<String, String>(); pendingFaction.put(locId, pendFac); }
 
             // 1. What did the Officer change locally since we last applied the Commander's list?
-            if (r.applied) {
+            // Spectators are strictly read-only mirrors and never report local ENTITY_EVENT mutations.
+            // Ride-Along Riders mirror the Host's world; their local debris expiry or mismatches are never reported back.
+            if (r.applied && !MultiplayerSession.get().isLocalSpectator() && !RiderFleetController.get().isLocalRider()) {
                 LocalChanges c = Phase2Protocol.detectLocalChanges(r.known, local);
                 for (String id : c.removed) {
                     if (pendRm.add(id)) {

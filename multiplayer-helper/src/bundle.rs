@@ -52,13 +52,18 @@ const KEYS: &[&str] = &[
     "secretkey", "token", "authorization", "serial",
 ];
 
+fn chars_start_with(chars: &[char], prefix: &str) -> bool {
+    let mut chars = chars.iter();
+    prefix.chars().all(|c| chars.next() == Some(&c))
+}
+
 /// If a secret key name starts at i, returns the index just after it.
 fn secret_key_at(lower: &[char], i: usize) -> Option<usize> {
     // Compound and JSON-style key names (roomPassword, auth_token, serialKey) match too.
-    for k in KEYS {
-        let kc: Vec<char> = k.chars().collect();
-        if i + kc.len() <= lower.len() && lower[i..i + kc.len()] == kc[..] {
-            let end = i + kc.len();
+    for &k in KEYS {
+        // Every key in KEYS is ASCII, so its byte length equals its character length.
+        if i + k.len() <= lower.len() && chars_start_with(&lower[i..], k) {
+            let end = i + k.len();
             if end < lower.len() && lower[end].is_ascii_alphabetic() {
                 continue;
             }
@@ -92,9 +97,8 @@ fn scrub_line(line: &str) -> String {
         while k < chars.len() && (chars[k] == '"' || chars[k] == '\'' || chars[k] == ' ') {
             k += 1;
         }
-        let rest: String = lower[k.min(lower.len())..].iter().collect();
         for w in ["key", "number", "no.", "code"] {
-            if rest.starts_with(w) {
+            if chars_start_with(&lower[k.min(lower.len())..], w) {
                 let after = k + w.chars().count();
                 if after >= chars.len() || !chars[after].is_ascii_alphabetic() {
                     k = after;
@@ -380,4 +384,166 @@ pub fn create_bundle_with_forensics(
     drop(file);
     fs::rename(&tmp, &target).map_err(|e| format!("Could not save the debug bundle: {e}"))?;
     Ok(target)
+}
+
+#[cfg(test)]
+mod scrubber_equivalence_tests {
+    use super::*;
+
+    fn reference_secret_key_at(lower: &[char], i: usize) -> Option<usize> {
+        // Compound and JSON-style key names (roomPassword, auth_token, serialKey) match too.
+        for k in KEYS {
+            let kc: Vec<char> = k.chars().collect();
+            if i + kc.len() <= lower.len() && lower[i..i + kc.len()] == kc[..] {
+                let end = i + kc.len();
+                if end < lower.len() && lower[end].is_ascii_alphabetic() {
+                    continue;
+                }
+                return Some(end);
+            }
+        }
+        None
+    }
+
+    fn reference_scrub_line(line: &str) -> String {
+        let chars: Vec<char> = line.chars().collect();
+        let lower: Vec<char> = line.to_lowercase().chars().collect();
+        if lower.len() != chars.len() {
+            let l: String = lower.iter().collect();
+            if ["password", "token", "private", "serial", "authorization"].iter().any(|k| l.contains(k)) {
+                return REDACTED.to_string();
+            }
+            return line.to_string();
+        }
+        let mut out = String::new();
+        let mut i = 0;
+        while i < chars.len() {
+            let Some(j) = reference_secret_key_at(&lower, i) else {
+                out.push(chars[i]);
+                i += 1;
+                continue;
+            };
+            let key: String = lower[i..j].iter().collect();
+            out.extend(&chars[i..j]);
+            let mut k = j;
+            while k < chars.len() && (chars[k] == '"' || chars[k] == '\'' || chars[k] == ' ') {
+                k += 1;
+            }
+            let rest: String = lower[k.min(lower.len())..].iter().collect();
+            for w in ["key", "number", "no.", "code"] {
+                if rest.starts_with(w) {
+                    let after = k + w.chars().count();
+                    if after >= chars.len() || !chars[after].is_ascii_alphabetic() {
+                        k = after;
+                        while k < chars.len() && (chars[k] == '"' || chars[k] == ' ') {
+                            k += 1;
+                        }
+                        break;
+                    }
+                }
+            }
+            if k >= chars.len() || (chars[k] != ':' && chars[k] != '=') {
+                i = j;
+                continue;
+            }
+            out.extend(&chars[j..=k]);
+            let mut p = k + 1;
+            while p < chars.len() && chars[p] == ' ' {
+                out.push(' ');
+                p += 1;
+            }
+            let quote = if p < chars.len() && (chars[p] == '"' || chars[p] == '\'') { Some(chars[p]) } else { None };
+            if let Some(q) = quote {
+                out.push(q);
+                p += 1;
+            }
+            let start = p;
+            let to_eol = key_is_auth_header(&key);
+            while p < chars.len() {
+                let c = chars[p];
+                if let Some(q) = quote {
+                    if c == q {
+                        break;
+                    }
+                } else if to_eol {
+                    if c == ',' || c == '}' {
+                        break;
+                    }
+                } else if c == ',' || c == '}' || c == '&' || c == ';' || c == ' ' || c == '"' {
+                    break;
+                }
+                p += 1;
+            }
+            if p > start {
+                out.push_str(REDACTED);
+            }
+            if let Some(q) = quote
+                && p < chars.len()
+                && chars[p] == q
+            {
+                out.push(q);
+                p += 1;
+            }
+            i = p;
+        }
+        out
+    }
+
+    fn reference_scrub_secrets(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut in_pem = false;
+        for line in text.split_inclusive('\n') {
+            let upper = line.to_ascii_uppercase();
+            if in_pem {
+                if upper.contains("-----END") {
+                    in_pem = false;
+                }
+                continue;
+            }
+            if upper.contains("-----BEGIN") && upper.contains("PRIVATE KEY") {
+                out.push_str(REDACTED);
+                if line.ends_with('\n') {
+                    out.push('\n');
+                }
+                if !upper.contains("-----END") {
+                    in_pem = true;
+                }
+                continue;
+            }
+            out.push_str(&reference_scrub_line(line));
+        }
+        out
+    }
+
+    #[test]
+    fn scrubber_matches_reference_output_byte_for_byte() {
+        let mut samples: Vec<String> = ["", "plain text", "İstanbul password=abc", "İstanbul ordinary", "😀 日本語"]
+            .iter().map(|s| s.to_string()).collect();
+        samples.push(concat!("-----BEGIN ", "PRIVATE KEY-----", "\nabc\n-----END ", "PRIVATE KEY-----", "\nafter\r\n").to_string());
+        let suffixes = ["", "x=keep", "=abc", ": abc", " key: abc", " number = 'abc def'", " no.=123",
+            " code=\"quoted, value\"", "' : abc", "\"=abc", "=\"ünïcode\" rest", "KEYBOARD=keep",
+            " =", ": Bearer abc, next", "_suffix", "😀=value", "=\"unterminated"];
+        for k in KEYS {
+            for suffix in suffixes {
+                for prefix in ["", "room", "auth_", "日本語😀 "] {
+                    samples.push(format!("{prefix}{k}{suffix}\r\n"));
+                    samples.push(format!("{prefix}{}{suffix}", k.to_uppercase()));
+                }
+            }
+        }
+        let fragments = [" ", ",", "=", ":", "\"", "'", "token", "password", "serial", "key", "code",
+            "authorization", "private key", "abc", "😀", "&", "}", "\n", "İ"];
+        let mut seed = 0x1234_5678_u32;
+        for _ in 0..300 {
+            let mut line = String::new();
+            for _ in 0..16 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                line.push_str(fragments[(seed >> 8) as usize % fragments.len()]);
+            }
+            samples.push(line);
+        }
+        for sample in samples {
+            assert_eq!(scrub_secrets(&sample).as_bytes(), reference_scrub_secrets(&sample).as_bytes(), "{sample:?}");
+        }
+    }
 }

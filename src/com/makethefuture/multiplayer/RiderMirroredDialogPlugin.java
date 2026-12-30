@@ -58,7 +58,7 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
     private final Map<String, List<VoterEntry>> activeSuggestionVoters = new LinkedHashMap<String, List<VoterEntry>>();
     private String localSelectedOptionId = null;
     private String localSelectedCommDirPersonId = null;
-    private RiderCommDirectoryDelegate activeCommDirDelegate = null;
+    private RiderNativeCommDirectory nativeCommDir = null;
     private boolean sharedMarketCoreOpen = false;
     /** Tracks the last Host market-entry key auto-opened so switching to Fleet/Refit never yanks the Rider back. */
     private String autoEnteredMarketKey = "";
@@ -120,12 +120,8 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         if (snapshot == null || !snapshot.active) {
             sharedMarketCoreOpen = false;
             autoEnteredMarketKey = "";
-            if (activeCommDirDelegate != null) {
-                RiderCommDirectoryDelegate toClose = activeCommDirDelegate;
-                activeCommDirDelegate = null;
-                localSelectedCommDirPersonId = null;
-                toClose.dismissFromHost();
-            }
+            if (nativeCommDir != null) localSelectedCommDirPersonId = null;
+            closeNativeCommDir();
             if (dialog != null) {
                 dialog.dismiss();
             }
@@ -190,8 +186,8 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
                         dialog, optId, activeSuggestionVoters.get(optId));
             }
         }
-        if (activeCommDirDelegate != null && !activeCommDirDelegate.isDismissed()) {
-            activeCommDirDelegate.updateVotes(activeSuggestionVoters, localSelectedCommDirPersonId);
+        if (nativeCommDir != null) {
+            nativeCommDir.updateVotes(activeSuggestionVoters);
         }
     }
 
@@ -217,9 +213,20 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
                         }
                     }
                 }
+                com.makethefuture.multiplayer.net.CombatProtocol.Aftermath aftermath =
+                        LiveCombatController.get().getLastBattleAftermathForEnemy(snap.entityId);
+                if (pf != null && enemy == null && aftermath != null && aftermath.enemyDefeated
+                        && Global.getFactory() != null) {
+                    try {
+                        String fallbackTitle = !snap.entityName.isEmpty() ? snap.entityName : "Enemy Fleet";
+                        enemy = Global.getFactory().createEmptyFleet("neutral", fallbackTitle, true);
+                    } catch (RuntimeException ex) { DiagnosticLog.warn(RiderMirroredDialogPlugin.class, "creating defeated fleet visual", ex); }
+                }
                 if (pf != null && enemy != null) {
                     String enemyTitle = !snap.entityName.isEmpty() ? snap.entityName : enemy.getNameWithFaction();
-                    dialog.getVisualPanel().showFleetInfo("Your forces", pf, enemyTitle, enemy, null);
+                    com.fs.starfarer.api.campaign.FleetEncounterContextPlugin mirroredCtx =
+                            BattleSummaryReconciler.buildMirroredEncounterContext(aftermath, pf, enemy);
+                    dialog.getVisualPanel().showFleetInfo("Your forces", pf, enemyTitle, enemy, mirroredCtx);
                     return;
                 }
             } else if ("large_planet".equals(snap.getVisualKind()) && Global.getSector() != null && !snap.entityId.isEmpty()) {
@@ -287,6 +294,10 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
             factionId = "";
         }
 
+        if (snap.hasActivePersonRel() && local != null && local.getRelToPlayer() != null) {
+            local.getRelToPlayer().setRel(snap.getActivePersonRel());
+        }
+
         PersonAPI person = null;
         if (local != null && matchesHostPerson(local, snap, factionId)) {
             person = local;
@@ -307,12 +318,19 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
                 } else if (local != null && local.getFaction() != null && local.getFaction().getId() != null) {
                     person.setFaction(local.getFaction().getId());
                 }
-                if (local != null && local.getRelToPlayer() != null && person.getRelToPlayer() != null) {
-                    person.getRelToPlayer().setRel(local.getRelToPlayer().getRel());
+                if (person.getRelToPlayer() != null) {
+                    if (snap.hasActivePersonRel()) {
+                        person.getRelToPlayer().setRel(snap.getActivePersonRel());
+                    } else if (local != null && local.getRelToPlayer() != null) {
+                        person.getRelToPlayer().setRel(local.getRelToPlayer().getRel());
+                    }
                 }
             }
         }
         if (person != null) {
+            if (snap.hasActivePersonRel() && person.getRelToPlayer() != null) {
+                person.getRelToPlayer().setRel(snap.getActivePersonRel());
+            }
             dialog.getVisualPanel().showPersonInfo(person, snap.isPersonMinimalMode(), snap.isPersonWithRelBar());
         }
     }
@@ -362,44 +380,66 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         }
     }
 
+    private void syncCommDirPersonReputations(DialogSnapshot snap) {
+        if (snap == null || snap.commDirEntries == null || snap.commDirEntries.isEmpty()) return;
+        SectorAPI sector = Global.getSector();
+        if (sector == null) return;
+        MarketAPI market = (!snap.marketId.isEmpty() && sector.getEconomy() != null)
+                ? sector.getEconomy().getMarket(snap.marketId) : null;
+        for (SharedScreenSyncProtocol.CommDirEntrySnapshot entry : snap.commDirEntries) {
+            if (entry == null || entry.personId.isEmpty() || !entry.hasRelToPlayer) continue;
+            PersonAPI local = null;
+            if (sector.getImportantPeople() != null) {
+                local = sector.getImportantPeople().getPerson(entry.personId);
+            }
+            if (local == null && market != null && market.getCommDirectory() != null) {
+                com.fs.starfarer.api.campaign.CommDirectoryEntryAPI cdEntry =
+                        market.getCommDirectory().getEntryForPerson(entry.personId);
+                if (cdEntry != null && cdEntry.getEntryData() instanceof PersonAPI) {
+                    local = (PersonAPI) cdEntry.getEntryData();
+                }
+            }
+            if (local != null && local.getRelToPlayer() != null) {
+                local.getRelToPlayer().setRel(entry.relToPlayer);
+            }
+        }
+    }
+
+    private void closeNativeCommDir() {
+        if (nativeCommDir == null) return;
+        RiderNativeCommDirectory closing = nativeCommDir;
+        nativeCommDir = null;
+        closing.dismissFromHost();
+    }
+
     private void syncCommDirectoryPopup(final DialogSnapshot snap) {
         if (dialog == null || snap == null) return;
+        syncCommDirPersonReputations(snap);
         if (snap.commDirOpen) {
-            if (activeCommDirDelegate == null || activeCommDirDelegate.isDismissed()) {
-                String titleMarket = !snap.entityName.isEmpty() ? snap.entityName : "Station";
-                activeCommDirDelegate = new RiderCommDirectoryDelegate(
-                        titleMarket,
-                        snap.commDirEntries,
-                        activeSuggestionVoters,
-                        localSelectedCommDirPersonId,
-                        new RiderCommDirectoryDelegate.ContactClickListener() {
-                            @Override
-                            public void onContactClicked(String personId) {
-                                handleCommDirContactClick(personId);
-                            }
-                        },
-                        new RiderCommDirectoryDelegate.DismissListener() {
-                            @Override
-                            public void onDismissed(boolean byHost) {
-                                activeCommDirDelegate = null;
-                            }
-                        });
-                dialog.showCustomDialog(
-                        RiderCommDirectoryDelegate.DIALOG_WIDTH,
-                        RiderCommDirectoryDelegate.DIALOG_HEIGHT,
-                        activeCommDirDelegate);
-            } else {
-                activeCommDirDelegate.updateVotes(activeSuggestionVoters, localSelectedCommDirPersonId);
+            if (nativeCommDir != null && !nativeCommDir.matchesMarket(snap)) {
+                closeNativeCommDir();
+                localSelectedCommDirPersonId = null;
             }
-        } else if (activeCommDirDelegate != null) {
-            RiderCommDirectoryDelegate toClose = activeCommDirDelegate;
-            activeCommDirDelegate = null;
-            localSelectedCommDirPersonId = null;
-            toClose.dismissFromHost();
+            if (nativeCommDir == null) {
+                nativeCommDir = new RiderNativeCommDirectory(new RiderNativeCommDirectory.ClickHandler() {
+                    @Override
+                    public void onContactClicked(String personId) {
+                        handleCommDirContactClick(personId);
+                    }
+                });
+                nativeCommDir.begin(dialog, snap, activeSuggestionVoters);
+            } else {
+                nativeCommDir.update(snap, activeSuggestionVoters);
+            }
+        } else {
+            if (nativeCommDir != null) localSelectedCommDirPersonId = null;
+            closeNativeCommDir();
         }
     }
 
     private void handleCommDirContactClick(String personId) {
+        if (readOnlySpectator || MultiplayerSession.get().isLocalSpectator()) return;
+        if (nativeCommDir == null || !nativeCommDir.isVotingEnabled()) return;
         if (currentSnapshot == null || personId == null || personId.isEmpty()) return;
         boolean clearing = personId.equals(localSelectedCommDirPersonId);
         localSelectedCommDirPersonId = clearing ? null : personId;
@@ -410,8 +450,8 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         if (myName == null || myName.isEmpty()) myName = "Player";
         session.send(SharedScreenSyncProtocol.buildDialogSuggest(
                 currentSnapshot.epoch, optId, myName, clearing));
-        if (activeCommDirDelegate != null && !activeCommDirDelegate.isDismissed()) {
-            activeCommDirDelegate.updateVotes(activeSuggestionVoters, localSelectedCommDirPersonId);
+        if (nativeCommDir != null) {
+            nativeCommDir.updateVotes(activeSuggestionVoters);
         }
     }
 
@@ -506,9 +546,6 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
                 try { optColor = Misc.getStoryOptionColor(); } catch (RuntimeException e) { optColor = safeHighlightColor(); }
             }
             String tip = (opt.tooltip != null && !opt.tooltip.isEmpty()) ? opt.tooltip : null;
-            if (readOnlySpectator) {
-                tip = (tip == null) ? "Spectating (Read-Only)" : (tip + " (Spectating - Read-Only)");
-            }
             if (optColor != null) {
                 opts.addOption(label, opt.id, optColor, tip);
             } else if (tip != null) {
@@ -525,12 +562,12 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
             }
         }
         int rendered = baseOptionLabels.size();
-        // Keep the mod-added station market entry option clearly tagged at the bottom so Riders
-        // can enter the station market before the Host enters it or finishes the dialogue.
+        // Every dialogue that offers market interaction gets the same tagged entry option, regardless of
+        // entity type, so Riders can enter before the Host enters it or finishes the dialogue.
         if (!readOnlySpectator && snap.offersMarketInteraction()) {
-            opts.addOption("[Multiplayer] Open Station Market", OPTION_OPEN_SHARED_MARKET,
+            opts.addOption("[Multiplayer] Open Market", OPTION_OPEN_SHARED_MARKET,
                     safeHighlightColor(),
-                    "Opens this station's live shared market screen alongside the Host and other riders.");
+                    "Opens this location's live shared market screen alongside the Host and other riders.");
             rendered++;
         }
         // Vanilla stores the Escape callback without rendering an option row.
@@ -569,18 +606,31 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
     }
 
     public boolean isCommDirectoryOpen() {
-        return activeCommDirDelegate != null && !activeCommDirDelegate.isDismissed();
+        return nativeCommDir != null && nativeCommDir.stillShowing();
+    }
+
+    /** Cleanly tears down any open mirrored Comm Directory popup first, then this mirrored dialog, on disconnect. */
+    public void dismissForDisconnect() {
+        boolean hadMarketCore = sharedMarketCoreOpen;
+        sharedMarketCoreOpen = false;
+        localSelectedCommDirPersonId = null;
+        closeNativeCommDir();
+        InteractionDialogAPI dlg = dialog;
+        dialog = null;
+        currentSnapshot = null;
+        if (dlg != null) {
+            if (hadMarketCore && dlg.getVisualPanel() != null) {
+                try { dlg.getVisualPanel().closeCoreUI(); } catch (RuntimeException e) { Global.getLogger(RiderMirroredDialogPlugin.class).debug("Multiplayer: ignored error closing mirrored market core UI", e); }
+            }
+            try { dlg.dismiss(); } catch (RuntimeException e) { Global.getLogger(RiderMirroredDialogPlugin.class).debug("Multiplayer: ignored error dismissing mirrored dialog", e); }
+        }
     }
 
     /** Hides this mirrored dialogue locally without sending a vote to the Host. */
     public void stepOutTemporarily() {
         sharedMarketCoreOpen = false;
         SharedScreenSyncController.get().onRiderStepOut(this);
-        if (activeCommDirDelegate != null) {
-            RiderCommDirectoryDelegate toClose = activeCommDirDelegate;
-            activeCommDirDelegate = null;
-            toClose.dismissFromHost();
-        }
+        closeNativeCommDir();
         if (dialog != null) dialog.dismiss();
     }
 
@@ -592,7 +642,7 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
             stepOutTemporarily();
             return;
         }
-        if (readOnlySpectator) {
+        if (readOnlySpectator || MultiplayerSession.get().isLocalSpectator()) {
             return;
         }
         if (OPTION_OPEN_SHARED_MARKET.equals(optId)) {
@@ -610,8 +660,8 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
         if (myName == null || myName.isEmpty()) myName = "Player";
         session.send(SharedScreenSyncProtocol.buildDialogSuggest(
                 currentSnapshot.epoch, optId, myName, clearing));
-        if (activeCommDirDelegate != null && !activeCommDirDelegate.isDismissed()) {
-            activeCommDirDelegate.updateVotes(activeSuggestionVoters, localSelectedCommDirPersonId);
+        if (nativeCommDir != null) {
+            nativeCommDir.updateVotes(activeSuggestionVoters);
         }
     }
 
@@ -619,7 +669,9 @@ public final class RiderMirroredDialogPlugin implements InteractionDialogPlugin 
     public void optionMousedOver(String optionText, Object optionData) {}
 
     @Override
-    public void advance(float amount) {}
+    public void advance(float amount) {
+        if (nativeCommDir != null) nativeCommDir.advance(currentSnapshot, activeSuggestionVoters);
+    }
 
     @Override
     public void backFromEngagement(EngagementResultAPI battleResult) {}

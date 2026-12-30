@@ -30,14 +30,17 @@ public final class ClaimVictorySync {
     private static final String ENGINE = "com.fs.starfarer.combat.CombatEngine";
     private static final String STATE = "com.fs.starfarer.combat.CombatState";
     private static final String FLEET = "com.fs.starfarer.combat.CombatFleetManager";
-    private static final String MEMBER = "com.fs.starfarer.combat.CombatFleetManager$O0";
+    private static final String MEMBER = "@deployed-member";
     private static final String TASKS = "com.fs.starfarer.combat.tasks.CombatTaskManager";
-    private static final String ORDER = "com.fs.starfarer.combat.tasks.C";
-    private static final String DIALOG = "com.fs.starfarer.ui.oo0O";
-    private static final String DELEGATE = "com.fs.starfarer.ui.oo0O$o";
-    private static final String ESCAPE = "com.fs.starfarer.combat.E";
-    private static final String PANEL = "com.fs.starfarer.ui.z";
-    private static final String ORDERS_FIELD = "\u00d500000";
+    private static final String ORDER = "@combat-order";
+    private static final String DIALOG = "@combat-dialog";
+    private static final String DEPLOY_DIALOG = "@deploy-dialog";
+    private static final String DELEGATE = "@combat-dialog-delegate";
+    private static final String ESCAPE = "@combat-menu";
+    private static final String PANEL = "@combat-panel";
+    private static final String ORDERS_FIELD = "@combat-orders";
+    private static final String RETREAT_FIELD = "@combat-retreat";
+    private static final String WING = "@fighter-wing";
 
     interface AftermathSource { CombatProtocol.Aftermath capture(); }
 
@@ -74,8 +77,56 @@ public final class ClaimVictorySync {
     void setAftermathSource(AftermathSource source) { aftermathSource = source; }
     boolean isAuthorityClaimSent() { return authorityClaimSent; }
 
+    private final Map<String, Class<?>> discovered = new HashMap<String, Class<?>>();
+
     private Class<?> cls(String name) throws ClassNotFoundException {
-        return Class.forName(name, false, loader != null ? loader : ClaimVictorySync.class.getClassLoader());
+        ClassLoader cl = loader != null ? loader : ClaimVictorySync.class.getClassLoader();
+        if (!name.startsWith("@")) return Class.forName(name, false, cl);
+        Class<?> cached = discovered.get(name);
+        if (cached != null) return cached;
+        try {
+            Class<?> result;
+            switch (name) {
+                case MEMBER: {
+                    GameClassMetadata.Member m = GameClassMetadata.findMethod(cls(TASKS), "getOrdersForFleetMember", 1);
+                    if (m == null) throw new NoSuchMethodException("getOrdersForFleetMember");
+                    result = GameClassMetadata.methodType(cl, m.desc).parameterType(0);
+                    break;
+                }
+                case ORDER: result = GameDiscovery.combatOrderType(cls(TASKS)); break;
+                case ORDER + "$o": result = GameDiscovery.orderKindType(cls(ORDER)); break;
+                case DIALOG: result = GameDiscovery.combatEscape(cls(STATE)); break;
+                case DELEGATE: result = GameDiscovery.dialogDelegate(cls(DIALOG)); break;
+                case PANEL: result = GameClassMetadata.returnType(cls(STATE), "getWidgetPanel"); break;
+                case WING: result = GameClassMetadata.returnType(cls(MEMBER), "getWingIfFighter"); break;
+                case STATE + "$o": {
+                    GameClassMetadata.Member f = null;
+                    GameClassMetadata meta = GameClassMetadata.of(cls(STATE));
+                    if (meta != null) for (GameClassMetadata.Member candidate : meta.fields) {
+                        if (candidate.name.equals("dialogType")) f = candidate;
+                    }
+                    if (f == null) throw new NoSuchFieldException("dialogType");
+                    result = GameClassMetadata.type(cl, f.desc);
+                    break;
+                }
+                case ESCAPE + "$Oo": result = GameClassMetadata.returnType(cls(ESCAPE), "getMode"); break;
+                case DEPLOY_DIALOG: {
+                    GameClassMetadata.Member f = null;
+                    GameClassMetadata meta = GameClassMetadata.of(cls(STATE));
+                    if (meta != null) for (GameClassMetadata.Member candidate : meta.fields) {
+                        if (candidate.name.equals("fdd")) f = candidate;
+                    }
+                    if (f == null) throw new NoSuchFieldException("fdd");
+                    result = GameClassMetadata.type(cl, f.desc);
+                    break;
+                }
+                default: throw new ClassNotFoundException("Undiscovered combat class " + name);
+            }
+            discovered.put(name, result);
+            return result;
+        } catch (ReflectiveOperationException e) {
+            throw new ClassNotFoundException("Could not discover combat class " + name, e);
+        }
     }
 
     private static boolean vanilla(CombatEngineAPI e) {
@@ -83,7 +134,14 @@ public final class ClaimVictorySync {
     }
 
     private void bind(CombatEngineAPI e) {
-        if (e != null) loader = e.getClass().getClassLoader();
+        if (e != null) {
+            if (loader != e.getClass().getClassLoader()) {
+                discovered.clear();
+                handles.clear();
+                generics.clear();
+            }
+            loader = e.getClass().getClassLoader();
+        }
     }
 
     private MethodHandle method(String owner, String name, Class<?> ret, Class<?>... params) throws Throwable {
@@ -125,6 +183,8 @@ public final class ClaimVictorySync {
         if (h == null) {
             Class<?> c = cls(owner);
             MethodHandles.Lookup l = MethodHandles.privateLookupIn(c, MethodHandles.lookup());
+            if (name.equals(ORDERS_FIELD)) name = GameDiscovery.combatOrders(c).name;
+            else if (name.equals(RETREAT_FIELD)) name = GameClassMetadata.backingField(c, "isInFullRetreat", boolean.class).name;
             if (write) h = l.findSetter(c, name, type).asSpreader(Object[].class, 2).asType(GENERIC);
             else h = l.findGetter(c, name, type).asSpreader(Object[].class, 1).asType(GENERIC);
             handles.put(key, h);
@@ -244,10 +304,10 @@ public final class ClaimVictorySync {
             Collection enemyReserves = (Collection) get(enemy, FLEET, "getReserves", Set.class);
             boolean wantTaskRetreat = c.isClaimEnemyTaskRetreat() || !enemyReserves.isEmpty();
             if (wantTaskRetreat) {
-                write(tm, TASKS, "private", boolean.class, Boolean.TRUE);
+                write(tm, TASKS, RETREAT_FIELD, boolean.class, Boolean.TRUE);
                 appliedFullRetreat = true;
             } else if (appliedFullRetreat) {
-                write(tm, TASKS, "private", boolean.class, Boolean.valueOf(previousFullRetreat));
+                write(tm, TASKS, RETREAT_FIELD, boolean.class, Boolean.valueOf(previousFullRetreat));
                 appliedFullRetreat = false;
             }
 
@@ -257,7 +317,7 @@ public final class ClaimVictorySync {
                 if (d == null) continue;
                 DeployedFleetMemberAPI dm = (DeployedFleetMemberAPI) d;
                 if (dm.isFighterWing()) {
-                    Object wing = get(d, MEMBER, "getWingIfFighter", cls("com.fs.starfarer.combat.ai.do"));
+                    Object wing = get(d, MEMBER, "getWingIfFighter", cls(WING));
                     if (wing != null && !((FighterWingAPI) wing).getSpec().hasTag("independent_of_carrier")) continue;
                 }
                 present.add(d);
@@ -300,7 +360,7 @@ public final class ClaimVictorySync {
     private boolean isRetreat(Object order) throws Throwable {
         if (order == null) return false;
         if (order == retreatOrder) return true;
-        Object kind = get(order, ORDER, "o00000", cls(ORDER + "$o"));
+        Object kind = GameDiscovery.orderKind(cls(ORDER)).invoke(order);
         return kind instanceof Enum && "RETREAT".equals(((Enum<?>) kind).name());
     }
 
@@ -349,7 +409,7 @@ public final class ClaimVictorySync {
                     restoreOrder(entry.getKey(), entry.getValue());
                 }
                 if (appliedFullRetreat && tasks != null) {
-                    write(tasks, TASKS, "private", boolean.class, Boolean.valueOf(previousFullRetreat));
+                    write(tasks, TASKS, RETREAT_FIELD, boolean.class, Boolean.valueOf(previousFullRetreat));
                 }
             }
         } catch (Throwable t) {
@@ -481,10 +541,22 @@ public final class ClaimVictorySync {
         }
     }
 
+    private boolean isCombatMenu(Object node) {
+        Class<?> known = discovered.get(ESCAPE);
+        if (known != null) return known.isInstance(node);
+        for (Class<?> k = node.getClass(); k != null; k = k.getSuperclass()) {
+            if (GameDiscovery.isCombatMenu(k)) {
+                discovered.put(ESCAPE, k);
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void scan(Object node, Object state, CombatEngineAPI e, LiveCombatController c,
                       LiveCombatController.Sender out, Set<Object> seen, int depth) throws Throwable {
         if (node == null || depth > 12 || seen.size() > 2000 || !seen.add(node)) return;
-        if (cls(ESCAPE).isInstance(node)) {
+        if (isCombatMenu(node)) {
             Hook existing = hooks.get(node);
             if (existing != null) {
                 existing.sender = out;
@@ -578,6 +650,138 @@ public final class ClaimVictorySync {
             genericCall(state, STATE, "endCombatAndShowDialogIfMission", void.class,
                     new Class<?>[]{cls(DIALOG)}, new Object[]{null});
             finished = true;
+            return true;
+        } catch (Throwable t) {
+            warn(t);
+            return false;
+        }
+    }
+
+    /** Prevents CombatState from opening the initial deployment dialog (e.g. for read-only spectators). */
+    public boolean suppressDeploymentDialog(CombatEngineAPI e) {
+        if (!vanilla(e)) return false;
+        try {
+            bind(e);
+            genericCall(e, ENGINE, "setShowDeploymentDialog", void.class,
+                    new Class<?>[]{boolean.class}, Boolean.FALSE);
+            return true;
+        } catch (Throwable t) {
+            warn(t);
+            return false;
+        }
+    }
+
+    /**
+     * Pure: native dismiss option for a vanilla combat dialog on a read-only spectator, or -1 to leave it alone.
+     * FULL_RETREAT is cancelled whenever it shows. The other dialogs are closed only once the battle has ended,
+     * so the spectator can return to the campaign (vanilla returns only when dialogType == null).
+     * DEPLOY stays with the existing deployment-dialog dismissal; SETTINGS and COMBAT_RESULTS are left alone.
+     */
+    public static int spectatorDialogDismissOption(String dialogTypeName, boolean battleEnded) {
+        if (dialogTypeName == null) return -1;
+        if ("FULL_RETREAT".equals(dialogTypeName)) return 1; // Cancel
+        if (!battleEnded) return -1;
+        switch (dialogTypeName) {
+            case "RETREAT":
+            case "SEARCH_AND_DESTROY":
+                return 1; // No
+            case "INFO":
+            case "STANDING_ORDERS":
+                return 0; // Ok
+            case "COMBAT_MENU":
+                return 1; // Dismiss
+            case "CODEX":
+                return 1; // Close
+            default:
+                return -1;
+        }
+    }
+
+    /**
+     * Spectator only: closes the open vanilla combat dialog chosen by {@link #spectatorDialogDismissOption}
+     * through its native dismiss(int), the same way its Cancel/Dismiss/Ok button does.
+     * Returns the closed dialog type name, or null when nothing was closed.
+     */
+    public String dismissSpectatorDialog(CombatEngineAPI e, boolean battleEnded) {
+        if (!vanilla(e)) return null;
+        try {
+            bind(e);
+            Object state = e.getCombatUI();
+            if (state == null || !cls(STATE).isInstance(state)) return null;
+            Object type = read(state, STATE, "dialogType", cls(STATE + "$o"));
+            if (!(type instanceof Enum)) return null;
+            String name = ((Enum<?>) type).name();
+            int option = spectatorDialogDismissOption(name, battleEnded);
+            if (option < 0) return null;
+            Object dialog = findSpectatorDialog(get(state, STATE, "getWidgetPanel", cls(PANEL)), state, name, 0,
+                    Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>()));
+            if (dialog == null) return null;
+            Class<?> base = GameDiscovery.dialogBase(dialog.getClass());
+            if (base == null) return null;
+            MethodHandles.privateLookupIn(base, MethodHandles.lookup())
+                    .findVirtual(base, "dismiss", MethodType.methodType(void.class, int.class))
+                    .invoke(dialog, option);
+            Object after = read(state, STATE, "dialogType", cls(STATE + "$o"));
+            return after == type ? null : name;
+        } catch (Throwable t) {
+            warn(t);
+            return null;
+        }
+    }
+
+    private Object findSpectatorDialog(Object node, Object state, String typeName, int depth, Set<Object> seen)
+            throws Throwable {
+        if (node == null || depth > 12 || seen.size() > 2000 || !seen.add(node)) return null;
+        if (GameDiscovery.dialogBase(node.getClass()) != null) {
+            Object delegate = get(node, DIALOG, "getDelegate", cls(DELEGATE));
+            boolean owned = delegate == state;
+            if (!owned && "COMBAT_MENU".equals(typeName)) {
+                // The Claim Victory hook may have wrapped the combat menu delegate.
+                for (Hook h : hooks.values()) if (delegate == h.adapter) owned = true;
+                owned = owned || isCombatMenu(node);
+            }
+            if (owned && dialogMatchesType(node, typeName)) return node;
+        }
+        if (cls(PANEL).isInstance(node)) {
+            Object children = get(node, PANEL, "getChildrenCopy", List.class);
+            if (children instanceof Collection) {
+                for (Object child : (Collection) children) {
+                    Object found = findSpectatorDialog(child, state, typeName, depth + 1, seen);
+                    if (found != null) return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private boolean dialogMatchesType(Object node, String typeName) {
+        boolean menu = isCombatMenu(node);
+        if ("COMBAT_MENU".equals(typeName)) return menu;
+        if (menu) return false;
+        boolean deploy = false;
+        Class<?> fdd = discovered.get(DEPLOY_DIALOG);
+        if (fdd != null) deploy = fdd.isInstance(node);
+        if (deploy) return false;
+        boolean codex = node instanceof com.fs.starfarer.api.impl.codex.CodexDialogAPI;
+        if ("CODEX".equals(typeName)) return codex;
+        if (codex) return false;
+        // FULL_RETREAT, RETREAT, SEARCH_AND_DESTROY and INFO are plain confirmation dialogs;
+        // STANDING_ORDERS is its own dialog. Only one vanilla combat dialog is open at a time.
+        return GameDiscovery.isDialogImplementation(node.getClass())
+                || "STANDING_ORDERS".equals(typeName);
+    }
+
+    /** Dismisses an open vanilla fleet deployment dialog natively the same way Cancel does (dismiss(0)). */
+    public boolean dismissDeploymentDialog(CombatEngineAPI e) {
+        if (!vanilla(e)) return false;
+        try {
+            bind(e);
+            Object state = e.getCombatUI();
+            if (state == null || !cls(STATE).isInstance(state)) return false;
+            Object fdd = read(state, STATE, "fdd", cls(DEPLOY_DIALOG));
+            if (fdd == null) return false;
+            genericCall(fdd, DEPLOY_DIALOG, "dismiss", void.class,
+                    new Class<?>[]{int.class}, Integer.valueOf(0));
             return true;
         } catch (Throwable t) {
             warn(t);

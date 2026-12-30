@@ -91,6 +91,15 @@ public final class MultiplayerLootSplitController {
                 && (lc.getPhase() == LiveCombatController.Phase.IN_BATTLE
                     || lc.getPhase() == LiveCombatController.Phase.HOSTING_COOP);
 
+        if (session.isLocalSpectator()) {
+            // Spectators are read-only and never take part in loot splits.
+            trackingCoopBattle = false;
+            salvageWindowUntilMs = 0L;
+            trackedRecipientPeerIds.clear();
+            salvageRecipientPeerIds.clear();
+            return;
+        }
+
         if (RiderFleetController.get().isLocalRider()) {
             // Riders share the Host's wallet; splitting to or from them would double-count shared credits.
             if (trackingCoopBattle || salvageWindowUntilMs > 0L) {
@@ -115,6 +124,7 @@ public final class MultiplayerLootSplitController {
                         logRiderExclusion(pid);
                         continue;
                     }
+                    if (session.isPeerSpectator(pid)) continue;
                     trackedRecipientPeerIds.add(pid);
                 }
             }
@@ -296,24 +306,71 @@ public final class MultiplayerLootSplitController {
             if (share <= 0) continue;
             int deduct = MultiplayerQolProtocol.computeCargoEarnerDeduction(gained, participants);
             if (deduct <= 0 || me.getCargo().getCommodityQuantity(cid) < deduct) continue;
+            com.fs.starfarer.api.campaign.CargoAPI cargo = me.getCargo();
+            int sent = 0;
+            int attempted = 0;
+            float before = 0f;
+            boolean reserved = false;
             try {
-                me.getCargo().removeCommodity(cid, deduct);
+                java.util.List<MultiplayerMessage> messages = new java.util.ArrayList<MultiplayerMessage>();
                 if (!salvageRecipientPeerIds.isEmpty()) {
                     for (String toPeer : salvageRecipientPeerIds) {
                         if (toPeer != null && !toPeer.isEmpty()) {
-                            session.send(MultiplayerQolProtocol.lootCargoSplitMessage(
+                            messages.add(MultiplayerQolProtocol.lootCargoSplitMessage(
                                     battleId, session.localPeerId(), MultiplayerSession.localPlayerDisplayName(),
                                     cid, share, participants).put("to", toPeer));
                         }
                     }
                 } else {
-                    session.send(MultiplayerQolProtocol.lootCargoSplitMessage(
+                    messages.add(MultiplayerQolProtocol.lootCargoSplitMessage(
                             battleId, session.localPeerId(), MultiplayerSession.localPlayerDisplayName(),
                             cid, share, participants));
                 }
+                if (messages.isEmpty()) continue;
+                before = cargo.getCommodityQuantity(cid);
+                reserved = true;
+                cargo.removeCommodity(cid, deduct);
+                RuntimeException sendError = null;
+                for (MultiplayerMessage message : messages) {
+                    attempted++;
+                    try {
+                        session.send(message);
+                        sent++;
+                    } catch (RuntimeException firstSendError) {
+                        sendError = firstSendError;
+                        // Receivers deduplicate by battle, sender, and commodity, so one retry is safe.
+                        try {
+                            session.send(message);
+                            sent++;
+                            sendError = null;
+                        } catch (RuntimeException retryError) {
+                            sendError = retryError;
+                        }
+                    }
+                }
+                if (sent == 0) {
+                    throw sendError != null ? sendError : new IllegalStateException("No loot recipients");
+                }
                 cargoBaseline.put(cid, Integer.valueOf(nowQty - deduct));
                 sharedTypes++;
-            } catch (RuntimeException ignored) {}
+                if (sent < attempted) {
+                    warnLoot("Multiplayer: shared loot partially sent; deduction retained to avoid duplicating delivered cargo | commodity="
+                            + cid + " sent=" + sent + "/" + attempted + " battle=" + battleId);
+                }
+            } catch (RuntimeException splitError) {
+                String outcome = "cargo unchanged";
+                if (reserved) {
+                    try {
+                        float missing = before - cargo.getCommodityQuantity(cid);
+                        if (missing > 0f) cargo.addCommodity(cid, missing);
+                        outcome = "previous cargo restored";
+                    } catch (RuntimeException rollbackError) {
+                        outcome = "cargo rollback failed (" + rollbackError + ")";
+                    }
+                }
+                warnLoot("Multiplayer: shared loot split failed | commodity=" + cid + " battle=" + battleId
+                        + " " + outcome + " | error=" + e);
+            }
         }
         if (sharedTypes > 0) {
             CampaignUIAPI ui = sector.getCampaignUI();
@@ -321,6 +378,16 @@ public final class MultiplayerLootSplitController {
                 MultiplayerChatUI.recordSystemNotice("Shared salvaged cargo across " + participants + " players.");
                 ui.addMessage("Shared salvaged cargo across " + participants + " players.", Misc.getPositiveHighlightColor());
             }
+        }
+    }
+
+    private long lastLootWarningMs = 0L;
+
+    private void warnLoot(String message) {
+        long now = System.currentTimeMillis();
+        if (lastLootWarningMs == 0L || now - lastLootWarningMs >= 30000L || now < lastLootWarningMs) {
+            lastLootWarningMs = now;
+            log.warn(message);
         }
     }
 

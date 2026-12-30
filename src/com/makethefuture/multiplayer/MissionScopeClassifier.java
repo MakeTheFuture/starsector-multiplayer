@@ -29,7 +29,8 @@ public final class MissionScopeClassifier {
     private static final Logger log = Global.getLogger(MissionScopeClassifier.class);
     private static final int MAX_TRACKED = 4096;
     private static final Set<String> GATES = new LinkedHashSet<String>(java.util.Arrays.asList(
-            "$canUseGates", "$gateHaulerDeployed", "$janusDeviceActive", "$gatesActive", "$playerCanUseGates", "$canScanGates"));
+            "$canUseGates", "$gateHaulerDeployed", "$janusDeviceActive", "$gatesActive", "$playerCanUseGates", "$canScanGates",
+            com.fs.starfarer.api.campaign.impl.items.WormholeScannerPlugin.PLAYER_CAN_USE_WORMHOLES));
 
     private static SectorAPI trackedSector;
     private static final Set<String> quarantined = new LinkedHashSet<String>();
@@ -247,7 +248,8 @@ public final class MissionScopeClassifier {
     }
 
     static boolean isGateUnlock(String key) {
-        return "$gatesActive".equals(key) || "$playerCanUseGates".equals(key) || "$canScanGates".equals(key);
+        return "$gatesActive".equals(key) || "$playerCanUseGates".equals(key) || "$canScanGates".equals(key)
+                || com.fs.starfarer.api.campaign.impl.items.WormholeScannerPlugin.PLAYER_CAN_USE_WORMHOLES.equals(key);
     }
 
     public static synchronized boolean isKnownStoryMission(String vanillaId) {

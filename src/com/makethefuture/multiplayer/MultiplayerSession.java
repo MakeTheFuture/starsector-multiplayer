@@ -76,7 +76,7 @@ public final class MultiplayerSession {
     private String activeRole = null;
 
     // Host transport: ONE unified peer map keyed by stable peer ID ("peer_1", "peer_2", ...)
-    private MultiplayerNetworkServer server;
+    MultiplayerNetworkServer server;
     final Map<String, PeerConn> peers = new LinkedHashMap<String, PeerConn>();
     private int peerSeq = 0;
     private long lastRosterBroadcastMs = 0;
@@ -118,6 +118,7 @@ public final class MultiplayerSession {
 
     MultiplayerProtocol.Hello partner;
     private MultiplayerProtocol.ModDiff modDiff;
+    private List<String> guestCosmeticExemptions = Collections.emptyList();
     String partnerStatus = "";
     MultiplayerMessage latestPartnerFleet;
     long latestPartnerFleetMs;
@@ -153,6 +154,7 @@ public final class MultiplayerSession {
     // 0.7.3: Per-Region Authority model (Host computes & broadcasts REGION_TABLE; Joiners decode into regionSnapshot)
     private final RegionAuthorityModel regionModel = new RegionAuthorityModel();
     private final RegionAuthorityModel.BlockingDebouncer blockingDebouncer = new RegionAuthorityModel.BlockingDebouncer();
+    private final Map<String, String> lastAuthorityHoldLog = new LinkedHashMap<String, String>();
     private String hostBlockingReason = "";
     volatile RegionAuthorityModel.Snapshot regionSnapshot = null;
     private String lastRegionTableKey = "";
@@ -215,16 +217,25 @@ public final class MultiplayerSession {
         public final String hostModVersion;
         public final String clientModVersion;
         public final List<MultiplayerProtocol.ModCompareRow> rows;
+        public final Set<String> hostCosmeticMods;
 
         public ModMismatchReport(String hostName, String hostGameVersion, String clientGameVersion,
                                  String hostModVersion, String clientModVersion,
                                  List<MultiplayerProtocol.ModCompareRow> rows) {
+            this(hostName, hostGameVersion, clientGameVersion, hostModVersion, clientModVersion, rows, null);
+        }
+
+        public ModMismatchReport(String hostName, String hostGameVersion, String clientGameVersion,
+                                 String hostModVersion, String clientModVersion,
+                                 List<MultiplayerProtocol.ModCompareRow> rows,
+                                 java.util.Collection<String> hostCosmeticMods) {
             this.hostName = hostName == null || hostName.isEmpty() ? "Host" : hostName;
             this.hostGameVersion = hostGameVersion == null ? "" : hostGameVersion;
             this.clientGameVersion = clientGameVersion == null ? "" : clientGameVersion;
             this.hostModVersion = hostModVersion == null ? "" : hostModVersion;
             this.clientModVersion = clientModVersion == null ? "" : clientModVersion;
             this.rows = rows == null ? java.util.Collections.<MultiplayerProtocol.ModCompareRow>emptyList() : rows;
+            this.hostCosmeticMods = MultiplayerProtocol.normalizeCosmeticMods(hostCosmeticMods);
         }
     }
 
@@ -508,11 +519,15 @@ public final class MultiplayerSession {
     }
 
     /** Host-side connection record for any remote player (Players 2..8). */
+    static final long OVERFLOW_GREETING_TIMEOUT_MS = 5000L;
+    static final long RECONNECT_GRACE_MS = 1500L;
+
     static final class PeerConn {
         final String id;
         final MultiplayerTransport transport;
         final long acceptedAtMs;
         MultiplayerProtocol.Hello hello;
+        List<String> cosmeticExemptions = Collections.emptyList();
         String status = "";
         MultiplayerMessage lastState;
         String hulls = null;
@@ -520,10 +535,15 @@ public final class MultiplayerSession {
         long lastPingSentMs = 0;
         long lastQualitySampleMs = 0;
         boolean greeted = false;
+        boolean overflowHandshake = false;
+        MultiplayerMessage deferredHello = null;
+        long deferredHelloSinceMs = 0L;
         long credits = -1L;
         int ships = -1;
         int colonies = -1;
         String loc = "";
+        /** Location id for which this peer has reported the current NPC snapshot + real rosters applied. */
+        String npcReadyLoc = "";
         float x = 0f;
         float y = 0f;
         float fuelRatio = -1f;
@@ -568,6 +588,30 @@ public final class MultiplayerSession {
     public String getActiveRole() { return activeRole; }
     public MultiplayerProtocol.Hello getPartner() { return partner; }
     public MultiplayerProtocol.ModDiff getModDiff() { return modDiff; }
+
+    /** Host's active cosmeticMods list for debug bundles (host config on Host, HELLO_ACK list on Guest). */
+    public synchronized Set<String> getDebugHostCosmeticMods() {
+        if (state == State.OFF || isHostSide()) {
+            return MultiplayerProtocol.normalizeCosmeticMods(MultiplayerConfig.get().cosmeticMods);
+        }
+        return partner == null
+                ? Collections.<String>emptySet()
+                : MultiplayerProtocol.normalizeCosmeticMods(partner.cosmeticMods);
+    }
+
+    /** Cosmetic mod exemptions currently in use for debug bundles (per greeted peer on Host, local diff on Guest). */
+    public synchronized List<String> getDebugCosmeticExemptionsUsed() {
+        if (state == State.OFF) return Collections.emptyList();
+        if (isHostSide()) {
+            List<String> out = new ArrayList<String>();
+            for (PeerConn p : peers.values()) {
+                if (p == null || !p.greeted || p.cosmeticExemptions == null || p.cosmeticExemptions.isEmpty()) continue;
+                out.add(p.displayName() + ": " + join(p.cosmeticExemptions));
+            }
+            return Collections.unmodifiableList(out);
+        }
+        return guestCosmeticExemptions;
+    }
     public String getPartnerStatus() { return partnerStatus; }
     public String getMyPeerId() { return isHostSide() ? HOST_PEER_ID : myPeerId; }
 
@@ -595,7 +639,7 @@ public final class MultiplayerSession {
 
     /** 0.7.3: True when this player is the global campaign clock leader. */
     public boolean isClockAuthority() {
-        return SessionAuthorityPolicy.isClockAuthority(regionSnapshot, getMyPeerId(), isWorldAuthority());
+        return isHostSide();
     }
 
     /** 0.7.3: True when this player holds authority for the region covering locId (star system or own hyperspace cluster). */
@@ -1013,6 +1057,7 @@ public final class MultiplayerSession {
      * a later Host restart cannot silently pull the player back into riding.
      */
     public synchronized void stopReconnectingAfterHostLoss() {
+        explicitJoinPending = false;
         lastHostSessionId = "";
         wanted = false;
         shutdownAll(null);
@@ -1033,6 +1078,7 @@ public final class MultiplayerSession {
             log.warn("Multiplayer: graceful exit backup error: " + e);
         }
         inCampaignSession = false;
+        explicitJoinPending = false;
         if (wanted || state != State.OFF) {
             wanted = false;
             shutdownAll("returned to main menu");
@@ -1045,6 +1091,15 @@ public final class MultiplayerSession {
     public void onCampaignLoaded() {
         String before = settingsFingerprint(MultiplayerConfig.get());
         MultiplayerConfig cfg = MultiplayerConfig.reload();
+        if (!isHostSide()) MultiplayerConfig.restoreGuestStartChoice();
+        if (explicitJoinPending) {
+            explicitJoinPending = false;
+            autoConnectChecked = true;
+            if (!before.equals(settingsFingerprint(cfg))) restart();
+            wanted = true;
+            nextRetryMs = 0L;
+            return;
+        }
         if (autoConnectChecked && !before.equals(settingsFingerprint(cfg)) && (wanted || state != State.OFF)) {
             restart();
             if (cfg.autoConnect) wanted = true;
@@ -1060,9 +1115,22 @@ public final class MultiplayerSession {
     }
 
     public void onMenuSettingsSaved() {
+        applyMenuConnection(false);
+    }
+
+    /** An explicit Lobby Browser join connects for this session without changing the auto-connect setting. */
+    public void onLobbyJoin() {
+        explicitJoinPending = true;
+        autoConnectChecked = true;
+        applyMenuConnection(true);
+    }
+
+    private boolean explicitJoinPending = false;
+
+    private void applyMenuConnection(boolean explicitJoin) {
         clearHostSessionGuardForManualJoin();
         MultiplayerConfig cfg = MultiplayerConfig.get();
-        if (cfg.autoConnect) wanted = true;
+        if (explicitJoin || cfg.autoConnect) wanted = true;
         restart();
         passwordRejectReported = false;
     }
@@ -1127,6 +1195,23 @@ public final class MultiplayerSession {
     }
 
     /**
+     * Formats the direct notification sent to a kicked player, naming both the host role and display name
+     * (without duplicating generic fallbacks such as "the Host").
+     */
+    public static String formatKickNotification(String hostName, boolean blockRejoin, String cleanReason) {
+        String trimmed = hostName == null ? "" : hostName.trim();
+        boolean generic = trimmed.isEmpty()
+                || "the host".equalsIgnoreCase(trimmed)
+                || "host".equalsIgnoreCase(trimmed);
+        String byClause = generic ? "the host" : ("the host (" + trimmed + ")");
+        String suffix = blockRejoin ? " and blocked from rejoining this session." : ".";
+        String reasonPart = (cleanReason == null || cleanReason.trim().isEmpty())
+                ? ""
+                : (" Reason: " + cleanReason.trim());
+        return "You were removed from the game by " + byClause + suffix + reasonPart;
+    }
+
+    /**
      * M4.5: Host-only kick with optional session-scoped rejoin block and optional short reason (max 60 chars).
      */
     public synchronized boolean kickPeer(String peerId, boolean blockRejoin, String reason) {
@@ -1152,11 +1237,7 @@ public final class MultiplayerSession {
                 blockedEntries.put(BLOCK_KEY_NAME + lower, meta);
             }
         }
-        String directReason = blockRejoin
-                ? ("You were removed from the game by " + hostName + " and blocked from rejoining this session."
-                        + (cleanReason.isEmpty() ? "" : (" Reason: " + cleanReason)))
-                : ("You were removed from the game by " + hostName + "."
-                        + (cleanReason.isEmpty() ? "" : (" Reason: " + cleanReason)));
+        String directReason = formatKickNotification(hostName, blockRejoin, cleanReason);
         if (target.transport != null && target.transport.isOpen()) {
             target.transport.send(MultiplayerProtocol.kickMessage(hostName, blockRejoin, directReason).put("to", peerId));
         }
@@ -1196,6 +1277,7 @@ public final class MultiplayerSession {
     public String getHostSessionId() { return hostSessionId; }
 
     public void toggleLink() {
+        explicitJoinPending = false;
         clearHostSessionGuardForManualJoin();
         if (wanted || state != State.OFF) {
             wanted = false;
@@ -1280,9 +1362,11 @@ public final class MultiplayerSession {
             boolean transientPause = rawBlocked && !LocalFleetState.IN_COMBAT.equalsIgnoreCase(localStatus)
                     && (LocalFleetState.PAUSED.equalsIgnoreCase(localStatus) || hostBlockingReason.contains("pause"));
             boolean effBlocked = blockingDebouncer.update(HOST_PEER_ID, rawBlocked, transientPause, now);
+            boolean hostNpcReady = NpcMirrorController.get().isLocationNpcReady(localLocationId)
+                    || isHostInitialAuthorityForLocked(localLocationId);
             nodes.add(new RegionAuthorityModel.PlayerNode(
                     HOST_PEER_ID, localPlayerDisplayName(), localLocationId, localX, localY,
-                    effBlocked, entered));
+                    effBlocked, entered, false, false, hostNpcReady));
         }
         // All greeted remote peers (Spectators never hold region/world authority)
         for (PeerConn p : peers.values()) {
@@ -1292,22 +1376,25 @@ public final class MultiplayerSession {
             boolean rawBlocked = LocalFleetState.isBlockingStatus(p.status);
             boolean transientPause = rawBlocked && LocalFleetState.PAUSED.equalsIgnoreCase(p.status);
             boolean effBlocked = blockingDebouncer.update(p.id, rawBlocked, transientPause, now);
+            boolean peerNpcReady = p.loc.equals(p.npcReadyLoc);
             nodes.add(new RegionAuthorityModel.PlayerNode(
                     p.id, p.displayName(), p.loc, p.x, p.y,
                     effBlocked, entered,
-                    com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(p.riderOf)));
+                    com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(p.riderOf),
+                    false, peerNpcReady));
         }
         if (nodes.isEmpty()) return;
         RegionAuthorityModel.Snapshot prevSnap = regionSnapshot;
         RegionAuthorityModel.Snapshot snap = regionModel.recompute(nodes);
         regionSnapshot = snap;
+        logDeferredRegionHandoffsLocked(nodes, snap);
         // 0.7.4: Derive worldAuthorityPeerId strictly from REGION_TABLE (eliminates split-brain).
-        worldAuthorityPeerId = snap.clockAuthorityPeerId;
+        worldAuthorityPeerId = snap.worldAuthorityPeerId;
         worldAuthorityName = HOST_PEER_ID.equals(worldAuthorityPeerId)
                 ? localPlayerDisplayName()
                 : (peers.get(worldAuthorityPeerId) != null ? peers.get(worldAuthorityPeerId).displayName() : worldAuthorityPeerId);
         String regKey = RegionAuthorityModel.encodeRegions(snap);
-        String key = snap.clockAuthorityPeerId + "#" + regKey;
+        String key = snap.worldAuthorityPeerId + "#" + regKey;
         if (!key.equals(lastRegionTableKey)) {
             lastRegionTableKey = key;
             if (!regKey.equals(lastRegionAuthKey)) {
@@ -1317,6 +1404,52 @@ public final class MultiplayerSession {
             logRegionAuthorityChanges(prevSnap, snap);
             WorldDriftChecksumController.get().noteGraceWindow("authority-handoff");
             broadcast(MultiplayerProtocol.regionTableMessage(snap), null);
+        }
+    }
+
+    private boolean isHostInitialAuthorityForLocked(String locId) {
+        if (locId == null || locId.isEmpty()) return true;
+        RegionAuthorityModel.Snapshot snap = regionSnapshot;
+        if (snap == null || snap.regions.isEmpty()) return true;
+        if (RegionAuthorityModel.HYPERSPACE_LOC.equals(locId)) {
+            RegionAuthorityModel.RegionState mine = snap.regionOfPeer(HOST_PEER_ID);
+            return mine == null || HOST_PEER_ID.equals(mine.authorityPeerId);
+        }
+        RegionAuthorityModel.RegionState rs = snap.regionForSystem(locId);
+        return rs == null || HOST_PEER_ID.equals(rs.authorityPeerId);
+    }
+
+    private void logDeferredRegionHandoffsLocked(List<RegionAuthorityModel.PlayerNode> nodes,
+                                                 RegionAuthorityModel.Snapshot snap) {
+        if (snap == null || nodes == null) return;
+        Map<String, RegionAuthorityModel.PlayerNode> byPeer = new LinkedHashMap<String, RegionAuthorityModel.PlayerNode>();
+        for (RegionAuthorityModel.PlayerNode n : nodes) byPeer.put(n.peerId, n);
+        lastAuthorityHoldLog.keySet().retainAll(snap.regions.keySet());
+        for (RegionAuthorityModel.RegionState rs : snap.regions.values()) {
+            RegionAuthorityModel.PlayerNode auth = byPeer.get(rs.authorityPeerId);
+            if (auth == null || !auth.blocked) {
+                lastAuthorityHoldLog.remove(rs.regionId);
+                continue;
+            }
+            StringBuilder unready = new StringBuilder();
+            for (String m : rs.members) {
+                if (m.equals(rs.authorityPeerId)) continue;
+                RegionAuthorityModel.PlayerNode pn = byPeer.get(m);
+                if (pn != null && !pn.rider && !pn.spectator && !pn.blocked && !pn.npcReady) {
+                    if (unready.length() > 0) unready.append(',');
+                    unready.append(pn.peerId);
+                }
+            }
+            if (unready.length() > 0) {
+                String key = rs.authorityPeerId + "|" + unready.toString();
+                if (!key.equals(lastAuthorityHoldLog.get(rs.regionId))) {
+                    lastAuthorityHoldLog.put(rs.regionId, key);
+                    log.info("Multiplayer: region authority held on " + rs.authorityPeerId
+                            + " for " + rs.regionId + " (waiting for NPC sync+rosters on " + unready + ")");
+                }
+            } else {
+                lastAuthorityHoldLog.remove(rs.regionId);
+            }
         }
     }
 
@@ -1408,6 +1541,7 @@ public final class MultiplayerSession {
             clearSessionBlocks();
             stopListening();
             server = new MultiplayerNetworkServer(cfg.port, Math.max(1, cfg.maxPlayers - 1));
+            server.setPendingHandshakesEnabled(true);
             // New hosting session: fresh in-memory id (never saved), so guests can detect a restarted Host.
             hostSessionId = java.util.UUID.randomUUID().toString();
             log.info("Multiplayer: host session id created | persisted=no");
@@ -1456,12 +1590,30 @@ public final class MultiplayerSession {
             setState(State.OFF);
             return;
         }
+        // Free slots whose sockets have already closed before handling new handshakes.
+        boolean closedBeforeAccept = false;
+        for (PeerConn p : new ArrayList<PeerConn>(peers.values())) {
+            if (p.transport == null || !p.transport.isOpen()) {
+                // Preserve queued messages (such as BYE) from a peer that closed after sending them.
+                if (p.transport != null) {
+                    MultiplayerMessage queued;
+                    while (peers.get(p.id) == p && (queued = p.transport.poll()) != null) {
+                        handleHostMessage(p, queued, now);
+                    }
+                }
+                if (peers.get(p.id) == p) removeHostPeerLocked(p.id, "disconnected");
+                closedBeforeAccept = true;
+            }
+        }
+        if (closedBeforeAccept) lastRosterBroadcastMs = 0L;
+
         // Accept ALL incoming connections through one identical path.
         MultiplayerTransport incoming;
         while ((incoming = server.pollAccepted()) != null) {
             incoming.setAutoReplyPing(true);
             String pid = "peer_" + (++peerSeq);
             PeerConn pc = new PeerConn(pid, incoming, now);
+            pc.overflowHandshake = server.isOverflowPeer(incoming);
             peers.put(pid, pc);
             server.setActive(incoming);
         }
@@ -1486,8 +1638,12 @@ public final class MultiplayerSession {
                 toRemove.add(p.id);
                 continue;
             }
-            if (!p.greeted && now - p.acceptedAtMs > GREETING_TIMEOUT_MS) {
-                p.transport.send(new MultiplayerMessage(MultiplayerProtocol.BYE).put("reason", "no answer"));
+            if (!p.greeted && now - p.acceptedAtMs > (p.overflowHandshake ? OVERFLOW_GREETING_TIMEOUT_MS : GREETING_TIMEOUT_MS)) {
+                if (p.overflowHandshake) {
+                    p.transport.send(new MultiplayerMessage(MultiplayerProtocol.REJECT).put("reason", "full"));
+                } else {
+                    p.transport.send(new MultiplayerMessage(MultiplayerProtocol.BYE).put("reason", "no answer"));
+                }
                 toRemove.add(p.id);
                 continue;
             }
@@ -1510,6 +1666,14 @@ public final class MultiplayerSession {
         for (String rid : toRemove) {
             removeHostPeerLocked(rid, "disconnected");
             rosterDirty = true;
+        }
+
+        // Retry deferred handshakes after all other peers' messages and disconnects have been processed.
+        for (PeerConn p : new ArrayList<PeerConn>(peers.values())) {
+            if (p.deferredHello == null || peers.get(p.id) != p) continue;
+            if (p.transport == null || !p.transport.isOpen()) continue;
+            MultiplayerMessage hello = p.deferredHello;
+            if (handleHostMessage(p, hello, now)) rosterDirty = true;
         }
 
         // Keep Host state & summary quality synced with active peers.
@@ -1664,6 +1828,14 @@ public final class MultiplayerSession {
         recomputeRegionsLocked(System.currentTimeMillis());
         if (regionSnapshot != null && pc.transport != null && pc.transport.isOpen()) {
             pc.transport.send(MultiplayerProtocol.regionTableMessage(regionSnapshot));
+        }
+        try {
+            MultiplayerMessage initialClock = OrbitAndClockSyncController.currentClockMessage(Global.getSector(), true);
+            if (initialClock != null && pc.transport != null && pc.transport.isOpen()) {
+                pc.transport.send(initialClock);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: could not send initial campaign clock to " + pc.id, e);
         }
         broadcastRosterLocked();
     }
@@ -1942,7 +2114,7 @@ public final class MultiplayerSession {
     void sendRiderRejoinCheckLocked() {
         riderRejoinStatus = new com.makethefuture.multiplayer.net.RiderProtocol.RememberedShipStatus();
         riderRejoinChoice = "";
-        if (isHostSide() || hostLink == null || !hostLink.isOpen()) return;
+        if (isHostSide() || isLocalSpectator() || hostLink == null || !hostLink.isOpen()) return;
         if (!com.makethefuture.multiplayer.net.RiderProtocol.CHOICE_RIDER.equalsIgnoreCase(MultiplayerConfig.get().guestStartChoice)) return;
         com.makethefuture.multiplayer.net.RiderProtocol.RiderRejoinCheck chk =
                 new com.makethefuture.multiplayer.net.RiderProtocol.RiderRejoinCheck();
@@ -1976,6 +2148,7 @@ public final class MultiplayerSession {
      * RIDER_REJOIN_CHOICE. ships is the imported save fleet text for "import", otherwise "".
      */
     public void sendRiderRejoinChoice(String choice, String ships) {
+        if (!isHostSide() && isLocalSpectator()) return;
         String c = com.makethefuture.multiplayer.net.RiderProtocol.normalizeRejoinChoice(choice);
         riderRejoinChoice = c;
         if (isHostSide() || !isLinked()) {
@@ -2066,7 +2239,16 @@ public final class MultiplayerSession {
             notice("Mod List Mismatch: Starsector versions differ (yours " + gameVer + ", " + peerName + "'s "
                     + h.gameVersion + ").", 2);
         }
-        modDiff = MultiplayerProtocol.compareMods(localModList(), h.mods, null);
+        Set<String> activeCosmetic = isHostSide()
+                ? MultiplayerProtocol.normalizeCosmeticMods(MultiplayerConfig.get().cosmeticMods)
+                : MultiplayerProtocol.normalizeCosmeticMods(h.cosmeticMods);
+        modDiff = MultiplayerProtocol.compareMods(localModList(), h.mods, activeCosmetic);
+        if (!isHostSide()) {
+            List<String> ex = MultiplayerProtocol.exemptedModDifferences(h.mods, localModList(), activeCosmetic);
+            guestCosmeticExemptions = ex.isEmpty()
+                    ? Collections.<String>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<String>(ex));
+        }
         if (modDiff.hasMismatch()) {
             if (!modDiff.missingHere.isEmpty())
                 notice("Mod List Mismatch: " + peerName + " has mods you don't: " + join(modDiff.missingHere), 2);
@@ -2144,6 +2326,7 @@ public final class MultiplayerSession {
     /** Broadcasts a message to all greeted peers on Host (excluding exceptPeerId), or sends to Host on Joiner. */
     synchronized void broadcast(MultiplayerMessage m, String exceptPeerId) {
         if (m == null) return;
+        if (SessionAuthorityPolicy.isSpectatorMutationBlocked(!isHostSide() && isLocalSpectator(), m.type)) return;
         CrashForensicsRecorder.get().recordPacket("OUT", isHostSide() ? "broadcast" : HOST_PEER_ID, m);
         if (isHostSide()) {
             for (PeerConn p : peers.values()) {
@@ -2160,6 +2343,7 @@ public final class MultiplayerSession {
     /** Sends a message to all connected peers (or to a specific target peer if "to" is set). */
     public synchronized void send(MultiplayerMessage m) {
         if (!isLinked() || m == null) return;
+        if (SessionAuthorityPolicy.isSpectatorMutationBlocked(!isHostSide() && isLocalSpectator(), m.type)) return;
         if (CombatProtocol.isCombatMessage(m.type)) {
             String fromVal = m.get("from", "");
             if (fromVal.isEmpty() || "local".equals(fromVal)) {
@@ -2177,6 +2361,7 @@ public final class MultiplayerSession {
     /** Sends a targeted message to one specific peer ID (Host routes directly; Joiner tags "to" for Host relay). */
     public synchronized void sendTo(String targetPeerId, MultiplayerMessage m) {
         if (!isLinked() || m == null) return;
+        if (SessionAuthorityPolicy.isSpectatorMutationBlocked(!isHostSide() && isLocalSpectator(), m.type)) return;
         if (targetPeerId == null || targetPeerId.isEmpty()) {
             broadcast(m, null);
             return;
@@ -2261,6 +2446,7 @@ public final class MultiplayerSession {
         worldAuthorityName = "";
         hostBlocking = false;
         regionModel.reset();
+        lastAuthorityHoldLog.clear();
         regionSnapshot = null;
         lastRegionTableKey = "";
         lastRegionAuthKey = "";
@@ -2368,7 +2554,10 @@ public final class MultiplayerSession {
         h.lootSplit = cfg.hostLootSplit;
         h.lobbyName = cfg.lobbyName == null ? "" : cfg.lobbyName.trim();
         h.nodeId = MultiplayerHelperClient.getLocalNodeId();
-        if (isHostSide()) h.sessionId = hostSessionId;
+        if (isHostSide()) {
+            h.sessionId = hostSessionId;
+            h.cosmeticMods = MultiplayerProtocol.normalizeCosmeticMods(cfg.cosmeticMods);
+        }
         if (!isHostSide() && com.makethefuture.multiplayer.net.RiderProtocol.isSpectatorMode(cfg.guestStartChoice)) {
             h.spectator = true;
             h.riderOf = "";
@@ -2433,6 +2622,7 @@ public final class MultiplayerSession {
     }
 
     synchronized void shutdownAll(String byeReason) {
+        guestCosmeticExemptions = Collections.emptyList();
         ControllerLifecycle.onSessionDisconnect();
         if (state == State.LINKED) linkEndSerial++;
         tradeQueue.clear();
@@ -2615,10 +2805,10 @@ public final class MultiplayerSession {
         if (next == null) return false;
         boolean changed = false;
         try {
-            if (prev != null && prev.clockAuthorityPeerId != null
-                    && !prev.clockAuthorityPeerId.equals(next.clockAuthorityPeerId)) {
-                log.info(formatAuthorityHandoff("world", "clock", worldAuthSerial,
-                        prev.clockAuthorityPeerId, next.clockAuthorityPeerId));
+            if (prev != null && prev.worldAuthorityPeerId != null
+                    && !prev.worldAuthorityPeerId.equals(next.worldAuthorityPeerId)) {
+                log.info(formatAuthorityHandoff("world", "world", worldAuthSerial,
+                        prev.worldAuthorityPeerId, next.worldAuthorityPeerId));
                 changed = true;
             }
             for (Map.Entry<String, RegionAuthorityModel.RegionState> e : next.regions.entrySet()) {

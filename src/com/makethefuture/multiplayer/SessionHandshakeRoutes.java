@@ -25,6 +25,7 @@ final class SessionHandshakeRoutes {
     /** Handles Host-side handshake/keepalive/disconnect messages. Returns true if roster changed. */
     boolean handleHost(MultiplayerSession.PeerConn from, MultiplayerMessage m, String type, long now) {
         if (MultiplayerProtocol.HELLO.equals(type)) {
+            if (from.deferredHello != null && from.deferredHello != m) return false;
             MultiplayerProtocol.Hello h = MultiplayerProtocol.Hello.fromMessage(m);
             boolean hasProfile = m.get("portraitPath") != null || m.get("displayName") != null;
             PlayerProfileConfig.Profile incomingProfile = null;
@@ -47,18 +48,33 @@ final class SessionHandshakeRoutes {
             }
             String localGameVer = MultiplayerSession.localGameVersion();
             List<String> localMods = MultiplayerSession.localModList();
+            // Only the Host's cosmeticMods list counts; anything sent by the Guest is ignored.
+            java.util.Set<String> hostCosmetic = MultiplayerProtocol.normalizeCosmeticMods(MultiplayerConfig.get().cosmeticMods);
             if (!MultiplayerProtocol.isStrictModListMatch(localGameVer, MultiplayerModPlugin.MOD_VERSION, localMods,
-                    h.gameVersion, h.modVersion, h.mods)) {
-                from.transport.send(new MultiplayerMessage(MultiplayerProtocol.REJECT)
+                    h.gameVersion, h.modVersion, h.mods, hostCosmetic)) {
+                MultiplayerMessage rej = new MultiplayerMessage(MultiplayerProtocol.REJECT)
                         .put("reason", MultiplayerProtocol.REJECT_MOD_MISMATCH)
                         .put("hostName", MultiplayerSession.localPlayerDisplayName())
                         .put("hostGameVer", localGameVer)
                         .put("hostModVer", MultiplayerModPlugin.MOD_VERSION)
-                        .put("hostMods", MultiplayerProtocol.joinMods(localMods)));
+                        .put("hostMods", MultiplayerProtocol.joinMods(localMods));
+                if (!hostCosmetic.isEmpty()) {
+                    rej.put("hostCosmeticMods", MultiplayerProtocol.joinCosmeticMods(hostCosmetic));
+                }
+                from.transport.send(rej);
                 session.notice("Rejected " + (h.callsign == null || h.callsign.isEmpty() ? "player" : h.callsign)
                         + ": mod list does not match Host.", 2);
                 session.removeHostPeerLocked(from.id, null);
                 return false;
+            }
+            List<String> exempted = MultiplayerProtocol.exemptedModDifferences(localMods, h.mods, hostCosmetic);
+            from.cosmeticExemptions = exempted.isEmpty()
+                    ? java.util.Collections.<String>emptyList()
+                    : java.util.Collections.unmodifiableList(new ArrayList<String>(exempted));
+            if (!exempted.isEmpty()) {
+                String whoLabel = (h.callsign == null || h.callsign.isEmpty()) ? "player" : h.callsign;
+                MultiplayerSession.log.info("Multiplayer: accepted " + whoLabel
+                        + " with host cosmeticMods exemptions: " + exempted);
             }
             if (session.isBlockedIdentityLocked(h.nodeId, h.callsign)) {
                 from.transport.send(new MultiplayerMessage(MultiplayerProtocol.REJECT)
@@ -80,9 +96,10 @@ final class SessionHandshakeRoutes {
                         && !incomingName.isEmpty() && incomingName.equalsIgnoreCase(existing.displayName());
                 if (existingOpen) {
                     if (sameNode) {
+                        if (deferHello(from, m, now)) return false;
+                        from.deferredHello = null;
                         MultiplayerSession.log.warn("Multiplayer: rejected HELLO claiming active peer's nodeId (" + existing.id + ")");
-                        from.transport.send(new MultiplayerMessage(MultiplayerProtocol.REJECT)
-                                .put("reason", "duplicate active session"));
+                        from.transport.send(new MultiplayerMessage(MultiplayerProtocol.REJECT).put("reason", "duplicate active session"));
                         session.removeHostPeerLocked(from.id, null);
                         return false;
                     }
@@ -104,6 +121,27 @@ final class SessionHandshakeRoutes {
                 MultiplayerSession.log.info("Multiplayer: seamless reconnect — replacing stale peer slot " + staleId + " for " + incomingName);
                 session.removeHostPeerLocked(staleId, null);
             }
+            if (session.server != null && !from.greeted) {
+                int occupied = 0;
+                for (MultiplayerSession.PeerConn existing : new ArrayList<MultiplayerSession.PeerConn>(session.peers.values())) {
+                    if (existing == from || !existing.greeted) continue;
+                    if (existing.transport != null && existing.transport.isOpen()) {
+                        occupied++;
+                    } else {
+                        session.removeHostPeerLocked(existing.id, "disconnected");
+                    }
+                }
+                if (occupied >= session.server.getMaxPeers()) {
+                    if (deferHello(from, m, now)) return false;
+                    from.deferredHello = null;
+                    from.transport.send(new MultiplayerMessage(MultiplayerProtocol.REJECT).put("reason", "full"));
+                    session.notice("Another player tried to join, but this Multiplayer game is full.", 2);
+                    session.removeHostPeerLocked(from.id, null);
+                    return false;
+                }
+            }
+            from.deferredHello = null;
+            from.overflowHandshake = false;
             from.nodeId = incomingNid;
             from.hello = h;
             from.portraitPath = incomingProfile == null ? "" : incomingProfile.portraitPath;
@@ -139,6 +177,16 @@ final class SessionHandshakeRoutes {
             return true;
         }
         return false;
+    }
+
+    private boolean deferHello(MultiplayerSession.PeerConn from, MultiplayerMessage m, long now) {
+        if (from.greeted) return false;
+        if (from.deferredHello == null) {
+            from.deferredHello = m;
+            from.deferredHelloSinceMs = now;
+            return true;
+        }
+        return now - from.deferredHelloSinceMs < MultiplayerSession.RECONNECT_GRACE_MS;
     }
 
     /** Handles Joiner-side handshake/keepalive/kick/disconnect messages. Returns true if handled. */
@@ -208,11 +256,13 @@ final class SessionHandshakeRoutes {
                 String hostGameVer = m.get("hostGameVer", "");
                 String hostModVer = m.get("hostModVer", "");
                 List<String> hostMods = MultiplayerProtocol.splitMods(m.get("hostMods", ""));
+                java.util.Set<String> hostCosmetic = MultiplayerProtocol.splitCosmeticMods(m.get("hostCosmeticMods", ""));
                 List<String> clientMods = MultiplayerSession.localModList();
                 session.lastModMismatchReport = new MultiplayerSession.ModMismatchReport(
                         hostName, hostGameVer, MultiplayerSession.localGameVersion(),
                         hostModVer, MultiplayerModPlugin.MOD_VERSION,
-                        MultiplayerProtocol.buildAlphabeticalModComparison(hostMods, clientMods));
+                        MultiplayerProtocol.buildAlphabeticalModComparison(hostMods, clientMods, hostCosmetic),
+                        hostCosmetic);
                 session.pendingModMismatchReport = session.lastModMismatchReport;
                 session.notice("Connection rejected: your enabled mods do not match " + hostName + ".", 2);
                 session.shutdownAll(null);
@@ -257,9 +307,7 @@ final class SessionHandshakeRoutes {
             boolean blocked = m.getBool("block", false);
             String reason = MultiplayerSession.sanitizeUntrustedLabel(m.get("reason", ""), 256, "");
             if (reason.isEmpty()) {
-                reason = blocked
-                        ? ("You were removed from the game by " + by + " and blocked from rejoining this session.")
-                        : ("You were removed from the game by " + by + ".");
+                reason = MultiplayerSession.formatKickNotification(by, blocked, "");
             }
             session.lastKickMessage = reason;
             session.lastRejectReason = blocked ? MultiplayerProtocol.REJECT_BLOCKED : "kicked";

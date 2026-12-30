@@ -125,7 +125,8 @@ public class CombatLockdownPlugin extends BaseEveryFrameCombatPlugin {
                             boolean repeat = e.isRepeat();
                             e.consume();
                             // 1.1.0 Time-Control Matrix: co-op combat pauses for anyone; PvP needs everyone.
-                            if (!repeat) {
+                            // Read-only spectators never request shared combat pauses.
+                            if (!repeat && !LiveCombatController.get().isLocalSpectatorObserver()) {
                                 CombatPauseController.get().onSpacePressed(session, LiveCombatController.get(),
                                         System.currentTimeMillis());
                             }
@@ -196,6 +197,11 @@ public class CombatLockdownPlugin extends BaseEveryFrameCombatPlugin {
                 // battle ends (e.g. while this player is still on the deployment screen).
                 SectorAPI combatSector = Global.getSector();
                 try {
+                    OrbitAndClockSyncController.get().advanceDuringCombat(combatSector, session);
+                } catch (RuntimeException e) {
+                    Global.getLogger(CombatLockdownPlugin.class).warn("Multiplayer: clock sync error during combat", e);
+                }
+                try {
                     FactionRepSyncController.get().advance();
                     MarketEconomySyncController.get().advance(amount, session);
                     WorldProgressSyncController.get().advance(amount, session);
@@ -235,9 +241,12 @@ public class CombatLockdownPlugin extends BaseEveryFrameCombatPlugin {
                 return;
             }
 
+            boolean spectator = lc.isLocalSpectatorObserver();
             if (!toldPlayer) {
                 toldPlayer = true;
-                engine.getCombatUI().addMessage(0, "Multiplayer: Live multiplayer battle active (hold Shift together to speed up).");
+                if (!spectator) {
+                    engine.getCombatUI().addMessage(0, "Multiplayer: Live multiplayer battle active (hold Shift together to speed up).");
+                }
             }
 
             boolean sharedCombatPaused = CombatPauseController.get().advance(session, lc, now);
@@ -259,12 +268,14 @@ public class CombatLockdownPlugin extends BaseEveryFrameCombatPlugin {
                 }
             }
 
-            // Item 10: Multi-player combat unanimous speed-up consensus
+            // Item 10: Multi-player combat unanimous speed-up consensus (read-only spectators never vote)
             boolean shiftDown = false;
-            try {
-                shiftDown = !MultiplayerChatUI.isOpen() && !isShowingDeploymentDialog()
-                        && (Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT));
-            } catch (Throwable ignored) {}
+            if (!spectator) {
+                try {
+                    shiftDown = !MultiplayerChatUI.isOpen() && !isShowingDeploymentDialog()
+                            && (Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT));
+                } catch (Throwable ignored) {} // PARITY-SIGNED-OFF: 2026-12-30 shift-key poll is best-effort; a keyboard read failure leaves the speed vote off for that frame // THROWABLE-EXEMPT: shift-key polling must not abort the combat frame if keyboard state cannot be read
+            }
             lc.setLocalCombatSpeedVote(shiftDown);
 
             // 1.1.0: combat speed-up is disabled in PvP (real or simulated).
@@ -283,7 +294,7 @@ public class CombatLockdownPlugin extends BaseEveryFrameCombatPlugin {
                 lastCombatSpeedActive = false;
                 lockSpeed();
                 String requester = lc.firstRemoteCombatSpeedVoterName();
-                if (!requester.isEmpty() && !shiftDown && now - lastSpeedNoticeMs >= 4000L) {
+                if (!spectator && !requester.isEmpty() && !shiftDown && now - lastSpeedNoticeMs >= 4000L) {
                     lastSpeedNoticeMs = now;
                     try {
                         engine.getCombatUI().addMessage(0, "Multiplayer: " + requester + " wants to speed up — hold Shift to speed up together.");

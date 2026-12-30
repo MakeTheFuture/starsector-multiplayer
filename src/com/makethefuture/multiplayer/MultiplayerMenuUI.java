@@ -82,7 +82,7 @@ public final class MultiplayerMenuUI {
     private static final int SUB_NOTICE = 5;
 
     public static final String OFFLINE_NOTE =
-            "Start Multiplayer Helper (start-multiplayer-helper.bat in mods/Multiplayer/helper/windows, or start-multiplayer-helper.sh in mods/Multiplayer/helper/linux) to host or join online.";
+            "Start Multiplayer Helper (start-helper-1.bat in mods/Multiplayer/helper/windows, or start-helper-1.sh in mods/Multiplayer/helper/linux) to host or join online.";
     static final String OFFLINE_HOST_NOTE = OFFLINE_NOTE;
     public static final String SAVE_READY = "Save ready! Click Back to Main Menu, then click Load Game (or Continue) to enter your game.";
     public static final String COPIED = "Copied to clipboard!";
@@ -221,6 +221,8 @@ public final class MultiplayerMenuUI {
     private String lastOwnFleetChoice = "clone";
     private String joinImportSave = "";
     private String joinStarterPreset = "";
+    private com.fs.starfarer.api.ui.ScrollPanelAPI startingFleetScroller;
+    private String startingFleetScrollMode = "";
     private String joinRiderShipPref = "";
     private String joinNote = "";
     private boolean joinNoteError = false;
@@ -261,7 +263,7 @@ public final class MultiplayerMenuUI {
     // In-session state
     private String kickTargetPeerId = "";
     private String kickTargetName = "";
-    private boolean kickBlockRejoin = true;
+    private boolean kickBlockRejoin = false;
     private String kickReason = "";
     private boolean confirmLeave = false;
     private boolean confirmReturnTitle = false;
@@ -549,6 +551,8 @@ public final class MultiplayerMenuUI {
         overlay = null;
         menuOpenFlag = false;
         inSessionMode = false;
+        startingFleetScroller = null;
+        startingFleetScrollMode = "";
         clearFields();
     }
 
@@ -634,7 +638,7 @@ public final class MultiplayerMenuUI {
         helperPortText = null;
         kickTargetPeerId = "";
         kickTargetName = "";
-        kickBlockRejoin = true;
+        kickBlockRejoin = false;
         kickReason = "";
         confirmLeave = false;
         confirmReturnTitle = false;
@@ -651,6 +655,7 @@ public final class MultiplayerMenuUI {
         fadeAlpha = 0f;
         closingFade = false;
 
+        MultiplayerHelperClient.setDefaultPortFromConfig(MultiplayerConfig.get().helperPort);
         helper = MultiplayerHelperClient.session();
         if (helper != null) helper.refresh();
         sinceRefresh = 0f;
@@ -661,6 +666,8 @@ public final class MultiplayerMenuUI {
         if (backdrop != null) attachedTo.removeComponent(backdrop);
         if (overlay != null) attachedTo.removeComponent(overlay);
 
+        startingFleetScroller = null;
+        startingFleetScrollMode = "";
         SettingsAPI s = Global.getSettings();
         curW = panelW();
         curH = panelH();
@@ -685,6 +692,8 @@ public final class MultiplayerMenuUI {
         }
         overlay = null;
         backdrop = null;
+        startingFleetScroller = null;
+        startingFleetScrollMode = "";
         menuOpenFlag = false;
         inSessionMode = false;
         closingFade = false;
@@ -694,6 +703,10 @@ public final class MultiplayerMenuUI {
 
     private void buildOverlayContents() {
         if (overlay == null) return;
+        // Capture before removing the old list: rebuilding replaces its native scroller.
+        String previousStartingFleetMode = startingFleetScrollMode;
+        boolean hadStartingFleetScroller = startingFleetScroller != null;
+        float previousStartingFleetY = hadStartingFleetScroller ? startingFleetScroller.getYOffset() : 0f;
         MultiplayerMenuShared.activeButtonSink = new MultiplayerMenuShared.ButtonSink() {
             @Override public void onButton(Object buttonId) {
                 if (overlay == null) return;
@@ -707,7 +720,12 @@ public final class MultiplayerMenuUI {
         for (UIComponentAPI c : new ArrayList<UIComponentAPI>(overlay.getChildrenCopy2())) {
             overlay.removeComponent(c);
         }
+        // Keep whatever the player typed: a background rebuild must not wipe in-progress fields.
+        // Button handlers capture (and drop) the old fields first, so intentional clears still apply.
+        captureFields();
         clearFields();
+        startingFleetScroller = null;
+        startingFleetScrollMode = "";
 
         if (!inSessionMode && tab != TAB_PROFILE) {
             int activePort = MultiplayerHelperClient.activePort();
@@ -828,8 +846,9 @@ public final class MultiplayerMenuUI {
         } else if (subView == SUB_CHOOSE_PLAY_MODE) {
             MultiplayerHelperClient.Lobby sel = findSelectedLobby(snap);
             String rName = sel != null ? lobbyDisplayName(sel) : clean(joinCode).trim();
-            MultiplayerJoinView.buildChoosePlayMode(body, bodyW, bodyH, rName, joinFleetChoice, joinImportSave, saves,
+            startingFleetScroller = MultiplayerJoinView.buildChoosePlayMode(body, bodyW, bodyH, rName, joinFleetChoice, joinImportSave, saves,
                     joinStarterPreset, StarterShipCatalog.discoverOrFallback());
+            if (startingFleetScroller != null) startingFleetScrollMode = joinFleetChoice;
         } else if (subView == SUB_COMPARE_MODS) {
             MultiplayerJoinView.buildCompareMods(body, bodyW, bodyH, findSelectedLobby(snap), lastMismatchReport);
         } else if (subView == SUB_DOWNLOAD) {
@@ -871,6 +890,12 @@ public final class MultiplayerMenuUI {
 
         // 4. Fixed bottom footer: Back/Close + Connection Settings on left, single primary action on right
         buildFooter(snap, on);
+
+        // Keep the same Starting Fleet list anchored across selection and background refreshes.
+        if (hadStartingFleetScroller && startingFleetScroller != null
+                && previousStartingFleetMode.equals(startingFleetScrollMode)) {
+            startingFleetScroller.setYOffset(previousStartingFleetY);
+        }
     }
 
     private static void placeHeaderLabel(LabelAPI label, float x) {
@@ -1152,6 +1177,7 @@ public final class MultiplayerMenuUI {
             log.info("Multiplayer " + MultiplayerModPlugin.MOD_VERSION + ": Compare Mods opened, compatibility="
                     + MultiplayerMenuShared.modMatchState(compared) + ", hostModList="
                     + (MultiplayerMenuShared.hasHostModList(compared) ? "available" : "unavailable"));
+            lastMismatchReport = null;
             subView = SUB_COMPARE_MODS;
             buildOverlayContents();
             return;
@@ -1332,7 +1358,7 @@ public final class MultiplayerMenuUI {
         if (id.startsWith(MultiplayerInSessionView.KICK_ASK_PREFIX)) {
             kickTargetPeerId = id.substring(MultiplayerInSessionView.KICK_ASK_PREFIX.length());
             kickTargetName = MultiplayerSession.get().displayNameForPeer(kickTargetPeerId);
-            kickBlockRejoin = true;
+            kickBlockRejoin = false;
             kickReason = "";
             buildOverlayContents();
             return;
@@ -1348,6 +1374,7 @@ public final class MultiplayerMenuUI {
             }
             kickTargetPeerId = "";
             kickTargetName = "";
+            kickBlockRejoin = false;
             kickReason = "";
             buildOverlayContents();
             return;
@@ -1480,6 +1507,7 @@ public final class MultiplayerMenuUI {
                     "import".equals(joinFleetChoice) ? joinImportSave : "",
                     rider ? joinRiderShipPref : "",
                     "fresh".equals(joinFleetChoice) ? joinStarterPreset : "");
+            MultiplayerConfig.persistGuestStartChoice();
             MultiplayerHelperClient.Lobby sel = findSelectedLobby(helper.snapshot());
             String rName = sel != null ? lobbyDisplayName(sel) : code;
             if (sel != null) {
@@ -1607,9 +1635,9 @@ public final class MultiplayerMenuUI {
                 int port = r.localGamePort > 0 ? r.localGamePort : MultiplayerConfig.get().port;
                 MultiplayerConfig.saveMenuSettings(MultiplayerConfig.ROLE_OFFICER, "127.0.0.1", port, clean(joinPassword));
                 MultiplayerConfig.pinWindowConnection(MultiplayerConfig.ROLE_OFFICER, "127.0.0.1", port, clean(joinPassword));
-                MultiplayerSession.get().onMenuSettingsSaved();
+                MultiplayerSession.get().onLobbyJoin();
                 if (Global.getCurrentState() == GameState.TITLE) {
-                    if (!saveExistsNow(r.saveName)) {
+                    if (!saveExistsNow(r.saveName, true)) {
                         joinedReady = false;
                         noticeTitle = "Save Not Found";
                         noticeMessage = MISSING_SAVE_NOTE;
@@ -1622,6 +1650,18 @@ public final class MultiplayerMenuUI {
                 joinedReady = false;
                 String err = r.error == null || r.error.isEmpty() ? "Could not join that game." : r.error;
                 if (snap.status != null && "mod_mismatch".equals(snap.status.state)) {
+                    if (snap.status.hostMods != null && !snap.status.hostMods.isEmpty()) {
+                        MultiplayerHelperClient.Lobby sel = findSelectedLobby(snap);
+                        String hostName = sel != null && !sel.hostName.isEmpty() ? sel.hostName : "Host";
+                        java.util.List<String> clientMods = snap.status.clientMods != null && !snap.status.clientMods.isEmpty()
+                                ? snap.status.clientMods : MultiplayerSession.localModList();
+                        lastMismatchReport = new MultiplayerSession.ModMismatchReport(
+                                hostName, snap.status.hostGameVersion, snap.status.clientGameVersion,
+                                snap.status.hostModVersion, snap.status.clientModVersion,
+                                com.makethefuture.multiplayer.net.MultiplayerProtocol.buildAlphabeticalModComparison(
+                                        snap.status.hostMods, clientMods, snap.status.hostCosmeticMods),
+                                snap.status.hostCosmeticMods);
+                    }
                     subView = SUB_COMPARE_MODS;
                 } else {
                     noticeTitle = "Could Not Join";
@@ -1652,8 +1692,9 @@ public final class MultiplayerMenuUI {
                     pendingHostNewGame = false;
                     pendingHostSaveName = "";
                     HostNewGameFlow.beginHeldNewGame();
+                    UIPanelAPI targetPanel = attachedTo;
                     finishCloseOverlay();
-                    if (!DirectSaveLoader.triggerVanillaNewGame(attachedTo)) {
+                    if (!DirectSaveLoader.triggerVanillaNewGame(targetPanel)) {
                         HostNewGameFlow.setHostingRoom(false);
                         if (helper != null) helper.hostStop();
                         HostNewGameFlow.machine().reset();
@@ -1720,13 +1761,20 @@ public final class MultiplayerMenuUI {
     }
 
     private boolean saveExistsNow(String saveName) {
+        return saveExistsNow(saveName, false);
+    }
+
+    private boolean saveExistsNow(String saveName, boolean joinedHostSave) {
         if (saveName == null || saveName.trim().isEmpty()) return false;
         if (helper == null) return true;
         boolean[] fresh = new boolean[1];
-        List<MultiplayerHelperClient.Save> live = helper.refreshSavesNow(fresh);
+        List<MultiplayerHelperClient.Save> live = joinedHostSave
+                ? helper.savesForJoinVerification(fresh) : helper.refreshSavesNow(fresh);
         if (!fresh[0]) return true;
         for (MultiplayerHelperClient.Save s : live) {
-            if (saveName.equals(s.name)) return true;
+            if (saveName.equals(s.name)) {
+                return !joinedHostSave || s.valid || !(s.temporaryHostSave || s.name.startsWith("mp_join_"));
+            }
         }
         return false;
     }
@@ -1821,12 +1869,18 @@ public final class MultiplayerMenuUI {
                 if (snap.version != shownVersion) {
                     String sig = listSignature(snap);
                     if (snap.checked != shownChecked || snap.online != shownOnline || !sig.equals(shownListSig)) {
-                        shownChecked = snap.checked;
-                        shownOnline = snap.online;
-                        shownListSig = sig;
-                        rebuild = true;
+                        if (deferLobbyListRebuild()) {
+                            // Leave shown* untouched so the rebuild runs once typing/sub-view/Profile ends.
+                        } else {
+                            shownChecked = snap.checked;
+                            shownOnline = snap.online;
+                            shownListSig = sig;
+                            rebuild = true;
+                            shownVersion = snap.version;
+                        }
+                    } else {
+                        shownVersion = snap.version;
                     }
-                    shownVersion = snap.version;
                 }
                 if (copySerial != copySeen) {
                     copySeen = copySerial;
@@ -1861,6 +1915,20 @@ public final class MultiplayerMenuUI {
         }
     }
 
+    /** True while a lobby-list refresh would rebuild the overlay under the player's typing or another view. */
+    private boolean deferLobbyListRebuild() {
+        if (tab == TAB_PROFILE || subView != SUB_NONE) return true;
+        TextFieldAPI[] fields = { searchField, joinCodeField, joinPasswordField, roomNameField, hostPasswordField,
+                playerNameField, kickReasonField, hostField, portField, lanPasswordField, helperPortField };
+        for (TextFieldAPI f : fields) {
+            if (f == null) continue;
+            try {
+                if (f.hasFocus()) return true;
+            } catch (RuntimeException ignored) {}
+        }
+        return false;
+    }
+
     private static String listSignature(MultiplayerHelperClient.Snapshot snap) {
         if (snap == null) return "";
         StringBuilder sb = new StringBuilder();
@@ -1870,7 +1938,11 @@ public final class MultiplayerMenuUI {
         }
         if (snap.lobbies != null) {
             for (MultiplayerHelperClient.Lobby l : snap.lobbies) {
-                sb.append(l.roomCode).append(',').append(l.playerCount).append(',').append(l.pingMs).append(';');
+                // Raw pingMs is deliberately excluded: 1 ms jitter must not rebuild the overlay.
+                // The displayed Ping column still has to refresh, so the signature tracks ping in
+                // 10 ms steps (and whether it is known yet), which ignores 1 ms jitter.
+                sb.append(l.roomCode).append(',').append(l.playerCount).append(',')
+                  .append(l.pingMs < 0 ? "unknown" : Integer.toString(l.pingMs / LOBBY_PING_SIG_STEP_MS)).append(';');
             }
         }
         if (snap.saves != null) sb.append("saves=").append(snap.saves.size());
@@ -1891,7 +1963,64 @@ public final class MultiplayerMenuUI {
         try { scale = Global.getSettings().getScreenScaleMult(); } catch (RuntimeException e) { log.warn("Multiplayer: could not read UI scale for debug bundle", e); }
         sb.append("UI scale: ").append(Math.round(scale * 100f)).append('%').append('\n');
         sb.append("Play mode: ").append(debugBundlePlayMode()).append('\n');
+        sb.append(formatCosmeticModsSummary(debugBundleHostCosmeticMods(), debugBundleCosmeticExemptions()));
         return sb.toString();
+    }
+
+    /** Pure formatter for the Host cosmeticMods list and active exemptions in debug bundle summaries. */
+    public static String formatCosmeticModsSummary(java.util.Collection<String> hostCosmeticMods,
+                                                   java.util.Collection<String> exemptionsUsed) {
+        java.util.Set<String> allowed = com.makethefuture.multiplayer.net.MultiplayerProtocol.normalizeCosmeticMods(hostCosmeticMods);
+        StringBuilder sb = new StringBuilder();
+        sb.append("Host cosmeticMods: ");
+        if (allowed.isEmpty()) {
+            sb.append("none");
+        } else {
+            boolean first = true;
+            for (String id : allowed) {
+                if (!first) sb.append(", ");
+                sb.append(id);
+                first = false;
+            }
+        }
+        sb.append('\n');
+        sb.append("Cosmetic mod exemptions in use: ");
+        if (exemptionsUsed == null || exemptionsUsed.isEmpty()) {
+            sb.append("none");
+        } else {
+            boolean first = true;
+            for (String ex : exemptionsUsed) {
+                if (ex == null || ex.trim().isEmpty()) continue;
+                if (!first) sb.append("; ");
+                sb.append(ex.trim());
+                first = false;
+            }
+            if (first) sb.append("none");
+        }
+        sb.append('\n');
+        return sb.toString();
+    }
+
+    private static java.util.Set<String> debugBundleHostCosmeticMods() {
+        try {
+            MultiplayerSession session = MultiplayerSession.get();
+            if (session == null) return java.util.Collections.emptySet();
+            return session.getDebugHostCosmeticMods();
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: could not read host cosmeticMods for debug bundle", e);
+            return java.util.Collections.emptySet();
+        }
+    }
+
+    private static java.util.List<String> debugBundleCosmeticExemptions() {
+        try {
+            MultiplayerSession session = MultiplayerSession.get();
+            if (session == null) return java.util.Collections.emptyList();
+            return session.getDebugCosmeticExemptionsUsed();
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: could not read cosmetic mod exemptions for debug bundle", e);
+            return java.util.Collections.emptyList();
+        }
     }
 
     static String debugBundlePlayMode() {
@@ -1966,7 +2095,7 @@ public final class MultiplayerMenuUI {
     public static boolean isSelectableSave(MultiplayerHelperClient.Save s) {
         if (s == null || !s.valid || s.name == null) return false;
         String n = s.name.trim();
-        return !n.isEmpty() && !n.startsWith("mp_join_");
+        return !n.isEmpty() && !n.startsWith("mp_join_") && !s.temporaryHostSave;
     }
 
     public static String defaultHostSave(List<MultiplayerHelperClient.Save> saves) {
@@ -1997,6 +2126,9 @@ public final class MultiplayerMenuUI {
             return "c+" + cal.get(java.util.Calendar.YEAR);
         } catch (RuntimeException e) { return "--"; }
     }
+
+    /** Ping step (ms) tracked by the lobby-list rebuild signature; keeps 1 ms jitter from rebuilding. */
+    static final int LOBBY_PING_SIG_STEP_MS = 10;
 
     static String lobbyPingText(MultiplayerHelperClient.Lobby l) {
         if (l == null || l.pingMs < 0) return "--";

@@ -180,7 +180,14 @@ public final class SharedRadarController {
         }
     }
 
+    /** Pure: read-only Spectators receive shared radar but never send RADAR_CONTACTS to Host. */
+    public static boolean shouldSendLocalSightings(MultiplayerSession session) {
+        return session != null && session.isLinked()
+                && SessionAuthorityPolicy.canLocalPlayerMutateWorld(true, session.isLocalSpectator());
+    }
+
     private void sendLocalSightings(SectorAPI sector, MultiplayerSession session, long now) {
+        if (!shouldSendLocalSightings(session)) return;
         CampaignFleetAPI pf = sector.getPlayerFleet();
         LocationAPI loc = pf.getContainingLocation();
         if (loc == null) return;

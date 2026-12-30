@@ -106,6 +106,11 @@ public final class NativeTradeSession {
     private static Bundle pendingCommitPartnerOffer = new Bundle();
     private static String lastSummarySig = "";
     private static boolean tradeUiOpen = false;
+    private static boolean pendingRestore = false;
+    private static CampaignFleetAPI pendingRestoreFleet = null;
+    private static CargoAPI pendingRestoreSubCargo = null;
+    private static long lastRestoreAttemptMs = 0L;
+    private static boolean openTradeTickFailed = false;
     private static Bundle lastStagedOffer = new Bundle();
 
     // Cached MethodHandles for sandbox-safe live redraw of Starsector's Cargo & Fleet grids
@@ -306,16 +311,26 @@ public final class NativeTradeSession {
         try {
             if (pf != null && subCargo != null) {
                 restoreLocalInventoryToBaseline(pf, subCargo);
+            } else if (pf == null && tradeUiOpen) {
+                throw new IllegalStateException("Player fleet unavailable while restoring trade");
             }
         } catch (RuntimeException e) {
-            log.warn("Multiplayer: error restoring trade baseline", e);
+            pendingRestore = true;
+            pendingRestoreFleet = pf;
+            pendingRestoreSubCargo = subCargo;
+            lastRestoreAttemptMs = System.currentTimeMillis();
+            log.warn("Multiplayer: error restoring trade baseline; baseline retained | error=" + e);
         } finally {
             cleanupAllLeaks(sector);
             tradeUiOpen = false;
             mutualCommitClosing = false;
             activeSubCargo = null;
             lastSummarySig = "";
-            clearSessionBaselines();
+            if (!pendingRestore) clearSessionBaselines();
+        }
+        if (pendingRestore && doCommit) {
+            doCommit = false;
+            log.warn("Multiplayer: trade commit cancelled because local inventory could not be restored");
         }
         lastStagedOffer = finalMyGive;
         try {
@@ -361,6 +376,13 @@ public final class NativeTradeSession {
      */
     public static void tickOpenTrade(SectorAPI sector) {
         if (!tradeUiOpen) {
+            if (pendingRestore) {
+                long now = System.currentTimeMillis();
+                if (now - lastRestoreAttemptMs >= 1000L || now < lastRestoreAttemptMs) {
+                    lastRestoreAttemptMs = now;
+                    retryPendingRestore(sector);
+                }
+            }
             return;
         }
         if (sector == null || activeSubCargo == null || sector.getPlayerFleet() == null) {
@@ -469,7 +491,26 @@ public final class NativeTradeSession {
                 finalizeActiveTrade(true, pendingCommitLiveId, pendingCommitMyOffer, pendingCommitPartnerOffer);
                 dismissActiveTradeWindow();
             }
-        } catch (RuntimeException ignored) {}
+        } catch (RuntimeException e) {
+            if (!openTradeTickFailed) {
+                openTradeTickFailed = true;
+                log.warn("Multiplayer: open trade update failed; cancelling trade and restoring inventory | error=" + e);
+            }
+            try {
+                if (!sessionFinalized) {
+                    finalizeActiveTrade(false, "", null, null);
+                } else {
+                    cleanupAllLeaks(sector);
+                }
+            } catch (RuntimeException cleanupError) {
+                log.warn("Multiplayer: cancelling trade after update failure also failed | error=" + cleanupError);
+            }
+            try {
+                dismissActiveTradeWindow();
+            } catch (RuntimeException dismissError) {
+                log.warn("Multiplayer: could not close trade window after update failure | error=" + dismissError);
+            }
+        }
     }
 
     /**
@@ -491,7 +532,12 @@ public final class NativeTradeSession {
 
         // Always strip any stray cash or temp market before starting.
         cleanupAllLeaks(sector);
+        if (pendingRestore) {
+            log.warn("Multiplayer: new trade blocked until the previous trade inventory is restored");
+            return false;
+        }
         clearSessionBaselines();
+        openTradeTickFailed = false;
 
         final CampaignFleetAPI pf = sector.getPlayerFleet();
         final CargoAPI playerCargo = pf.getCargo();
@@ -862,24 +908,44 @@ public final class NativeTradeSession {
 
     /** Restores local player's cargo and fleet to their exact pre-trade baseline (used on cancel, disconnect, and right before atomic commit). */
     private static void restoreLocalInventoryToBaseline(CampaignFleetAPI pf, CargoAPI subCargo) {
-        if (pf == null || pf.getCargo() == null) return;
+        if (pf == null || pf.getCargo() == null) {
+            throw new IllegalStateException("Player cargo unavailable while restoring trade inventory");
+        }
         CargoAPI playerCargo = pf.getCargo();
+        List<RuntimeException> failures = new ArrayList<RuntimeException>();
 
         // 1. Strip all draggable Cash
-        setCashQtyExact(playerCargo, 0.0);
-        if (subCargo != null) setCashQtyExact(subCargo, 0.0);
+        try { setCashQtyExact(playerCargo, 0.0); } catch (RuntimeException e) { failures.add(e); }
+        if (subCargo != null) {
+            try { setCashQtyExact(subCargo, 0.0); } catch (RuntimeException e) { failures.add(e); }
+        }
 
         // 2. Restore every non-cash cargo item to exact pre-trade baseline
-        Map<String, Double> curBot = snapshotNonCashItems(playerCargo);
-        Set<String> allKeys = new LinkedHashSet<String>();
-        allKeys.addAll(curBot.keySet());
-        allKeys.addAll(myBaselineItems.keySet());
-        for (String k : allKeys) {
-            double want = myBaselineItems.containsKey(k) ? myBaselineItems.get(k).doubleValue() : 0.0;
-            double have = curBot.containsKey(k) ? curBot.get(k).doubleValue() : 0.0;
-            if (Math.abs(want - have) <= 0.001) continue;
-            Entry meta = myBaselineItemMeta.containsKey(k) ? myBaselineItemMeta.get(k) : entryFromKey(k);
-            if (meta != null) adjustItemQty(playerCargo, meta, want - have);
+        try {
+            Map<String, Double> curBot = snapshotNonCashItems(playerCargo);
+            Set<String> allKeys = new LinkedHashSet<String>();
+            allKeys.addAll(curBot.keySet());
+            allKeys.addAll(myBaselineItems.keySet());
+            for (String k : allKeys) {
+                double want = myBaselineItems.containsKey(k) ? myBaselineItems.get(k).doubleValue() : 0.0;
+                double have = curBot.containsKey(k) ? curBot.get(k).doubleValue() : 0.0;
+                if (Math.abs(want - have) <= 0.001) continue;
+                Entry meta = myBaselineItemMeta.containsKey(k) ? myBaselineItemMeta.get(k) : entryFromKey(k);
+                if (meta != null) adjustItemQty(playerCargo, meta, want - have);
+            }
+            Map<String, Double> restored = snapshotNonCashItems(playerCargo);
+            Set<String> verify = new LinkedHashSet<String>(restored.keySet());
+            verify.addAll(myBaselineItems.keySet());
+            for (String k : verify) {
+                double want = myBaselineItems.containsKey(k) ? myBaselineItems.get(k).doubleValue() : 0.0;
+                double have = restored.containsKey(k) ? restored.get(k).doubleValue() : 0.0;
+                if (Math.abs(want - have) > 0.001) {
+                    failures.add(new IllegalStateException("Cargo item not restored: " + k));
+                    break;
+                }
+            }
+        } catch (RuntimeException e) {
+            failures.add(e);
         }
 
         // 3. Restore fleet ships (remove partner previews, return any staged local ships, restore captains & flagship)
@@ -887,29 +953,70 @@ public final class NativeTradeSession {
         FleetDataAPI moth = subCargo == null ? null : subCargo.getMothballedShips();
         if (pfd != null) {
             for (FleetMemberAPI pm : partnerPreviewMemberByShipId.values()) {
-                try { pfd.removeFleetMember(pm); } catch (RuntimeException ignored) {}
+                try {
+                    pfd.removeFleetMember(pm);
+                } catch (RuntimeException e) {
+                    if (containsMember(pfd, pm)) failures.add(e);
+                }
                 if (moth != null) {
-                    try { moth.removeFleetMember(pm); } catch (RuntimeException ignored) {}
+                    try {
+                        moth.removeFleetMember(pm);
+                    } catch (RuntimeException e) {
+                        if (containsMember(moth, pm)) failures.add(e);
+                    }
                 }
             }
             for (Map.Entry<String, FleetMemberAPI> entry : myBaselineShipsById.entrySet()) {
                 String sid = entry.getKey();
                 FleetMemberAPI m = entry.getValue();
-                if (moth != null && containsMember(moth, m)) {
-                    try { moth.removeFleetMember(m); } catch (RuntimeException ignored) {}
-                }
-                if (!containsMember(pfd, m)) {
-                    try { pfd.addFleetMember(m); } catch (RuntimeException ignored) {}
+                try {
+                    if (!containsMember(pfd, m)) pfd.addFleetMember(m);
+                    if (!containsMember(pfd, m)) throw new IllegalStateException("Ship not restored: " + sid);
+                    if (moth != null && containsMember(moth, m)) moth.removeFleetMember(m);
+                } catch (RuntimeException e) {
+                    failures.add(e);
                 }
                 PersonAPI origCap = myBaselineCaptainsByShipId.get(sid);
                 if (origCap != null) {
-                    try { m.setCaptain(origCap); } catch (RuntimeException ignored) {}
+                    try { m.setCaptain(origCap); } catch (RuntimeException e) { failures.add(e); }
                 }
             }
             if (!myBaselineFlagshipId.isEmpty() && myBaselineShipsById.containsKey(myBaselineFlagshipId)) {
-                try { pfd.setFlagship(myBaselineShipsById.get(myBaselineFlagshipId)); } catch (RuntimeException ignored) {}
+                try { pfd.setFlagship(myBaselineShipsById.get(myBaselineFlagshipId)); }
+                catch (RuntimeException e) { failures.add(e); }
             }
-            try { pfd.syncIfNeeded(); } catch (RuntimeException ignored) {}
+            try { pfd.syncIfNeeded(); } catch (RuntimeException e) { failures.add(e); }
+        } else if (!myBaselineShipsById.isEmpty()) {
+            failures.add(new IllegalStateException("Player fleet data unavailable while restoring trade"));
+        }
+        if (!failures.isEmpty()) {
+            throw new IllegalStateException("Trade inventory restoration incomplete (" + failures.size()
+                    + " failure(s)): " + failures.get(0), failures.get(0));
+        }
+    }
+
+    public static boolean hasPendingRestore() {
+        return pendingRestore;
+    }
+
+    private static boolean retryPendingRestore(SectorAPI sector) {
+        if (!pendingRestore) return true;
+        try {
+            CampaignFleetAPI current = sector == null ? null : sector.getPlayerFleet();
+            if (pendingRestoreFleet == null) pendingRestoreFleet = current;
+            if (pendingRestoreFleet == null) return false;
+            // Never apply an old trade baseline to a different campaign or fleet.
+            if (current != null && current != pendingRestoreFleet) return false;
+            restoreLocalInventoryToBaseline(pendingRestoreFleet, pendingRestoreSubCargo);
+            pendingRestore = false;
+            pendingRestoreFleet = null;
+            pendingRestoreSubCargo = null;
+            clearSessionBaselines();
+            log.info("Multiplayer: retained trade baseline restored successfully");
+            return true;
+        } catch (RuntimeException e) {
+            logHookErrorOnce("pending-trade-restore", "retained trade baseline still could not be restored", e);
+            return false;
         }
     }
 
@@ -991,7 +1098,7 @@ public final class NativeTradeSession {
         Class<?> cls = comp.getClass();
         String name = cls.getName();
 
-        if ("com.fs.starfarer.campaign.ui.G".equals(name)) {
+        if (GameDiscovery.isCargoGrid(cls)) {
             invokeNoArgVoid(comp, cls, "updateFilteredCargo", updateFilteredCargoCache);
             invokeNoArgVoid(comp, cls, "updateGridSize", updateGridSizeCache);
         }
@@ -1235,11 +1342,27 @@ public final class NativeTradeSession {
      * and restores the partner fleet's previous market. Safe to call from anywhere (finally, save, load, disconnect).
      */
     public static void cleanupAllLeaks(SectorAPI sector) {
-        if (tradeUiOpen && !sessionFinalized && sector != null && sector.getPlayerFleet() != null) {
+        if (pendingRestore) {
+            retryPendingRestore(sector);
+        } else if (tradeUiOpen && !sessionFinalized && sector != null && sector.getPlayerFleet() != null) {
             try {
                 restoreLocalInventoryToBaseline(sector.getPlayerFleet(), activeSubCargo);
-            } catch (RuntimeException ignored) {}
-            clearSessionBaselines();
+                clearSessionBaselines();
+            } catch (RuntimeException e) {
+                pendingRestore = true;
+                pendingRestoreFleet = sector.getPlayerFleet();
+                pendingRestoreSubCargo = activeSubCargo;
+                lastRestoreAttemptMs = System.currentTimeMillis();
+                sessionFinalized = true;
+                log.warn("Multiplayer: trade cleanup could not restore inventory; baseline retained | error=" + e);
+            }
+        } else if (tradeUiOpen && !sessionFinalized) {
+            pendingRestore = true;
+            pendingRestoreFleet = null;
+            pendingRestoreSubCargo = activeSubCargo;
+            lastRestoreAttemptMs = System.currentTimeMillis();
+            sessionFinalized = true;
+            log.warn("Multiplayer: trade cleanup could not find the player fleet; baseline retained");
         }
         tradeUiOpen = false;
         activeSubCargo = null;
@@ -1378,27 +1501,16 @@ public final class NativeTradeSession {
         }
     }
 
-    /** Resolves a zero-arg virtual MethodHandle across Linux & Windows 0.98.5a-RC10 obfuscated return types. */
-    private static MethodHandle findVirtualAnyReturn(Class<?> owner, String methodName, String... returnTypeNames) throws Throwable {
-        ClassLoader cl = owner.getClassLoader();
-        Throwable last = null;
-        for (String rt : returnTypeNames) {
-            try {
-                Class<?> ret = Class.forName(rt, false, cl);
-                return MethodHandles.publicLookup().findVirtual(owner, methodName, MethodType.methodType(ret));
-            } catch (Throwable t) {
-                last = t;
-            }
-        }
-        throw (last != null) ? last : new NoSuchMethodException(owner.getName() + "." + methodName);
+    /** Resolves a zero-arg virtual MethodHandle from the live game's declared return type. */
+    private static MethodHandle findVirtualAnyReturn(Class<?> owner, String methodName) throws Throwable {
+        return GameClassMetadata.zeroArg(owner, methodName);
     }
 
     private static Object getNativeTransferHandler(Object core) {
         if (core == null) return null;
         try {
             if (transferHandlerHandle == null) {
-                transferHandlerHandle = findVirtualAnyReturn(core.getClass(), "getTransferHandler",
-                        "com.fs.starfarer.campaign.ui.trade.F", "com.fs.starfarer.campaign.ui.trade.return");
+                transferHandlerHandle = findVirtualAnyReturn(core.getClass(), "getTransferHandler");
             }
             return transferHandlerHandle.invoke(core);
         } catch (Throwable t) {
@@ -1503,8 +1615,7 @@ public final class NativeTradeSession {
         if (core == null) return;
         try {
             if (marketInfoButtonHandle == null) {
-                marketInfoButtonHandle = findVirtualAnyReturn(core.getClass(), "getMarketInfo",
-                        "com.fs.starfarer.ui.n", "com.fs.starfarer.ui.o0O0");
+                marketInfoButtonHandle = findVirtualAnyReturn(core.getClass(), "getMarketInfo");
             }
             Object btn = marketInfoButtonHandle.invoke(core);
             if (btn instanceof ButtonAPI) {
@@ -1524,8 +1635,7 @@ public final class NativeTradeSession {
         if (core == null || core == lastTitledCore) return;
         try {
             if (factionTitleHandle == null) {
-                factionTitleHandle = findVirtualAnyReturn(core.getClass(), "getFactionTitle",
-                        "com.fs.starfarer.ui.OO0o", "com.fs.starfarer.ui.c");
+                factionTitleHandle = findVirtualAnyReturn(core.getClass(), "getFactionTitle");
             }
             Object title = factionTitleHandle.invoke(core);
             if (title instanceof com.fs.starfarer.api.ui.LabelAPI) {
@@ -1597,9 +1707,7 @@ public final class NativeTradeSession {
         try {
             MethodHandle mh = isConfirm ? confirmButtonHandle : resetButtonHandle;
             if (mh == null) {
-                mh = findVirtualAnyReturn(core.getClass(),
-                        isConfirm ? "getConfirmButton" : "getResetButton",
-                        "com.fs.starfarer.ui.n", "com.fs.starfarer.ui.o0O0");
+                mh = findVirtualAnyReturn(core.getClass(), isConfirm ? "getConfirmButton" : "getResetButton");
                 if (isConfirm) confirmButtonHandle = mh;
                 else resetButtonHandle = mh;
             }
@@ -1784,9 +1892,9 @@ public final class NativeTradeSession {
 
     private static boolean hasFleetTradeButtons(Class<?> cls) {
         try {
-            findVirtualAnyReturn(cls, "getConfirmButton", "com.fs.starfarer.ui.n", "com.fs.starfarer.ui.o0O0");
-            findVirtualAnyReturn(cls, "getResetButton", "com.fs.starfarer.ui.n", "com.fs.starfarer.ui.o0O0");
-            findVirtualAnyReturn(cls, "getCancelButton", "com.fs.starfarer.ui.n", "com.fs.starfarer.ui.o0O0");
+            findVirtualAnyReturn(cls, "getConfirmButton");
+            findVirtualAnyReturn(cls, "getResetButton");
+            findVirtualAnyReturn(cls, "getCancelButton");
             return true;
         } catch (Throwable ignored) {}
         return false;
@@ -1800,8 +1908,7 @@ public final class NativeTradeSession {
                     ? (cls == fleetConfirmOwnerClass ? fleetConfirmButtonHandle : null)
                     : (cls == fleetResetOwnerClass ? fleetResetButtonHandle : null);
             if (mh == null) {
-                mh = findVirtualAnyReturn(cls, isConfirm ? "getConfirmButton" : "getResetButton",
-                        "com.fs.starfarer.ui.n", "com.fs.starfarer.ui.o0O0");
+                mh = findVirtualAnyReturn(cls, isConfirm ? "getConfirmButton" : "getResetButton");
                 if (isConfirm) { fleetConfirmButtonHandle = mh; fleetConfirmOwnerClass = cls; }
                 else { fleetResetButtonHandle = mh; fleetResetOwnerClass = cls; }
             }

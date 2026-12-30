@@ -14,8 +14,8 @@ This document describes Multiplayer `1.0.0` throughout. The main body is rewritt
 - **Direct LAN:** play by address on the same PC or local network, which works without the Multiplayer Helper.
 - **Up to 4 players by default (configurable 2 to 8):** every Guest uses the same sync path, relayed through the Host.
 - **Host save transfer:** the Host's save is sent to each joining player, who loads the shared sector straight from the main menu.
-- **Starting fleet choice:** joining players pick Start Fresh, Import from a local save (exact vents, capacitors, hull mods, S-mods, D-mods, weapons and fighter wings), or Clone Host. Guest fleets persist per room across rejoins.
-- **Strict parity:** the Starsector version, Multiplayer version and enabled mod list must match. A rejected player sees an alphabetical side-by-side Mod List Mismatch window.
+- **Starting fleet & location:** joining Own Fleet players pick Start Fresh, Import from a local save (exact vents, capacitors, hull mods, S-mods, D-mods, weapons and fighter wings), or Clone Host. New Own Fleet guests start in Corvus unless Jangala's owner (the Hegemony in vanilla) is hostile to them; when it is hostile, they start at the home/capital market of the friendliest non-hostile faction, or the least unfriendly core market if every faction is hostile. Guest fleets persist per room across rejoins.
+- **Strict parity (with Host-controlled `cosmeticMods`):** the Starsector version, Multiplayer version and enabled mod list must match, except for look-only mod IDs explicitly listed in the Host's `cosmeticMods` (empty by default; Guest lists never widen it, and `multiplayer` cannot be exempted). **Compare Mods** shows full real mod lists, marks Host-allowed entries, and lists the Host's allowed cosmetic mods when non-empty.
 - **Reconnect and kick:** a dropped player can rejoin cleanly, and the Host can remove a player and block them from rejoining the session.
 
 ### Campaign map

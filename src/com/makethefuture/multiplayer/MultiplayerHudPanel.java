@@ -32,7 +32,7 @@ import com.fs.starfarer.api.util.Misc;
 /**
  * 0.7.2: Top-right Player List HUD table with:
  *  - Tight top-right corner placement & persisted minimize triangle (collapses to compact square)
- *  - Separate Distance column with dotted-line vector icon
+ *  - Separate Distance column with left-aligned "Dist" header
  *  - Green Location highlight for whichever player currently holds world authority (no bottom footer)
  *  - Widened Credits column with whole-thousands formatting for 100K..999K (never wraps)
  *  - Reliable coordinate-based hover tooltips on ALL 8 column headings at 100%, 125%, and 150% scaling
@@ -79,10 +79,12 @@ public final class MultiplayerHudPanel {
     public static final float TIME_ICON_W = 18f;
     /** 1.1.0: width reserved left of each player name for the vanilla role sprite icon. */
     public static final float ROLE_ICON_W = 16f;
-    /** 1.1.0: vanilla Starsector role sprites for the 3-icon role system in the Players HUD. */
-    public static final String SPRITE_ROLE_HOST = "graphics/icons/insignia/16x_star.png";
-    public static final String SPRITE_ROLE_OWN_FLEET = "graphics/icons/fleet_triangle.png";
-    public static final String SPRITE_ROLE_RIDER = "graphics/ui/icons/fleettab/crew_24x.png";
+    /** Approved A-Filled role sprites; colors are embedded in the textures. */
+    public static final String SPRITE_ROLE_HOST = "graphics/ui/mp_role_host_16x.png";
+    public static final String SPRITE_ROLE_SHIP = "graphics/ui/mp_role_ship_16x.png";
+    public static final String SPRITE_ROLE_OWN_FLEET = "graphics/ui/mp_role_fleet_16x.png";
+    public static final String SPRITE_ROLE_RIDER = "graphics/ui/mp_role_ride_along_16x.png";
+    public static final String SPRITE_ROLE_SPECTATOR = "graphics/ui/mp_role_spectator_16x.png";
     /** 1.1.0: extra indent for ride-along co-pilot rows (leaves room for crisp GL right-angle tree connector). */
     public static final float RIDER_INDENT = 19f;
     /** Horizontal gap between the end of the GL right-angle tree connector and the left edge of the Rider icon. */
@@ -141,6 +143,10 @@ public final class MultiplayerHudPanel {
         public final String riderOf;
         /** True when this row is drawn as an indented child row under its parent fleet's row. */
         public final boolean riderChild;
+        /** Spectator's watched fleet owner peer id ("" = the session Host, "-" = no target / free-cam). */
+        public final String spectateTarget;
+        /** Tree connector assigned by sorting: 0 none, 1 more siblings follow, 2 last child, 3 unattached rider/spectator. */
+        public final int treeConnector;
         /** Milestone H: supplies carried and days of supplies left (-1 = unknown). */
         public final float supplies;
         public final float supplyDays;
@@ -191,6 +197,8 @@ public final class MultiplayerHudPanel {
             this.peerId = "";
             this.riderOf = "";
             this.riderChild = false;
+            this.spectateTarget = "";
+            this.treeConnector = 0;
             this.fuelRatio = fuelRatio;
             this.supplyRatio = supplyRatio;
             this.distress = distress;
@@ -215,6 +223,8 @@ public final class MultiplayerHudPanel {
             this.peerId = peerId == null ? "" : peerId;
             this.riderOf = src.riderOf;
             this.riderChild = src.riderChild;
+            this.spectateTarget = src.spectateTarget;
+            this.treeConnector = src.treeConnector;
             this.fuelRatio = src.fuelRatio;
             this.supplyRatio = src.supplyRatio;
             this.distress = src.distress;
@@ -242,6 +252,8 @@ public final class MultiplayerHudPanel {
             this.distress = src.distress;
             this.riderOf = riderOf == null ? "" : riderOf.trim();
             this.riderChild = riderChild;
+            this.spectateTarget = src.spectateTarget;
+            this.treeConnector = src.treeConnector;
             this.supplies = src.supplies;
             this.supplyDays = src.supplyDays;
         }
@@ -266,6 +278,8 @@ public final class MultiplayerHudPanel {
             this.distress = src.distress;
             this.riderOf = src.riderOf;
             this.riderChild = src.riderChild;
+            this.spectateTarget = src.spectateTarget;
+            this.treeConnector = src.treeConnector;
             this.supplies = pool.supplies;
             this.supplyDays = pool.supplyDays;
         }
@@ -295,8 +309,71 @@ public final class MultiplayerHudPanel {
             this.distress = src.distress;
             this.riderOf = src.riderOf;
             this.riderChild = src.riderChild;
+            this.spectateTarget = src.spectateTarget;
+            this.treeConnector = src.treeConnector;
             this.supplies = supplies;
             this.supplyDays = supplyDays;
+        }
+
+        private PlayerRow(PlayerRow src, int treeConnector, boolean marker) {
+            this.name = src.name;
+            this.statusTag = src.statusTag;
+            this.inBattle = src.inBattle;
+            this.following = src.following;
+            this.isLocal = src.isLocal;
+            this.isAuthority = src.isAuthority;
+            this.locationLine = src.locationLine;
+            this.distanceText = src.distanceText;
+            this.latencyLine = src.latencyLine;
+            this.level = src.level;
+            this.credits = src.credits;
+            this.ships = src.ships;
+            this.colonies = src.colonies;
+            this.peerId = src.peerId;
+            this.fuelRatio = src.fuelRatio;
+            this.supplyRatio = src.supplyRatio;
+            this.distress = src.distress;
+            this.riderOf = src.riderOf;
+            this.riderChild = src.riderChild;
+            this.spectateTarget = src.spectateTarget;
+            this.treeConnector = treeConnector;
+            this.supplies = src.supplies;
+            this.supplyDays = src.supplyDays;
+        }
+
+        private PlayerRow(PlayerRow src, String spectateTarget) {
+            this.name = src.name;
+            this.statusTag = src.statusTag;
+            this.inBattle = src.inBattle;
+            this.following = src.following;
+            this.isLocal = src.isLocal;
+            this.isAuthority = src.isAuthority;
+            this.locationLine = src.locationLine;
+            this.distanceText = src.distanceText;
+            this.latencyLine = src.latencyLine;
+            this.level = src.level;
+            this.credits = src.credits;
+            this.ships = src.ships;
+            this.colonies = src.colonies;
+            this.peerId = src.peerId;
+            this.fuelRatio = src.fuelRatio;
+            this.supplyRatio = src.supplyRatio;
+            this.distress = src.distress;
+            this.riderOf = src.riderOf;
+            this.riderChild = src.riderChild;
+            this.spectateTarget = spectateTarget == null ? "" : spectateTarget.trim();
+            this.treeConnector = src.treeConnector;
+            this.supplies = src.supplies;
+            this.supplyDays = src.supplyDays;
+        }
+
+        /** Returns a copy of the row tagged with the fleet owner this Spectator is watching. */
+        public static PlayerRow withSpectateTarget(PlayerRow r, String spectateTarget) {
+            return r == null ? null : new PlayerRow(r, spectateTarget);
+        }
+
+        static PlayerRow withTreeConnector(PlayerRow r, int treeConnector) {
+            return r == null ? null : new PlayerRow(r, treeConnector, true);
         }
 
         /** Returns a copy of the row tagged with the fleet it is riding in. */
@@ -345,13 +422,13 @@ public final class MultiplayerHudPanel {
             this.showLatency = showLatency;
             this.minBtnW = 16f;
             this.minBtnX = Math.max(padX, panelWidth - minBtnW - 6f);
-            float innerW = Math.max(180f, minBtnX - padX - 6f);
+            float innerW = Math.max(180f, minBtnX - padX);
 
             this.wDist = 72f;
             this.wCred = 54f;
             this.wSup = 84f; // fits the widest "count (days)" text, e.g. "9.9K (99+d)", with margin so it never clips
             this.wShip = 28f;
-            this.wPing = showLatency ? 48f : 0f;
+            this.wPing = showLatency ? PING_COL_MIN_W : 0f;
             this.wPause = TIME_ICON_W;
             this.wSpeed = TIME_ICON_W;
             float fixed = wDist + wCred + wSup + wShip + wPing + wPause + wSpeed;
@@ -401,7 +478,7 @@ public final class MultiplayerHudPanel {
             this.xShip = xSup + wSup;
             this.xPing = xShip + wShip;
             float right = showLatency ? this.xPing + this.wPing : this.xShip + this.wShip;
-            this.minBtnX = right + 6f;
+            this.minBtnX = right;
         }
     }
 
@@ -412,22 +489,41 @@ public final class MultiplayerHudPanel {
         float width(String text);
     }
 
+    /** Legacy fixed-layout Ping width; the live content-sized layout does not use this floor. */
+    public static final float PING_COL_MIN_W = 76f;
+    /** Width taken by the connection warning icon drawn right of the ping text. */
+    public static final float PING_WARNING_ICON_W = 13f;
+    public static final float PING_WARNING_GAP = 4f;
+    public static final float SHIP_HEADER_ICON_W = 13f;
+    public static final String EMPTY_FLEET_CELL = "--";
+
+    private static final float MENU_BTN_W = 54f;
+    private static final float DISTRESS_BTN_W = 70f;
+    private static final float PING_BTN_W = 50f;
+    private static final float TOOLBAR_BTN_GAP = 6f;
+    private static final float TOOLBAR_RIGHT_GAP = 8f;
+    private static final float TOOLBAR_W = MENU_BTN_W + DISTRESS_BTN_W + PING_BTN_W
+            + TOOLBAR_BTN_GAP * 2f + TOOLBAR_RIGHT_GAP;
+
     /** Horizontal slack added to each text column beyond its widest header/cell text (covers TooltipMakerAPI internal wrap margin at 100-150% UI scale). */
     public static final float COL_TEXT_PAD = 20f;
-    /** Gap between the last column and the minimize button, plus the button's right margin. */
-    private static final float PANEL_RIGHT_CHROME = 10f + 20f + 12f;
+    /** Right chrome matching the top-right minimize toggle zone (no leftover blank column strip). */
+    private static final float PANEL_RIGHT_CHROME = MINIMIZED_SIZE;
+
+    /** Advance widths of printable ASCII in Starsector's default insignia15LTaa font. */
+    private static final int[] FALLBACK_ADVANCES = {4, 4, 5, 8, 9, 7, 9, 3, 4, 3, 4, 8, 3, 4, 4, 4, 7, 5, 7, 7, 7, 7, 7, 7, 7, 7, 4, 4, 8, 8, 8, 8, 11, 9, 9, 9, 10, 8, 8, 11, 10, 2, 5, 9, 8, 10, 9, 10, 9, 11, 9, 9, 7, 9, 8, 12, 8, 8, 8, 4, 4, 4, 8, 7, 3, 8, 8, 7, 9, 8, 4, 8, 7, 2, 4, 7, 3, 10, 7, 8, 8, 9, 3, 6, 4, 7, 6, 9, 7, 7, 6, 4, 3, 4, 8};
 
     /** Headless-safe fallback width estimate for the small HUD font (used when no font measurement is available). */
     public static float estimateTextWidth(String text) {
         if (text == null || text.isEmpty()) return 0f;
         float w = 0f;
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c == ' ') w += 3.5f;
-            else if ("iljI.,:;'|!".indexOf(c) >= 0) w += 3.2f;
-            else if (Character.isUpperCase(c) || "mwMW@".indexOf(c) >= 0) w += 7.6f;
-            else if (Character.isDigit(c)) w += 6.3f;
-            else w += 5.9f;
+        for (int i = 0; i < text.length(); ) {
+            int c = text.codePointAt(i);
+            i += Character.charCount(c);
+            if (c >= 32 && c <= 126) w += FALLBACK_ADVANCES[c - 32];
+            else if (c == 0x2014) w += 14f;
+            else if (c >= 0x2E80) w += 15f;
+            else w += 8f;
         }
         return w;
     }
@@ -442,109 +538,232 @@ public final class MultiplayerHudPanel {
         return estimateTextWidth(text);
     }
 
-    private static float clamp(float v, float lo, float hi) {
-        return Math.max(lo, Math.min(hi, v));
-    }
-
     /** Pure: panel width produced by a content-sized column layout. */
     public static float contentPanelWidth(ColumnLayout lay) {
         return lay.minBtnX + PANEL_RIGHT_CHROME;
     }
 
-    /**
-     * Dynamic content-sized column layout: each text column is as wide as its widest header or visible cell
-     * (plus icon space and padding), clamped to sensible per-column min/max, and the whole panel is clamped
-     * to the screen. {@code tw} measures text in the HUD font; null falls back to {@link #estimateTextWidth}.
-     */
+    /** Ride-Alongs and Spectators do not own an independent fleet, so they do not repeat fleet totals. */
+    public static boolean hidesFleetTotals(PlayerRow r) {
+        if (r == null || isRoomHost(r)) return false;
+        return isRiderRow(r) || STATUS_SPECTATING.equals(r.statusTag) || isAttachedChildRow(r);
+    }
+
+    public static String creditsCellText(PlayerRow r) {
+        return hidesFleetTotals(r) || r.credits < 0L ? EMPTY_FLEET_CELL : formatCredits(r.credits);
+    }
+
+    public static String suppliesCellText(PlayerRow r) {
+        return hidesFleetTotals(r) ? EMPTY_FLEET_CELL : formatSuppliesCell(r);
+    }
+
+    public static String shipsCellText(PlayerRow r) {
+        return hidesFleetTotals(r) || r.ships < 0 ? EMPTY_FLEET_CELL : Integer.toString(r.ships);
+    }
+
+    /** Decides whether a row currently shows a connection warning icon. */
+    public interface WarningCheck {
+        boolean warning(PlayerRow r);
+    }
+
+    private static WarningCheck runtimeWarnings() {
+        float loss = -1f;
+        try {
+            MultiplayerHelperClient.Snapshot snap = MultiplayerHelperClient.session().snapshot();
+            if (snap != null && snap.status != null) loss = snap.status.packetLossPct;
+        } catch (RuntimeException ignored) {}
+        boolean reconnecting = false;
+        try { reconnecting = RiderHostDisconnectController.get().isInGrace(); } catch (RuntimeException ignored) {}
+        final float lossPct = loss;
+        final boolean grace = reconnecting;
+        return new WarningCheck() {
+            public boolean warning(PlayerRow r) {
+                return r != null && !r.isLocal && isConnectionUnhealthy(isRowStalled(r), lossPct, grace);
+            }
+        };
+    }
+
+    /** Left edge of the warning icon, immediately to the right of the rendered ping text. */
+    public static float pingWarningLeft(ColumnLayout lay, String pingText, TextWidth tw) {
+        return lay.xPing + measure(tw, singleLine(pingText)) + PING_WARNING_GAP;
+    }
+
+    /** Centre of the Ships header icon; ship counts are centred directly beneath it. */
+    public static float shipCenter(ColumnLayout lay) {
+        return lay.xShip + Math.max(SHIP_HEADER_ICON_W, lay.wShip - COL_TEXT_PAD) * 0.5f;
+    }
+
+    public static float shipTextX(ColumnLayout lay, String text, TextWidth tw) {
+        return Math.max(lay.xShip, shipCenter(lay) - measure(tw, singleLine(text)) * 0.5f);
+    }
+
+    /** Per-session widest measured content of every column. Viewport constraints never erase these values. */
+    public static final class SessionColumnWidths {
+        private final float[] widths = new float[8];
+        private final float[] displayed = new float[8];
+        private float span;
+        private MultiplayerSession session;
+        private SectorAPI sector;
+        private String sessionId = "";
+        private boolean active;
+
+        public void reset() {
+            java.util.Arrays.fill(widths, 0f);
+            java.util.Arrays.fill(displayed, 0f);
+            span = 0f;
+        }
+
+        /** Returns true when the previous session's widths were discarded. */
+        public boolean observe(MultiplayerSession current, SectorAPI currentSector, boolean grace) {
+            boolean linked = current != null && (current.isLinked() || current.isHosting());
+            if (!linked && !grace) {
+                boolean changed = active;
+                reset();
+                active = false;
+                session = null;
+                sector = null;
+                sessionId = "";
+                return changed;
+            }
+            String id = current == null ? "" : current.getHostSessionId();
+            if (id == null) id = "";
+            if (current != null && !current.isHostSide()) {
+                id = current.getLastHostSessionId();
+                if (id == null) id = "";
+            }
+            boolean changed = active && ((current != null && session != null && current != session)
+                    || (currentSector != null && sector != null && currentSector != sector)
+                    || (!id.isEmpty() && !sessionId.isEmpty() && !id.equals(sessionId)));
+            if (changed) {
+                reset();
+                sessionId = "";
+            }
+            active = true;
+            if (current != null) session = current;
+            if (currentSector != null) sector = currentSector;
+            if (!id.isEmpty()) sessionId = id;
+            return changed;
+        }
+    }
+
     public static ColumnLayout computeContentColumnLayout(List<PlayerRow> rows, boolean showLatency, float screenW, TextWidth tw) {
-        float player = measure(tw, "Player");
-        float status = measure(tw, "Status");
-        float loc = measure(tw, "Location");
-        float dist = 16f; // dotted-line distance icon header
-        float cred = measure(tw, "$") + 2f;
-        float sup = measure(tw, "Supplies");
-        float ship = 16f; // ship icon header
-        float ping = showLatency ? measure(tw, "Ping") : 0f;
+        return computeContentColumnLayout(rows, showLatency, screenW, tw, null, runtimeWarnings());
+    }
+
+    /**
+     * Dynamic content-sized column layout: each column is as wide as its widest header or visible cell,
+     * including inline icons and uniform padding. Only the viewport limits the panel.
+     */
+    public static ColumnLayout computeContentColumnLayout(List<PlayerRow> rows, boolean showLatency, float screenW,
+                                                          TextWidth tw, SessionColumnWidths state, WarningCheck warnings) {
+        float[] c = new float[] {
+            measure(tw, "Player"), measure(tw, "Status"), measure(tw, "Location"), measure(tw, "Dist"),
+            measure(tw, "$"), measure(tw, "Supplies"), SHIP_HEADER_ICON_W, showLatency ? measure(tw, "Ping") : 0f
+        };
         float span = 0f;
         if (rows != null) {
             for (PlayerRow r : rows) {
                 if (r == null) continue;
                 if (isHostDisconnectStatusRow(r)) {
-                    span = Math.max(span, measure(tw, r.name));
+                    span = Math.max(span, measure(tw, singleLine(r.name)));
                     continue;
                 }
                 if ("_waiting".equals(r.peerId)) continue;
-                player = Math.max(player, nameIndent(r) + measure(tw, rowNameText(r)));
-                status = Math.max(status, measure(tw, clip(displayStatusText(r), 12)));
-                loc = Math.max(loc, measure(tw, clip(splitLocation(r.locationLine), 12)));
-                dist = Math.max(dist, measure(tw, clip(r.distanceText, 8)));
-                cred = Math.max(cred, measure(tw, clip(r.credits >= 0L ? formatCredits(r.credits) : "--", 6)));
-                sup = Math.max(sup, measure(tw, clip(formatSuppliesCell(r), 14)));
-                ship = Math.max(ship, measure(tw, clip(r.ships >= 0 ? Integer.toString(r.ships) : "--", 3)));
-                if (showLatency) ping = Math.max(ping, measure(tw, clip(compactPing(r.latencyLine), 7)));
+                c[0] = Math.max(c[0], nameIndent(r) + measure(tw, singleLine(rowNameText(r))));
+                c[1] = Math.max(c[1], measure(tw, singleLine(displayStatusText(r))));
+                c[2] = Math.max(c[2], measure(tw, singleLine(splitLocation(r.locationLine))));
+                c[3] = Math.max(c[3], measure(tw, singleLine(r.distanceText)));
+                c[4] = Math.max(c[4], measure(tw, creditsCellText(r)));
+                c[5] = Math.max(c[5], measure(tw, suppliesCellText(r)));
+                c[6] = Math.max(c[6], measure(tw, shipsCellText(r)));
+                if (showLatency) {
+                    float ping = measure(tw, singleLine(compactPing(r.latencyLine)));
+                    if (warnings != null && warnings.warning(r)) ping += PING_WARNING_GAP + PING_WARNING_ICON_W;
+                    c[7] = Math.max(c[7], ping);
+                }
             }
         }
-        float wPlayer = clamp(player + COL_TEXT_PAD, 76f, 260f);
-        float wStatus = clamp(status + COL_TEXT_PAD, 66f, 160f);
-        float wLoc = clamp(loc + COL_TEXT_PAD, 64f, 210f);
-        float wDist = clamp(dist + COL_TEXT_PAD, 56f, 100f);
-        float wCred = clamp(cred + COL_TEXT_PAD, 42f, 80f);
-        float wSup = clamp(sup + COL_TEXT_PAD + 16f, 84f, 145f);
-        float wShip = clamp(ship + COL_TEXT_PAD, 36f, 54f);
-        float wPing = showLatency ? clamp(ping + COL_TEXT_PAD, 48f, 80f) : 0f;
+        float[] w = new float[8];
+        for (int i = 0; i < 8; i++) {
+            w[i] = (float) Math.ceil(c[i]) + COL_TEXT_PAD;
+            if (state != null) {
+                if (i != 7 || showLatency) state.widths[i] = Math.max(state.widths[i], w[i]);
+                w[i] = state.widths[i];
+            }
+        }
+        if (!showLatency) w[7] = 0f;
+
+        int n = rows == null ? 0 : rows.size();
+        float toolbarNeed = measure(tw, summaryLine(n, 0)) + COL_TEXT_PAD + TOOLBAR_W;
+        float required = Math.max(toolbarNeed, span > 0f ? span + COL_TEXT_PAD : 0f);
+        if (state != null) {
+            state.span = Math.max(state.span, required);
+            required = state.span;
+        }
+        float total = 0f;
+        for (float v : w) total += v;
+        if (required > total) {
+            // The top toolbar needs room for the summary and all three buttons. Share any extra space
+            // between the two flexible columns without storing it, so later content growth absorbs it.
+            float extra = (float) Math.ceil(required - total);
+            w[0] += extra * 0.5f;
+            w[2] += extra * 0.5f;
+        }
+
+        if (state != null) {
+            // Keep the displayed columns stable too, including space previously given to the top toolbar.
+            for (int i = 0; i < 8; i++) {
+                if (i == 7 && !showLatency) continue;
+                state.displayed[i] = Math.max(state.displayed[i], w[i]);
+                w[i] = state.displayed[i];
+            }
+        }
 
         float chrome = 14f + PANEL_RIGHT_CHROME + TIME_ICON_W * 2f;
-        float fixed = wDist + wCred + wSup + wShip + wPing;
         float maxPanel = screenW > 64f ? screenW - MARGIN_RIGHT * 2f : PANEL_WIDTH;
-        float avail = maxPanel - chrome - fixed;
-        float flex = wPlayer + wStatus + wLoc;
-        if (flex > avail && avail > 0f) {
-            // Shrink the flexible text columns proportionally, never below their minimums.
-            float minP = 60f, minS = 48f, minL = 44f;
-            float over = flex - avail;
-            float room = (wPlayer - minP) + (wStatus - minS) + (wLoc - minL);
-            float k = room > 0f ? Math.min(1f, over / room) : 1f;
-            wPlayer -= (wPlayer - minP) * k;
-            wStatus -= (wStatus - minS) * k;
-            wLoc -= (wLoc - minL) * k;
-        }
-        ColumnLayout lay = new ColumnLayout(showLatency, wPlayer, wStatus, wLoc, wDist, wCred, wSup, wShip, wPing);
-        if (span > 0f) {
-            float need = span + COL_TEXT_PAD - (lay.minBtnX - lay.xPlayer - 4f);
-            if (need > 0f && contentPanelWidth(lay) + need <= maxPanel) {
-                lay = new ColumnLayout(showLatency, wPlayer + need, wStatus, wLoc, wDist, wCred, wSup, wShip, wPing);
+        float fixed = chrome + w[1] + w[3] + w[4] + w[5] + w[6] + w[7];
+        float avail = Math.max(0f, maxPanel - fixed);
+        if (w[0] + w[2] > avail) {
+            // Water-filling: shorten the wider flexible column first, keeping the shorter one intact when possible.
+            float small = Math.min(w[0], w[2]);
+            float a, b;
+            if (small * 2f <= avail) {
+                a = small;
+                b = avail - small;
+            } else {
+                a = avail * 0.5f;
+                b = avail * 0.5f;
             }
+            if (w[0] <= w[2]) { w[0] = a; w[2] = b; }
+            else { w[0] = b; w[2] = a; }
         }
-        int n = rows == null ? 0 : rows.size();
-        float summary = measure(tw, summaryLine(n, 0)) + COL_TEXT_PAD;
-        float have = lay.minBtnX - lay.xPlayer - 4f;
-        if (summary > have && contentPanelWidth(lay) + (summary - have) <= maxPanel) {
-            lay = new ColumnLayout(showLatency, wPlayer + (lay.wPlayer - wPlayer) + (summary - have), wStatus, wLoc, wDist, wCred, wSup, wShip, wPing);
-        }
-        return lay;
+        return new ColumnLayout(showLatency, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
     }
 
-    /**
-     * Pure: returns true when updated row values require any column or the overall panel to be wider
-     * than the currently built ColumnLayout, so the HUD rebuilds instead of wrapping text in place.
-     */
+    /** Pure: returns true when any column changed and the built HUD must be replaced. */
     public static boolean layoutNeedsRebuild(ColumnLayout built, ColumnLayout needed) {
         if (built == null || needed == null) return true;
-        return needed.wPlayer > built.wPlayer + 0.5f
-                || needed.wStatus > built.wStatus + 0.5f
-                || needed.wLoc > built.wLoc + 0.5f
-                || needed.wDist > built.wDist + 0.5f
-                || needed.wCred > built.wCred + 0.5f
-                || needed.wSup > built.wSup + 0.5f
-                || needed.wShip > built.wShip + 0.5f
-                || needed.wPing > built.wPing + 0.5f
-                || contentPanelWidth(needed) > contentPanelWidth(built) + 0.5f;
+        return built.showLatency != needed.showLatency
+                || Math.abs(needed.wPlayer - built.wPlayer) > 0.5f
+                || Math.abs(needed.wStatus - built.wStatus) > 0.5f
+                || Math.abs(needed.wLoc - built.wLoc) > 0.5f
+                || Math.abs(needed.wDist - built.wDist) > 0.5f
+                || Math.abs(needed.wCred - built.wCred) > 0.5f
+                || Math.abs(needed.wSup - built.wSup) > 0.5f
+                || Math.abs(needed.wShip - built.wShip) > 0.5f
+                || Math.abs(needed.wPing - built.wPing) > 0.5f
+                || Math.abs(contentPanelWidth(needed) - contentPanelWidth(built)) > 0.5f;
     }
 
     /** Panel bounds using the dynamic content-sized width for the given rows. */
     public static PanelBounds computeContentPanelBounds(float screenW, float screenH, List<PlayerRow> rows,
                                                         boolean showLatency, TextWidth tw) {
         ColumnLayout lay = computeContentColumnLayout(rows, showLatency, screenW, tw);
+        return boundsForLayout(screenW, screenH, rows, showLatency, lay);
+    }
+
+    private static PanelBounds boundsForLayout(float screenW, float screenH, List<PlayerRow> rows,
+                                               boolean showLatency, ColumnLayout lay) {
         int rows_ = Math.max(1, rows == null ? 0 : rows.size());
         float rowH = showLatency ? ROW_HEIGHT : ROW_HEIGHT_COMPACT;
         float maxPanel = Math.max(200f, screenW - MARGIN_RIGHT * 2f);
@@ -586,6 +805,7 @@ public final class MultiplayerHudPanel {
     private TextWidth currentMeasurer = null;
     private float builtScreenW = -1f, builtScreenH = -1f;
     private final java.util.Set<String> warningPeers = new java.util.HashSet<String>();
+    private final SessionColumnWidths sessionWidths = new SessionColumnWidths();
 
     private MultiplayerHudPanel() {}
 
@@ -1165,6 +1385,10 @@ public final class MultiplayerHudPanel {
             } else if (!graceStatus) {
                 connectionHistory.clear();
             }
+            if (sessionWidths.observe(session, sector, graceStatus)) {
+                removePanel();
+                log.info("Multiplayer: Players HUD column widths reset for session change");
+            }
             if (!show) {
                 removePanel();
                 return;
@@ -1188,7 +1412,7 @@ public final class MultiplayerHudPanel {
             String sig = signatureOf(rows, cfg.isShowConnectionQuality());
             float sw = Global.getSettings().getScreenWidth();
             float sh = Global.getSettings().getScreenHeight();
-            ColumnLayout neededLayout = computeContentColumnLayout(rows, cfg.isShowConnectionQuality(), sw, hudFontMeasurer());
+            ColumnLayout neededLayout = computeContentColumnLayout(rows, cfg.isShowConnectionQuality(), sw, hudFontMeasurer(), sessionWidths, runtimeWarnings());
             if (panel == null || hudBg == null || !sig.equals(lastSignature)
                     || sw != builtScreenW || sh != builtScreenH
                     || layoutNeedsRebuild(currentLayout, neededLayout)) {
@@ -1252,7 +1476,7 @@ public final class MultiplayerHudPanel {
         String myPeerId = session.getMyPeerId();
         boolean localIsAuth = session.isPeerAnyRegionAuthority(myPeerId);
 
-        // Row 0: Local player
+        // Local player; the completed list is sorted by role and display name.
         String selfName = session.myDisplayName();
         String selfRiderOf = "";
         try { selfRiderOf = RiderFleetController.get().getLocalRiderOf(); } catch (RuntimeException ignored) {}
@@ -1288,7 +1512,7 @@ public final class MultiplayerHudPanel {
                 selfSpectator ? -1f : selfFuel, selfSpectator ? -1f : selfSup, !selfSpectator && selfSos),
                 myPeerId, selfSpectator ? "" : selfRiderOf), selfSpectator ? -1f : selfSupplies, selfSpectator ? -1f : selfSupplyDays));
 
-        // Rows 1..N: ALL connected remote peers (never inject a fake "Room <code> Waiting" row).
+        // ALL connected remote peers (never inject a fake "Room <code> Waiting" row).
         List<MultiplayerSession.RemotePeer> peers = session.getRemotePeers();
         for (MultiplayerSession.RemotePeer rp : peers) {
             boolean inBattle = LocalFleetState.IN_COMBAT.equalsIgnoreCase(rp.status);
@@ -1313,7 +1537,7 @@ public final class MultiplayerHudPanel {
         }
         // Names are already unique: the Host assigns each player a canonical name on join.
         rows = applySharedPoolToRiderRows(rows, session);
-        return nestRidersUnderParents(rows);
+        return sortPlayerRows(rows, session);
     }
 
     private static String formatPlayerStatusTag(boolean inBattle, boolean following, boolean speedingUp, boolean active2x, boolean paused) {
@@ -1393,12 +1617,6 @@ public final class MultiplayerHudPanel {
     }
 
     /**
-     * Pure: places every rider directly underneath the row of the player whose fleet they ride in,
-     * marking them as indented child rows. Riders whose parent is not listed stay at the top level.
-     * Top-level order is otherwise preserved.
-     */
-
-    /**
      * Rider rows show the Host's shared credits, ship count, fuel, and supplies (shared fleet economy)
      * instead of the rider's own reported values.
      */
@@ -1420,34 +1638,88 @@ public final class MultiplayerHudPanel {
         return out;
     }
 
-    public static List<PlayerRow> nestRidersUnderParents(List<PlayerRow> rows) {
-        if (rows == null) return rows;
-        java.util.Set<String> ids = new java.util.HashSet<String>();
-        for (PlayerRow r : rows) if (r != null && r.peerId != null && !r.peerId.isEmpty()) ids.add(r.peerId);
-        java.util.Map<String, List<PlayerRow>> children = new java.util.LinkedHashMap<String, List<PlayerRow>>();
-        List<PlayerRow> top = new ArrayList<PlayerRow>();
-        for (PlayerRow r : rows) {
-            if (r == null) continue;
-            String parent = r.riderOf == null ? "" : r.riderOf.trim();
-            boolean nested = !parent.isEmpty() && !parent.equals(r.peerId) && ids.contains(parent)
-                    && com.makethefuture.multiplayer.net.RiderProtocol.isRiderPeer(parent);
-            if (nested) {
-                List<PlayerRow> c = children.get(parent);
-                if (c == null) { c = new ArrayList<PlayerRow>(); children.put(parent, c); }
-                c.add(new PlayerRow(r, r.peerId, parent, true));
-            } else {
-                top.add(r.riderChild ? new PlayerRow(r, r.peerId, r.riderOf, false) : r);
-            }
+    /** Pure: classifies a HUD row independently of whether it belongs to the local player. */
+    public static PlayerListOrder.Role sortRole(PlayerRow r) {
+        if (r == null) return PlayerListOrder.Role.OWN_FLEET;
+        return PlayerListOrder.classify(isRoomHost(r), r.peerId,
+                STATUS_SPECTATING.equals(r.statusTag), isRiderRow(r) ? r.riderOf : "");
+    }
+
+    static PlayerListOrder.Key rowKey(PlayerRow r, boolean localHost) {
+        PlayerListOrder.Role role = localHost && r.isLocal ? PlayerListOrder.Role.HOST : sortRole(r);
+        String parent = "";
+        if (role == PlayerListOrder.Role.RIDE_ALONG) parent = r.riderOf;
+        else if (role == PlayerListOrder.Role.SPECTATOR) parent = r.spectateTarget;
+        String id = r.peerId;
+        if (role == PlayerListOrder.Role.HOST && (id == null || id.isEmpty())) id = MultiplayerSession.HOST_PEER_ID;
+        return new PlayerListOrder.Key(role, r.name, id, parent);
+    }
+
+    /** Pure: role-rank comparator (Host, Own Fleet, Ride-Along, Spectator; alphabetical by name, then peer id). */
+    public static final java.util.Comparator<PlayerRow> PLAYER_ROW_ORDER =
+            PlayerListOrder.comparator(new PlayerListOrder.KeyExtractor<PlayerRow>() {
+                @Override public PlayerListOrder.Key key(PlayerRow r) {
+                    return new PlayerListOrder.Key(sortRole(r), r.name, r.peerId);
+                }
+            });
+
+    public static List<PlayerRow> sortPlayerRows(List<PlayerRow> rows) {
+        return sortPlayerRows(rows, null);
+    }
+
+    /**
+     * Returns a mutable copy in grouped display order: Host, the Host's Ride-Along players, the Host's
+     * Spectators, then each Own-Fleet owner followed by its own riders and spectators, then unattached
+     * riders/spectators. Each returned row carries its tree connector ({@link PlayerRow#treeConnector}).
+     * The local Host is identified by the session even if its row id is empty.
+     */
+    static List<PlayerRow> sortPlayerRows(List<PlayerRow> rows, final MultiplayerSession session) {
+        if (rows == null) return null;
+        final boolean localHost = session != null && session.isHostSide();
+        List<PlayerRow> out = new ArrayList<PlayerRow>();
+        for (PlayerRow r : rows) if (r != null) out.add(r);
+        List<PlayerListOrder.Placed<PlayerRow>> placed = PlayerListOrder.arrange(out,
+                new PlayerListOrder.KeyExtractor<PlayerRow>() {
+                    @Override public PlayerListOrder.Key key(PlayerRow r) { return rowKey(r, localHost); }
+                });
+        List<PlayerRow> result = new ArrayList<PlayerRow>();
+        for (PlayerListOrder.Placed<PlayerRow> pl : placed) {
+            PlayerRow r = pl.item;
+            PlayerListOrder.Role role = rowKey(r, localHost).role;
+            int tc = TREE_NONE;
+            if (pl.branch == PlayerListOrder.Branch.MID) tc = TREE_MID;
+            else if (pl.branch == PlayerListOrder.Branch.END) tc = TREE_END;
+            else if (role == PlayerListOrder.Role.RIDE_ALONG || role == PlayerListOrder.Role.SPECTATOR) tc = TREE_UNATTACHED;
+            result.add(r.treeConnector == tc ? r : PlayerRow.withTreeConnector(r, tc));
         }
-        List<PlayerRow> out = new ArrayList<PlayerRow>(rows.size());
-        for (PlayerRow r : top) {
-            out.add(r);
-            List<PlayerRow> c = children.remove(r.peerId);
-            if (c != null) out.addAll(c);
-        }
-        // Riders of a parent that is itself nested (should not happen) are appended in order.
-        for (List<PlayerRow> c : children.values()) out.addAll(c);
-        return out;
+        return result;
+    }
+
+    public static final int TREE_NONE = 0;
+    public static final int TREE_MID = 1;
+    public static final int TREE_END = 2;
+    public static final int TREE_UNATTACHED = 3;
+
+    /** True when this row is drawn indented with a tree branch under its fleet owner. */
+    public static boolean isAttachedChildRow(PlayerRow r) {
+        return r != null && (r.treeConnector == TREE_MID || r.treeConnector == TREE_END);
+    }
+
+    /** Branch glyph for a row: U+251C, U+2514, or empty. */
+    public static String branchGlyph(PlayerRow r) {
+        if (r == null) return "";
+        if (r.treeConnector == TREE_MID) return "├";
+        if (r.treeConnector == TREE_END) return "└";
+        return "";
+    }
+
+    /** Selects the role icon without changing the existing player-column layout. */
+    public static String roleSpriteFor(PlayerRow r) {
+        if (r == null) return SPRITE_ROLE_OWN_FLEET;
+        if (isRoomHost(r)) return SPRITE_ROLE_HOST;
+        if (STATUS_SPECTATING.equals(r.statusTag)) return SPRITE_ROLE_SPECTATOR;
+        if (isRiderRow(r)) return SPRITE_ROLE_RIDER;
+        return r.ships == 1 ? SPRITE_ROLE_SHIP : SPRITE_ROLE_OWN_FLEET;
     }
 
     /** Pure: true iff this row is the actual network room host ("host"), not merely temporary world-clock authority. */
@@ -1456,8 +1728,8 @@ public final class MultiplayerHudPanel {
     }
 
     /**
-     * Name cell text: 1.1.0 uses the 3-icon role system (gold crown for Host, cyan ship chevron for Own Fleet,
-     * GL tree connector + co-pilot icon for Ride-Along) so every player gets full name width with no "[Host]" suffix.
+     * Name cell text: 1.1.0 uses five filled role icons (Host, single Ship, Fleet, Ride-Along and Spectator)
+     * with tree connectors for nested players so every player gets full name width with no "[Host]" suffix.
      */
     public static String rowNameText(PlayerRow r) {
         if (r == null) return "";
@@ -1556,10 +1828,20 @@ public final class MultiplayerHudPanel {
         return latencyLine.replace(" - ", " ").replace("Direct ", "").trim();
     }
 
-    private static String clip(String s, int max) {
-        if (s == null) return "";
-        if (s.length() <= max) return s;
-        return s.substring(0, Math.max(1, max - 2)) + "..";
+    /** Replaces line breaks and other control characters so every table cell stays on one line. */
+    static String singleLine(String text) {
+        if (text == null) return "";
+        StringBuilder out = null;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            boolean bad = Character.isISOControl(ch) || ch == '\u2028' || ch == '\u2029';
+            if (bad && out == null) {
+                out = new StringBuilder(text.length());
+                out.append(text, 0, i);
+            }
+            if (out != null) out.append(bad ? ' ' : ch);
+        }
+        return out == null ? text : out.toString();
     }
 
     /** Structural signature: live values update existing cells without replacing the panel. */
@@ -1671,11 +1953,6 @@ public final class MultiplayerHudPanel {
         putCell(parent, x, y, w, h, text, color, font, tip, false, false);
     }
 
-    private void addCenteredCell(CustomPanelAPI parent, float x, float y, float w, float h,
-                                 String text, Color color, String font) {
-        putCell(parent, x, y, w, h, text, color, font, null, true, false);
-    }
-
     private void putCell(CustomPanelAPI parent, float x, float y, float w, float h,
                          String text, Color color, String font, String tip, boolean centered, boolean connection) {
         String value = text == null ? "" : text;
@@ -1741,8 +2018,8 @@ public final class MultiplayerHudPanel {
         float sw = Global.getSettings().getScreenWidth();
         float sh = Global.getSettings().getScreenHeight();
         TextWidth tw = hudFontMeasurer();
-        PanelBounds b = computeContentPanelBounds(sw, sh, rows, showLatency, tw);
-        ColumnLayout lay = computeContentColumnLayout(rows, showLatency, sw, tw);
+        ColumnLayout lay = computeContentColumnLayout(rows, showLatency, sw, tw, sessionWidths, runtimeWarnings());
+        PanelBounds b = boundsForLayout(sw, sh, rows, showLatency, lay);
 
         float y = TOP_PAD;
         HudBgPlugin bg = new HudBgPlugin(lay, TOP_PAD + HEADER_HEIGHT + COL_HEADER_HEIGHT * 0.5f, rows, TimeControlView.capture());
@@ -1751,13 +2028,13 @@ public final class MultiplayerHudPanel {
         // 0.10.1: shared colony count shown once in the top summary line (colonies are shared by all players).
         int sharedColonies = 0;
         for (PlayerRow r : rows) sharedColonies = Math.max(sharedColonies, r.colonies);
-        float btnGap = 6f;
+        float btnGap = TOOLBAR_BTN_GAP;
         float btnH = 20f;
         float btnY = y + Math.round((HEADER_HEIGHT - btnH) * 0.5f);
-        float menuBtnW = 54f;
-        float distressBtnW = 70f;
-        float pingBtnW = 50f;
-        float menuBtnX = lay.minBtnX - menuBtnW - 8f;
+        float menuBtnW = MENU_BTN_W;
+        float distressBtnW = DISTRESS_BTN_W;
+        float pingBtnW = PING_BTN_W;
+        float menuBtnX = lay.minBtnX - menuBtnW - TOOLBAR_RIGHT_GAP;
         float distressBtnX = menuBtnX - distressBtnW - btnGap;
         float pingBtnX = distressBtnX - pingBtnW - btnGap;
         float summaryW = Math.max(64f, pingBtnX - lay.xPlayer - 8f);
@@ -1786,14 +2063,15 @@ public final class MultiplayerHudPanel {
                 "Minimize player list");
         y += HEADER_HEIGHT;
 
-        addCellWithTooltip(p, lay.xPlayer, y, lay.wPlayer, COL_HEADER_HEIGHT, "Player", COL_HEADER_COLOR, Fonts.DEFAULT_SMALL,
+        addCellWithTooltip(p, lay.xPlayer, y, lay.wPlayer, COL_HEADER_HEIGHT, fitText("Player", lay.wPlayer - COL_TEXT_PAD, tw), COL_HEADER_COLOR, Fonts.DEFAULT_SMALL,
                 hitTestHeaderTooltip(lay.xPlayer + 2f, y + 2f, lay));
         addCellWithTooltip(p, lay.xStatus, y, lay.wStatus, COL_HEADER_HEIGHT, "Status", COL_HEADER_COLOR, Fonts.DEFAULT_SMALL,
                 hitTestHeaderTooltip(lay.xStatus + 2f, y + 2f, lay));
-        addCellWithTooltip(p, lay.xLoc, y, lay.wLoc, COL_HEADER_HEIGHT, "Location", COL_HEADER_COLOR, Fonts.DEFAULT_SMALL,
+        addCellWithTooltip(p, lay.xLoc, y, lay.wLoc, COL_HEADER_HEIGHT, fitText("Location", lay.wLoc - COL_TEXT_PAD, tw), COL_HEADER_COLOR, Fonts.DEFAULT_SMALL,
                 hitTestHeaderTooltip(lay.xLoc + 2f, y + 2f, lay));
-        addTooltipZone(p, lay.xDist, y, lay.wDist, COL_HEADER_HEIGHT, hitTestHeaderTooltip(lay.xDist + 2f, y + 2f, lay));
-        addCellWithTooltip(p, lay.xCred + 2f, y, lay.wCred, COL_HEADER_HEIGHT, "$", GOLD_CREDITS, Fonts.DEFAULT_SMALL,
+        addCellWithTooltip(p, lay.xDist, y, lay.wDist, COL_HEADER_HEIGHT, "Dist", COL_HEADER_COLOR, Fonts.DEFAULT_SMALL,
+                hitTestHeaderTooltip(lay.xDist + 2f, y + 2f, lay));
+        addCellWithTooltip(p, lay.xCred, y, lay.wCred, COL_HEADER_HEIGHT, "$", GOLD_CREDITS, Fonts.DEFAULT_SMALL,
                 hitTestHeaderTooltip(lay.xCred + 2f, y + 2f, lay));
         addCellWithTooltip(p, lay.xSup, y, lay.wSup, COL_HEADER_HEIGHT, "Supplies", COL_HEADER_COLOR, Fonts.DEFAULT_SMALL,
                 hitTestHeaderTooltip(lay.xSup + 2f, y + 2f, lay));
@@ -1842,12 +2120,12 @@ public final class MultiplayerHudPanel {
         boolean localRider = RiderFleetController.get().isLocalRider();
         String localRiderOf = localRider ? RiderFleetController.get().getLocalRiderOf() : "";
         for (PlayerRow r : rows) {
-            String statusText = displayStatusText(r);
-            String locText = splitLocation(r.locationLine);
-            String distText = r.distanceText;
-            String credText = r.credits >= 0L ? formatCredits(r.credits) : "--";
-            String shipText = r.ships >= 0 ? Integer.toString(r.ships) : "--";
-            String pingText = showLatency ? compactPing(r.latencyLine) : "";
+            String statusText = singleLine(displayStatusText(r));
+            String locText = singleLine(splitLocation(r.locationLine));
+            String distText = singleLine(r.distanceText);
+            String credText = creditsCellText(r);
+            String shipText = shipsCellText(r);
+            String pingText = showLatency ? singleLine(compactPing(r.latencyLine)) : "";
 
             if (isHostDisconnectStatusRow(r)) {
                 // The reconnecting status text is a full sentence, so it spans the whole row instead of
@@ -1859,16 +2137,17 @@ public final class MultiplayerHudPanel {
                 continue;
             }
             float nameIndent = nameIndent(r);
-            float nameW = Math.max(20f, lay.wPlayer - nameIndent);
+            float nameW = Math.max(0f, lay.wPlayer - nameIndent);
             String nameTip = playerRowHoverTooltip(r, true, localRider, localRiderOf);
             String rowTip = playerRowHoverTooltip(r, false, localRider, localRiderOf);
-            addCellWithTooltip(p, lay.xPlayer + nameIndent, y, nameW, ROW_HEIGHT, fitText(rowNameText(r), nameW - 4f, tw), rowNameColor(r), Fonts.DEFAULT_SMALL, nameTip);
-            addCellWithTooltip(p, lay.xStatus, y, lay.wStatus, ROW_HEIGHT, fitText(clip(statusText, 12), lay.wStatus - 4f, tw), displayStatusColor(r), Fonts.DEFAULT_SMALL, rowTip);
-            addCell(p, lay.xLoc, y, lay.wLoc, ROW_HEIGHT, fitText(clip(locText, 12), lay.wLoc - 4f, tw), locationColor(r.isAuthority), Fonts.DEFAULT_SMALL);
-            addCell(p, lay.xDist, y, lay.wDist, ROW_HEIGHT, fitText(clip(distText, 8), lay.wDist - 8f, tw), DIST_COLOR, Fonts.DEFAULT_SMALL);
-            addCell(p, lay.xCred, y, lay.wCred, ROW_HEIGHT, fitText(clip(credText, 6), lay.wCred - 8f, tw), GOLD_CREDITS, Fonts.DEFAULT_SMALL);
-            addCell(p, lay.xSup, y, lay.wSup, ROW_HEIGHT, fitText(clip(formatSuppliesCell(r), 14), lay.wSup - 8f, tw), suppliesColor(r), Fonts.DEFAULT_SMALL);
-            addCenteredCell(p, lay.xShip, y, lay.wShip, ROW_HEIGHT, fitText(clip(shipText, 3), lay.wShip - 6f, tw), SHIPS_COLOR, Fonts.DEFAULT_SMALL);
+            addCellWithTooltip(p, lay.xPlayer + nameIndent, y, nameW, ROW_HEIGHT, fitText(rowNameText(r), nameW - COL_TEXT_PAD, tw), rowNameColor(r), Fonts.DEFAULT_SMALL, nameTip);
+            addCellWithTooltip(p, lay.xStatus, y, lay.wStatus, ROW_HEIGHT, statusText, displayStatusColor(r), Fonts.DEFAULT_SMALL, rowTip);
+            addCellWithTooltip(p, lay.xLoc, y, lay.wLoc, ROW_HEIGHT, fitText(locText, lay.wLoc - COL_TEXT_PAD, tw), locationColor(r.isAuthority), Fonts.DEFAULT_SMALL, locText);
+            addCell(p, lay.xDist, y, lay.wDist, ROW_HEIGHT, distText, DIST_COLOR, Fonts.DEFAULT_SMALL);
+            addCell(p, lay.xCred, y, lay.wCred, ROW_HEIGHT, credText, GOLD_CREDITS, Fonts.DEFAULT_SMALL);
+            addCell(p, lay.xSup, y, lay.wSup, ROW_HEIGHT, suppliesCellText(r), hidesFleetTotals(r) ? SUPPLY_UNKNOWN_COLOR : suppliesColor(r), Fonts.DEFAULT_SMALL);
+            float shipX = shipTextX(lay, shipText, tw);
+            addCell(p, shipX, y, lay.xShip + lay.wShip - shipX, ROW_HEIGHT, shipText, SHIPS_COLOR, Fonts.DEFAULT_SMALL);
             if (showLatency) {
                 MultiplayerHelperClient.Status hst = null;
                 try {
@@ -1902,11 +2181,11 @@ public final class MultiplayerHudPanel {
                 String supplies = suppliesTooltip(r);
                 if (supplies != null && !supplies.isEmpty()) pingTip.append('\n').append(supplies);
                 boolean warn = !r.isLocal && isConnectionUnhealthy(stalled, lossPct, reconnecting);
-                float textX = lay.xPing + (warn ? 14f : 0f);
-                float textW = Math.max(20f, lay.wPing - (warn ? 14f : 0f));
+                float textX = lay.xPing;
+                float textW = warn ? Math.max(0f, lay.wPing - PING_WARNING_GAP - PING_WARNING_ICON_W) : lay.wPing;
                 if (warn) warningPeers.add(r.peerId);
                 else warningPeers.remove(r.peerId);
-                putCell(p, textX, y, textW, ROW_HEIGHT, fitText(clip(pingText, 7), textW - 2f, tw),
+                putCell(p, textX, y, textW, ROW_HEIGHT, pingText,
                         r.isLocal ? new Color(130, 195, 175) : latencyColor(r.level), Fonts.DEFAULT_SMALL,
                         pingTip.toString(), false, true);
             }
@@ -1942,7 +2221,16 @@ public final class MultiplayerHudPanel {
 
     /** Left offset of the name text: room for the role icon, plus a subtle indent for co-pilots. */
     public static float nameIndent(PlayerRow r) {
-        return ROLE_ICON_W + (isRiderRow(r) ? RIDER_INDENT : 0f);
+        return ROLE_ICON_W + (isIndentedChildRow(r) ? RIDER_INDENT : 0f);
+    }
+
+    /**
+     * Child rows are indented unless sorting proved they are unattached (no fleet owner in the list).
+     * Rows that have not been through sorting keep the rider indent.
+     */
+    public static boolean isIndentedChildRow(PlayerRow r) {
+        if (r == null || r.treeConnector == TREE_UNATTACHED) return false;
+        return isRiderRow(r) || isAttachedChildRow(r);
     }
 
     public static final int ICON_NONE = 0;
@@ -2076,13 +2364,19 @@ public final class MultiplayerHudPanel {
         return Global.getSettings().createCustom(10f, 10f, new BaseCustomUIPanelPlugin());
     }
 
-    /** Truncates {@code text} with ".." only when it is wider than {@code avail} pixels. */
+    /** Truncates flexible text with "..." only when it is wider than {@code avail} pixels. */
     static String fitText(String text, float avail, TextWidth tw) {
-        if (text == null) return "";
-        if (measure(tw, text) <= avail) return text;
-        String t = text;
-        while (t.length() > 1 && measure(tw, t + "..") > avail) t = t.substring(0, t.length() - 1);
-        return t + "..";
+        String value = singleLine(text);
+        if (measure(tw, value) <= avail + 0.01f) return value;
+        final String ellipsis = "...";
+        if (avail <= 0f || measure(tw, ellipsis) > avail + 0.01f) return "";
+        int end = value.length();
+        while (end > 0) {
+            end = value.offsetByCodePoints(end, -1);
+            String candidate = value.substring(0, end).trim() + ellipsis;
+            if (measure(tw, candidate) <= avail + 0.01f) return candidate;
+        }
+        return ellipsis;
     }
 
     private void removePanel() {
@@ -2189,9 +2483,8 @@ public final class MultiplayerHudPanel {
             MpUiPrimitives.drawVanillaWindowFrame(x, y, w, h, a, null);
 
             float cy = y + h - iconTopOffset;
-            // Column header vanilla sprites: Distance, Ship count, Pause, Speed-Up
-            MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_DISTANCE, x + lay.xDist + 14f, cy, 14f, a);
-            MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_SHIP, x + lay.xShip + lay.wShip * 0.5f, cy, 13f, a);
+            // Column header vanilla sprites: Ship count, Pause, Speed-Up
+            MpUiPrimitives.drawSprite(MpUiPrimitives.ICON_SHIP, x + shipCenter(lay), cy, SHIP_HEADER_ICON_W, a);
 
             // Role icons + Pause/Play and Speed-Up vanilla sprites
             if (rows != null) {
@@ -2208,9 +2501,11 @@ public final class MultiplayerHudPanel {
                     if (rr == null || isHostDisconnectStatusRow(rr) || "_waiting".equals(rr.peerId)) continue;
                     float rcy = (y + h) - (rowsTopOffset() + ri * ROW_HEIGHT + ROW_HEIGHT * 0.5f);
                     boolean rider = isRiderRow(rr);
-                    float ix = x + lay.xPlayer + 6f + (rider ? RIDER_INDENT : 0f);
-                    if (rider) {
-                        // Crisp right-angle tree connector under parent fleet row
+                    boolean child = isIndentedChildRow(rr);
+                    float ix = x + lay.xPlayer + 6f + (child ? RIDER_INDENT : 0f);
+                    if (isAttachedChildRow(rr)) {
+                        // Right-angle tree connector to the fleet owner above: continues down the spine
+                        // for non-last children, ends at the elbow for the last child of that owner.
                         float spineX = x + lay.xPlayer + 6f;
                         GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT);
                         try {
@@ -2220,22 +2515,24 @@ public final class MultiplayerHudPanel {
                             GL11.glColor4f(0.45f, 0.68f, 0.78f, 0.80f * a);
                             GL11.glLineWidth(1.25f);
                             GL11.glBegin(GL11.GL_LINE_STRIP);
-                            GL11.glVertex2f(spineX, rcy + ROW_HEIGHT * 0.45f);
+                            GL11.glVertex2f(spineX, rcy + ROW_HEIGHT * 0.5f);
+                            GL11.glVertex2f(spineX, rr.treeConnector == TREE_MID ? rcy - ROW_HEIGHT * 0.5f : rcy);
+                            GL11.glEnd();
+                            GL11.glBegin(GL11.GL_LINES);
                             GL11.glVertex2f(spineX, rcy);
                             GL11.glVertex2f(ix - RIDER_CONNECTOR_END_INSET, rcy);
                             GL11.glEnd();
                         } finally {
                             GL11.glPopAttrib();
                         }
-                        MpUiPrimitives.drawSprite(SPRITE_ROLE_RIDER, ix, rcy, 14f, a);
-                    } else if (isRoomHost(rr)) {
-                        MpUiPrimitives.drawSprite(SPRITE_ROLE_HOST, ix, rcy, 14f, 14f, a, GOLD_CREDITS);
-                    } else {
-                        MpUiPrimitives.drawSprite(SPRITE_ROLE_OWN_FLEET, ix, rcy, 14f, a);
                     }
+                    MpUiPrimitives.drawRegisteredSprite(roleSpriteFor(rr), ix, rcy,
+                            ROLE_SPRITE_SIZE, ROLE_SPRITE_SIZE, a);
 
                     if (lay.showLatency && warningPeers.contains(rr.peerId)) {
-                        MpUiPrimitives.drawNativeSprite(MpUiPrimitives.ICON_WARNING, x + lay.xPing + 6.5f, rcy, 13f, 13f, a);
+                        MpUiPrimitives.drawNativeSprite(MpUiPrimitives.ICON_WARNING,
+                                    x + pingWarningLeft(lay, compactPing(rr.latencyLine), currentMeasurer) + PING_WARNING_ICON_W * 0.5f,
+                                    rcy, PING_WARNING_ICON_W, PING_WARNING_ICON_W, a);
                     }
                     int pi = pauseColumnIcon(rider, time.paused, time.pauseVote(rr.peerId));
                     float pcx = x + lay.xPause + lay.wPause * 0.5f;

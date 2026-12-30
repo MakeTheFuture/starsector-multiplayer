@@ -2,9 +2,26 @@
 
 All notable changes to **Multiplayer** for Starsector 0.98.5a-RC10.
 
-## 1.1.0
+## 2.0.0
+
+The biggest update since 1.0. Everyone playing together needs to install Multiplayer 2.0.0.
+
+**Saves:** 1.0 campaign saves are expected to carry over. 2.0 still reads the Multiplayer data stored by 1.0, and returns any ships that an older version shelved to the Host's fleet. This was not separately tested live for this release, so back up important saves before upgrading.
+
+### Highlights
+
+- **Modder sync API:** other mods can opt in to share their own custom state between players. Off by default. See `docs/MODDER_API.md`.
+- **Spectator Mode (early preview):** watch the Host's campaign, conversations and live battles without being able to change the game.
+- **Ride in the Host's fleet:** ask to ride as a co-pilot. The Host approves you and assigns or accepts your ship. Share the fleet, cargo, credits and officers, and refit ships together, with one player editing at a time. When you return, choose your previous ship, bring ships from a save, let the Host assign a ship, or start with a fresh ship.
+- **Host disconnect recovery:** if the Host's connection drops, guests pause and retry for 30 seconds. If the same Host session returns, play continues. Otherwise guests return to single-player and can keep playing or save.
+- **PvP with riders:** PvP is not available while a player is riding in either fleet.
+- **Switching from riding to your own fleet:** save before leaving, then rejoin as Own Fleet and import a fleet.
+- **Time controls:** in co-op battles any participant can pause or resume, and the battle speeds up when everyone in it holds Shift. In PvP both opponents must pause or resume, and speed-up is off. See the Time controls table in `README.md`.
+- **Shared Claim Victory:** when the enemy is in full retreat in a co-op battle, any player in that battle can choose Claim Victory from the Escape menu to end the battle in victory for everyone.
 
 ### New features
+
+- **Host-controlled `cosmeticMods` parity exemptions:** Hosts can now list look-only mod IDs in `cosmeticMods` (empty by default, max 64 IDs) that may be missing, extra, or any version on joining clients across the lobby browser, helper handshake, `HELLO` re-check, Direct LAN, and rejoins. Only the Host's list counts (Guests cannot exempt their own mods), Starsector/Multiplayer versions and `multiplayer` itself remain strictly enforced, full real mod lists are always transmitted, and **Compare Mods** visibly marks exempted rows and shows the Host's full allowed cosmetic mods list when non-empty.
 
 - **Live Read-Only Spectator Mode:** join any running session as a read-only spectator from the Join screen or fleet setup dialog to watch the Host's campaign, dialogues, and battles live without modifying fleets, cargo, markets, or missions. Spectators appear with a muted `Spectating` status in the Players panel.
 - **Dynamic starter fleet presets:** joining players who start a fresh fleet can choose from starter fleet presets generated dynamically from their installed ships.
@@ -20,13 +37,34 @@ All notable changes to **Multiplayer** for Starsector 0.98.5a-RC10.
 - **Mission & storyline isolation:** the Host leads storyline and Galatia Academy missions while Own-Fleet teammates follow read-only storyline Intel cards and run independent personal contracts without duplicate rewards.
 - **Ride-Along captain lock:** Host and other human players' captains are now locked in the Ride-Along Fleet screen using Starsector's native unremovable captain lock, preventing accidental reassignment and live sync flicker loops while keeping full Host reassignment authority.
 - **Players HUD & UI polish:** cleaner Supplies column spacing, wider Join password input, colored dialogue vote tags with Comm Directory mirroring, and smoother post-battle summaries.
+- **Spectator live combat observation & clean exit:** Read-only Spectators now enter live co-op battles without getting stuck on the deployment screen, receive a continuous live ship/weapon feed from the Host even when no Rider or Own-Fleet partner is fighting, never see own-ship command handoff messages, and return cleanly to the campaign as soon as the Host finishes the battle.
+- **Ride-Along shared battle lifecycle & flagship reassignment:** Ride-Along players now stay in the Host's battle and exit together when the Host's battle ends; if the Host loses their ship with no unpiloted ship remaining, the Host watches without taking a Rider's ship until all remaining Rider ships retreat, fall, or win; joined Riders keep their membership after a fleet wipe/respawn without re-approval; and post-battle flagship reassignment claims a surviving Rider ship for the Host without creating free cloned replacement ships (leaving shipless Riders riding along until a spare exists).
+- **PvP Concede button:** the red Concede button now sits below Search & Destroy and Retreat in the tactical map, aligned with both buttons, without covering the vanilla combat orders.
+
+### Joining & synchronization
+
+- **Mirrored Comm Directory:** Ride-Along players see Starsector's native Comm Directory, with contact voting and vote badges. The contacts are resynchronized from the Host if they differ.
+- **Host campaign clock:** the Host always owns the campaign date, and guests receive it when joining and periodically, including while the Host is busy or in combat.
+- **Pre-join fleet choice:** the fleet choice made before joining, including importing a saved fleet, is carried into the campaign without asking again.
+- **Quick reconnect:** a returning player can reconnect while their previous connection is closing, without being told the game is full.
+- **Lobby Browser joins:** joining a game from the Lobby Browser connects even when automatic connection is turned off.
+- **Teammates stay identified:** while Always Show Partner or Shared Radar is on, a teammate's fleet stays identified on the map and radar even when that teammate turns their transponder off. With both settings off, the teammate's own transponder state is shown as before.
+- **Safer system authority handoffs:** a player no longer takes over a star system's NPC simulation until they have received the current NPC set and ship rosters, placeholder mirror fleets are never promoted into permanent fleets, and backup takeovers preserve local fleets they cannot replace.
+- **Reputation-based guest spawn:** new Own Fleet guests no longer appear next to the Host. They start in Corvus unless Jangala's current owner is hostile to them; when it is hostile, they start at the home market of the friendliest non-hostile faction, or the least unfriendly core market if every faction is hostile. The placement waits briefly for faction standings to match the Host, clears any leftover course, and recenters the camera.
 
 ### Storage & security
 
 - **Consistent market stock:** every player now sees the same commodities, weapons, fighters and ships when opening a market or refit screen, and markets update for everyone after a trade. Personal storage at other factions' markets is kept private.
+- **No duplicate market stock while trading:** items a player has moved into or out of a market but not yet confirmed, including an item held on the cursor, are no longer counted twice or lost when market stock is synchronized. Aborting restores the stock, and confirming applies the trade exactly once.
+- **Rejected shared-market trade rollback:** when the Host rejects an Own Fleet guest's shared-market purchase or sale (for example because market stock changed or a limit was hit), the guest's credits, cargo, and ships are rolled back automatically and a notice is logged to the campaign feed and chat history.
 
 - **Organized runtime folders:** relocated logs, save backups, debug bundles, and saved guest fleets under `saves/common/Multiplayer/`.
 - **Hardened local helper endpoints:** added Host-only and strict peer-ID validation to `/host/unblock` and full CSRF/path-traversal/secret-scrubbing checks on `/debug/bundle`.
+
+### Player List
+
+- **Ride-Along portrait icon:** Ride-Along captain portraits show the same crew icon as the Player List, tinted cyan inside the portrait badge.
+- **Consistent player order:** the Players panel and the In-Session Players list show the Host first, followed by Own Fleet players, Ride-Along players, and Spectators, alphabetically within each group on every player's screen. The In-Session Players list labels Spectators as `Spectator`.
 
 ### License
 
@@ -96,6 +134,7 @@ The first public release of Multiplayer.
 ### Multiplayer Helper and diagnostics
 
 - Helper launchers live in `helper/windows/` and `helper/linux/` with lowercase names, and the helper finds the Starsector install from those subfolders.
+- **Numbered helper launchers:** the launchers are named `start-helper-1` through `start-helper-4` and `start-helper-and-game-1` through `start-helper-and-game-4`, so they sort as the four helper-only launchers followed by the four helper-and-game launchers, each in window order.
 - `starsector.log` gets short, structured Multiplayer entries for key events, with optional extra detail via `verboseLogging`.
 - Everyone must run the same Multiplayer version, and a clear message explains it when they don't.
 

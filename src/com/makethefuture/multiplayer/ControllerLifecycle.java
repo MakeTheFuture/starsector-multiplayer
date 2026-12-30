@@ -64,6 +64,7 @@ public final class ControllerLifecycle {
 
     /** Registry-level onLoad and save-hygiene entries (also used directly by RollingExitBackupController). */
     private static final List<Entry> ENTRIES = Collections.unmodifiableList(Arrays.asList(
+            new Entry("DirectSaveLoader", s -> DirectSaveLoader.clearTitleScreenCache(), null, null),
             new Entry("HumanPortraitBadgeController", s -> HumanPortraitBadgeController.onLoad(), null, null),
             new Entry("NativeTradeSession", s -> { if (s != null) NativeTradeSession.cleanupAllLeaks(s); },
                     s -> { if (s != null) NativeTradeSession.cleanupAllLeaks(s); }, null),
@@ -169,12 +170,14 @@ public final class ControllerLifecycle {
 
     /** Ordered campaign-tick disconnect cleanup (invoked on linked -> unlinked transition in MultiplayerCampaignScript.advance). */
     private static final List<CampaignStep> CAMPAIGN_DISCONNECT = Collections.unmodifiableList(Arrays.asList(
+            new CampaignStep("SharedScreenSyncController", (s, r) -> SharedScreenSyncController.get().onCampaignDisconnect(s)),
             new CampaignStep("PartnerFleetRegistry", (s, r) -> { if (r != null) r.reset(); }),
             new CampaignStep("NativeTradeSession", (s, r) -> NativeTradeSession.cleanupAllLeaks(s))
     ));
 
     /** Ordered session-shutdown disconnect cleanup (invoked by MultiplayerSession.shutdownAll). */
     private static final List<SessionStep> SESSION_DISCONNECT = Collections.unmodifiableList(Arrays.asList(
+            new SessionStep("SharedScreenSyncController", () -> SharedScreenSyncController.get().onSessionDisconnect()),
             new SessionStep("HumanPortraitBadgeController", () -> HumanPortraitBadgeController.disconnect()),
             new SessionStep("MultiplayerSyncAPI", () -> com.makethefuture.multiplayer.api.MultiplayerSyncAPI.onSessionDisconnect())
     ));

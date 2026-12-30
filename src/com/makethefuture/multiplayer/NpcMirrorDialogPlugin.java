@@ -34,7 +34,8 @@ public final class NpcMirrorDialogPlugin implements InteractionDialogPlugin {
     public void init(InteractionDialogAPI dialog) {
         this.dialog = dialog;
         LiveCombatController live = LiveCombatController.get();
-        if (MultiplayerSession.get().isLinked() && live.getPhase() == LiveCombatController.Phase.CAN_JOIN && !live.isPvp()) {
+        if (MultiplayerSession.get().isLinked() && live.getPhase() == LiveCombatController.Phase.CAN_JOIN && !live.isPvp()
+                && LiveCombatGame.matchesActiveCoopEnemy(dialog.getInteractionTarget())) {
             dialog.getTextPanel().addPara("Your partner is fighting this fleet. You can join the battle as an ally.");
             dialog.getOptionPanel().addOption(JOIN_BATTLE, OPTION_JOIN);
         } else {

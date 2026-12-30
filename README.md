@@ -2,7 +2,7 @@
 
 ![Multiplayer banner](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/multiplayer-banner.jpg)
 
-<p align="center"><b>Multiplayer 1.1 is here. The Sector is open for company.</b></p>
+<p align="center"><b>Multiplayer 2.0 is here. The Sector is open for company.</b></p>
 
 <p align="center"><b>The Sector is big. Bring backup. Or bring a rival.</b></p>
 
@@ -12,20 +12,14 @@ Starsector was built as a lonely job: one captain, one fleet, one very quiet bri
 
 No port forwarding. No rented server. No save-file juggling. Start the Multiplayer Helper, host a game, and share a room code.
 
-![The Multiplayer button sits right on the main menu.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/01_main_menu.png)
-*The Multiplayer button sits right on the main menu.*
-
-**Version 1.1.0** for Starsector **0.98.5a-RC10** · GNU AGPLv3 + Starsector Linking Exception · Full source bundled · Windows and Linux `x86_64`
+**Version 2.0.0** for Starsector **0.98.5a-RC10** · GNU AGPLv3 + Starsector Linking Exception · Full source bundled · Windows and Linux `x86_64`
 
 ## Find a crew
 
 Browse public games, join a friend's game with a room code, or connect directly on your local network. See each lobby's ping before you join, pick a fresh starter fleet tailored to your installed ships, scroll through your existing saves to import a fleet, ride aboard the Host's fleet as a co-pilot, or join in **Spectator Mode** to watch live. Up to 4 players by default, and the Host can raise that up to 8.
 
-![Hosting a game: pick a save and set a password if you want one.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/02_host_screen.png)
-*Hosting a game: pick a save and set a password if you want one.*
-
-![The Lobby Browser lists live public games with their ping.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/03_lobbies_screen.png)
-*The Lobby Browser lists live public games with their ping.*
+![A read-only Spectator joins the Host's game and shows as Spectating in the Players panel.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/01_spectator_joined_watching.png)
+*A read-only Spectator joins the Host's game and shows as Spectating in the Players panel.*
 
 ## One Sector, shared
 
@@ -40,15 +34,9 @@ Browse public games, join a friend's game with a room code, or connect directly 
 - **Raids and bombardments:** when someone raids a colony or bombards a planet, other players in the same star system see the effect on the campaign map.
 - **Pings and distress calls:** mark a spot for the team or call for help with a distress beacon.
 
-![Following a teammate across the campaign map.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/04_campaign_follow.png)
-*Following a teammate across the campaign map.*
-
 ## Trade face to face
 
 Hail a nearby teammate and open Starsector's own trade screen. Swap credits, fuel, supplies, weapons, fighters and whole ships, watch each other's offers update live, and confirm together.
-
-![The live player trade window.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/05_player_trade.png)
-*The live player trade window.*
 
 ## Fight together. Or don't.
 
@@ -59,14 +47,21 @@ Hail a nearby teammate and open Starsector's own trade screen. Swap credits, fue
 - **Simulated PvP:** fight it out live, then get every ship, crew member and readiness point back afterwards. Bragging rights only.
 - **Several players** can fight in the same battle.
 
-![A Real PvP battle, side by side.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/06_pvp_battle.png)
-*A Real PvP battle, side by side.*
+![The Host fighting a Hegemony patrol in a live battle while a Spectator watches.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/02_host_coop_combat.png)
+*The Host fighting a Hegemony patrol in a live battle while a Spectator watches.*
 
-![A co-op battle against a hostile fleet.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/07_coop_battle.png)
-*A co-op battle against a hostile fleet.*
+![The Spectator sees the Host's post-battle dialog as a read-only mirror, with the note that the Host's battle has ended.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/03_spectator_mirrored_post_battle_dialog.png)
+*The Spectator sees the Host's post-battle dialog as a read-only mirror, with the note that the Host's battle has ended.*
 
-![Host and Guest fighting side by side in the same battle.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/08_splitscreen_combat.png)
-*Host and Guest fighting side by side in the same battle.*
+## Spectator Mode (early preview)
+
+Join a running game as a **read-only Spectator** from the Join screen. You watch the Host's campaign, conversations and battles live, without changing anyone's fleet, cargo, credits or missions. In battles you watch without a deployment dialog. The Host's conversations appear on your screen as read-only mirrors, so you can follow the crew's decisions as they happen. Spectators cannot trade, vote or steer, and the Host decides what happens.
+
+Spectator Mode is an early preview aimed at tournaments, streamers and co-op broadcasts. Larger competitive and broadcast spectator tools are planned for a later release.
+
+## Modders: sync API
+
+Other mods can opt in to `MultiplayerSyncAPI` to share their own custom state between players in a Multiplayer session. It is off by default, and messages only flow between players whose mods registered the same channel and version. See [docs/MODDER_API.md](docs/MODDER_API.md).
 
 ## Talk it out
 
@@ -74,8 +69,46 @@ Press Enter to chat with your crew. Joins, departures, trades and battles show u
 
 The Player List in the top-right corner shows who is doing what and where, along with everyone's credits, supplies, ships, and ping at a glance.
 
-![In-game chat with session notices.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/09_ingame_chat.png)
-*In-game chat with session notices.*
+## Riding in the Host's fleet
+
+Join with **Ride in Host's Fleet** to fly as a co-pilot aboard the Host's fleet. The Host approves each rider before they join. You share the Host's fleet, cargo, credits and officers, and one player edits at a time.
+
+| Area | In-Game Action | Supported? | How It Works |
+| :--- | :--- | :---: | :--- |
+| **Campaign** | Riding with the Host across systems & hyperspace | Yes | Your camera follows the Host's fleet automatically, sharing the Host's vision and sensors. |
+| **Campaign** | Steering the fleet (click-to-move, WASD, sector map course plotting) | Host only | The Host steers the fleet and plots courses. |
+| **Campaign** | Fleet abilities (`1`–`0` hotbar, Transverse Jump, Sustained Burn, etc.) | Host only | The Host controls all fleet abilities. |
+| **Campaign** | Interacting with planets, stations, NPC fleets, & salvage on the map | Host only | The Host handles all map encounters, docking, and salvage. |
+| **Campaign** | Shared pause (Space) & campaign speed-up (Shift) | Follows Host | The Host and players with their own fleets control campaign time. Your Space or Shift press shows them a gray signal. |
+| **Campaign** | Sector Map (`Tab`), Intel (`E`), & Codex (`F2`) | Yes | Browse freely; only plotting a fleet course on the map is Host-only. |
+| **Campaign** | Map pings & distress pings | See controls | Alt + P pings your current location and Alt + B sends a distress beacon during open campaign flight. |
+| **Campaign** | Low-supply, low-fuel, & accident warning pop-ups | Yes | Everyone in the fleet sees fleet warnings and dismisses their own copy. |
+| **Fleet & Economy** | Shared Fleet (`F`), Cargo (`I`), & Officers (`O`) | Yes | Full shared access to the Host's fleet, cargo, credits, and officers — one player edits at a time so changes never overwrite each other. |
+| **Fleet & Economy** | Refit (R) | Yes | Refit ships in the shared fleet together using shared weapons, hullmods, and credits. Changes appear live for everyone. |
+| **Fleet & Economy** | Character skills (`C`) | Yes | You act as a free, cap-exempt officer on your piloted ship: your personal combat skills apply to your ship, while fleet-wide campaign skills come from the Host's commander. |
+| **Fleet & Economy** | Colonies (`D`) | Yes | Shared colony management — riders and the Host can manage industries, upgrades, cores, and admins together. |
+| **Fleet & Economy** | Trading with an Own Fleet player | Yes | Either the Host or a rider can trade using the shared cargo and credits (one editor at a time). While a rider trades, the Host's fleet holds position with an on-screen notice, and completed trades appear in chat. Live 3-way trade viewing is not supported yet. |
+| **Combat** | Auto-joining the Host's battles & piloting your ship | Yes | You automatically join the Host's battles and pilot your assigned ship normally. |
+| **Combat** | Switching ships mid-battle (`Tab` -> `T` shuttle pod) | Yes | If your ship is disabled or you want to switch, you can transfer command to any surviving AI ship in the fleet. |
+| **Combat** | Tactical map (`Tab`) & AI fleet orders | Yes | View the full tactical map and co-command AI ships alongside the Host. |
+| **Combat** | Combat pause (Space), combat speed-up (Shift) & ship retreat | Yes | In co-op battles, any participant can pause or resume. Everyone in the battle holds Shift to speed up. |
+| **Combat** | Post-battle pursuit, ship recovery, & salvage | Host only | The Host handles pursuit, recovery, and salvage; recovered ships, cargo, and credits appear right in the shared fleet. |
+| **Combat** | Shared Loot Split | Excluded | Riders already share the Host's credits directly, so Shared Loot Split doesn't split a separate share to them. |
+| **Multiplayer** | PvP battles involving a fleet with riders | No | Blocked while any player is riding in the fleet. |
+| **Multiplayer** | Leaving the Host's fleet mid-session to fly solo | No | Mode switching happens on join or rejoin only: save before leaving, then rejoin as Own Fleet (Import) to fly on your own. |
+| **Multiplayer** | Rejoining a session | Yes | Rejoin directly into your previous ship, or pick a different mode on rejoin. |
+| **Multiplayer** | Host disconnect | Yes | If the Host drops, the game pauses once and your Player List shows "Host disconnected — reconnecting..." while it retries for 30 seconds. If the same Host session comes back in time, play resumes where it was. If not, or if the Host restarted or loaded a different save, you return cleanly to single-player, can keep playing or save, and any shared editing or trade locks are released. Another player taking over as Host is planned for a later release. |
+
+## Time controls
+
+| Who is in the game | Campaign pause (Space) | Campaign speed-up (Shift) | Combat pause (Space) | Combat speed-up (Shift) |
+| --- | --- | --- | --- | --- |
+| Playing alone in Multiplayer | Pauses and resumes instantly | Speeds up instantly | Normal single-player pause | Normal single-player speed-up |
+| Host + riders only | Host only, immediately | Host only | Any player in the battle pauses; any player resumes | Everyone in the battle holds Shift |
+| Two or more players with their own fleets, with or without riders | Every player with their own fleet must vote to pause and to resume | Every player with their own fleet must ask for it | Any player in the battle pauses; any player resumes | Everyone in the battle holds Shift |
+| PvP (real or simulated) | Same as the campaign rule for that game | Same as the campaign rule for that game | Both opponents must pause; both must resume | Off |
+
+Players with their own fleets are the Host and Own Fleet players. Riders and Spectators follow the Host's campaign time. A rider pressing Space or Shift shows a gray signal in the Players panel but does not vote on campaign time; riders do take part in combat speed-up. Following a player who asks for campaign speed-up counts as asking for it too, along a whole follow chain. A combat pause shows **Paused by <Name> — press Space to resume**.
 
 ## Players HUD
 
@@ -92,8 +125,9 @@ Each row shows, from left to right: the player's name, their **Status**, their *
 - **Supplies:** shows how many supplies a fleet carries and how many days they will last, for example `40 (18d)`. The colour tells you how long they will last: green for more than 60 days, yellow for 30 to 60, orange for 15 to 30, and red for less than 15. Gray means unknown.
 - **Time signals:** gray fast-forward or pause icons show that a co-pilot would like to speed up or pause. Co-pilots do not vote on shared time.
 - **Ping:** your own row shows `You`. For other players, the ping is a calm blue when the connection is healthy, amber when they are connected through the relay, and red when the connection is slow (over 250 ms). Hover over a player's ping to see whether the connection is direct or relayed, and the current ping and packet loss alongside the worst values from the last 30 seconds.
-- **Riders under the Host:** players who joined with **Ride in Host's Fleet** are listed indented under the Host's row, marked with `└`. If you are the Host, their distance reads `Aboard`.
-- **Captain portraits:** during a multiplayer session, the Host's captain portrait has a gold star in the bottom-right corner, and other human players have a blue dot there. These marks disappear when the session ends and are not stored in saved games.
+- **Player order:** the Players panel and the Players list in the Multiplayer window show the Host first, then players flying their own fleet, then Ride-Along players, then Spectators. Within each group, players are listed alphabetically by name, ignoring capital letters. Every player sees the same order, and your own row is marked `You` wherever it falls.
+- **Ride-Along players:** players who joined with **Ride in Host's Fleet** are shown indented with a co-pilot icon. If you are the Host, their distance reads `Aboard`.
+- **Captain portraits:** during a multiplayer session, the Host's captain portrait has a gold star in the bottom-right corner, and other human players have the cyan Ride-Along crew icon from the Player List there. These marks disappear when the session ends and are not stored in saved games.
 - **Click a teammate's name** to set a course to them. If they are in the same star system, the course leads to their fleet; if they are elsewhere, it leads to their star system or their spot in hyperspace. A short message confirms, for example `Course set to Alex in Corvus.`
 - **Red `×` (Host only):** the Host sees a small red `×` at the right end of every other player's row. Clicking it asks `Are you sure you want to kick ...?`, with an option to block that player from rejoining this session.
 - **Minimize:** click the small triangle in the panel's top-right corner to shrink it to a small square, and click the square to bring it back. Your choice is remembered the next time you play.
@@ -103,16 +137,13 @@ Each row shows, from left to right: the player's name, their **Status**, their *
 
 The Multiplayer Helper is a small separate program that runs next to the game. Starsector's built-in mod security stops mods from reading or copying save files or connecting players over the internet without port forwarding, so the helper handles online lobbies, connections and save sharing for you. It comes ready to run for Windows and Linux (`x86_64`), with its full source included. Direct LAN play works without it.
 
-![The Multiplayer Helper running next to the game.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/10_helper_running.png)
-*The Multiplayer Helper running next to the game.*
-
 ## Download and install
 
-Download `Multiplayer-1.1.0-0.98.5a-RC10.zip` from the [Releases page](https://github.com/MakeTheFuture/starsector-multiplayer/releases).
+Download `Multiplayer-2.0.0-0.98.5a-RC10.zip` from the [Releases page](https://github.com/MakeTheFuture/starsector-multiplayer/releases).
 
 1. Extract it so you end up with `Starsector/mods/Multiplayer/mod_info.json`.
 2. Enable **Multiplayer** in the launcher's Mods tab.
-3. To play online, start the Multiplayer Helper: on Windows run `start-multiplayer-helper.bat` (or `start-multiplayer-helper-and-game.bat` to launch both the helper and Starsector together) in `mods/Multiplayer/helper/windows`; on Linux run `start-multiplayer-helper.sh` (or `start-multiplayer-helper-and-game.sh`) in `mods/Multiplayer/helper/linux`.
+3. To play online, start the Multiplayer Helper: on Windows run `start-helper-1.bat` (or `start-helper-and-game-1.bat` to launch both the helper and Starsector together) in `mods/Multiplayer/helper/windows`; on Linux run `start-helper-1.sh` (or `start-helper-and-game-1.sh`) in `mods/Multiplayer/helper/linux`.
 4. Click **Multiplayer** on the main menu to host or join.
 
 Every game you host appears in the public Lobby Browser and also has a room code you can share with friends. To limit who can join, tick **Require a password** on the **Host Game** tab and enter a password. Password-protected games remain listed, and joining players must enter the correct password. If you try to join one without entering a password, the Join Game screen asks you to enter it before continuing. When you ask to ride in the Host's fleet, the joining screen tells you that it is waiting for the Host to approve; the save transfer progress bar appears once the Host approves and the transfer begins.
@@ -151,10 +182,10 @@ Other settings live in `saves/common/multiplayer_config.json`:
 | `port` | `19420` | Port used for Direct LAN play. |
 | `callsign` | `""` | Name other players see. |
 | `autoConnect` | `true` | Connect automatically when a campaign loads. |
-| `combatLockdown` | `true` | While playing together, battles cannot be paused, sped up or slowed down. |
+| `combatLockdown` | `true` | In shared battles, stops a player from pausing the battle on their own outside the shared pause. See **Time controls**. |
 | `showStatusBanner` | `true` | Show the small Multiplayer status line. |
 | `updatesPerSecond` | `10` | How often fleet positions are shared (1 to 20). |
-| `cosmeticMods` | `[]` | Ids of look-only mods that may differ between players. |
+| `cosmeticMods` | `[]` | Host-controlled list of look-only mod IDs that may differ (missing, extra, or any version) between Host and Guests. Empty by default; only the Host's list counts, and `multiplayer` cannot be exempted. |
 | `roomPassword` | `""` | Optional room password. |
 | `helperPort` | `19421` | Local port of the Multiplayer Helper. Change it only to run a second helper on the same PC. It can also be set on the **Advanced** tab of the Multiplayer window. |
 | `alwaysShowPartner` | `true` | Always see teammates and their map markers, or follow normal sensor range. |
@@ -166,21 +197,22 @@ Other settings live in `saves/common/multiplayer_config.json`:
 
 You can run up to four independent copies of Starsector on the same computer to test hosting, joining, co-piloting, or spectating locally:
 
-1. Run `start-multiplayer-helper-and-game.bat` (Windows) or `./start-multiplayer-helper-and-game.sh` (Linux) for the first window.
-2. Run the bundled second-, third-, or fourth-window launchers (`start-multiplayer-helper-and-game-second-window.bat`, etc.) for additional windows — or start just the helper with `start-multiplayer-helper-second-window.bat` and set **Helper Port** (`19422`, `19423`, or `19424`) on the **Advanced** tab.
+1. Run `start-helper-and-game-1.bat` (Windows) or `./start-helper-and-game-1.sh` (Linux) for the first window.
+2. Run the bundled launchers for windows 2, 3, or 4 (`start-helper-and-game-2.bat`, `start-helper-and-game-3.bat`, or `start-helper-and-game-4.bat`) for additional windows — or start just the helper with `start-helper-2.bat` and set **Helper Port** (`19422`, `19423`, or `19424`) on the **Advanced** tab.
 3. Each window automatically keeps its own player profile and helper port so windows do not overwrite each other's settings.
 
 ## Good to know
 
+- **PvP and riders:** PvP battles are blocked while any player is riding in the fleet ("PvP battles aren't supported while a player is riding in this fleet.").
+- **Leaving the Host's fleet to fly solo:** you can't switch modes in the middle of a session. Save before leaving, then rejoin and choose **Own Fleet** with **Import** to fly your own fleet.
+- **If the Host's connection drops:** riders see "Host disconnected — reconnecting..." in the Player List while the game retries for 30 seconds. If the same Host session returns in time, play continues where it was. Otherwise you return to single-player and can keep playing or save.
+- **Saves from 1.0:** campaign saves are normal Starsector saves. The Multiplayer data that 1.0 stored in saves is still read by 2.0, and ships that an older version shelved are returned to the Host's fleet when the save loads. Loading a 1.0 save in 2.0 has not been tested separately for this release, so keep a backup copy of important saves before upgrading.
 - **Player List Supplies colors:** the Supplies column shows days of supplies remaining — green above 60 days, yellow from 30 to 60, orange from 15 to 30, and red below 15.
-- Campaign speed-up and pausing are shared: they happen once every player agrees.
-- Combat pause and combat speed-up are off while playing together.
+- Pause and speed-up in campaign and combat follow the rules in the **Time controls** table above.
 - Each player should finish the Galatia tutorial, or pick a skip-tutorial start, before meeting up.
 - Shared objects, stations and NPC fleets cover the star systems or hyperspace areas the players are currently in.
 - Battle experience, faction standing and post-battle debris fields are shared; cargo loot after a battle stays with the player who fought.
-- **If the player hosting the room leaves**, the other players are disconnected cleanly and return to single-player with their own local fleets. The game then shows that Multiplayer is waiting to reconnect and keeps retrying. Hosting does not move to another player, so the room ends when its host leaves. Save your game and start a new room if you want to keep playing together.
-- **Ride in Host's Fleet** (joining as a single ship inside the Host's fleet) is still in development and requires further testing. Please report anything odd you see.
-- **Upcoming teaser video:** A short gameplay teaser (under 2 minutes) showing a player joining a Host lobby, trading with the Host, starting and conceding a PvP battle, following the Host, and flying off together is planned.
+- **If the player hosting the room leaves**, other players' games pause and retry for 30 seconds. If the same Host session returns in time, play continues where it was. Otherwise they return to single-player and can keep playing or save. Hosting does not move to another player.
 
 <details>
 <summary>Technical Details & Architecture</summary>
@@ -236,7 +268,12 @@ If something goes wrong while playing Multiplayer, you can save a debug bundle a
 
 See [CHANGELOG.md](CHANGELOG.md) for the full version history.
 
-### 1.1.0
+### 2.0.0
+
+- **Modder sync API:** other mods can opt in to share custom state between players ([docs/MODDER_API.md](docs/MODDER_API.md)).
+- **Ride in the Host's fleet:** join as a co-pilot after the Host approves you, rejoin your previous ship later, and share fleet management and refits.
+- **Host disconnect recovery:** guests retry for 30 seconds and resume if the same Host session returns.
+- **Time controls:** shared combat pause and speed-up, as described in **Time controls**.
 
 - **Live Read-Only Spectator Mode:** join any running session as a spectator to watch the Host's campaign and battles live without flying a fleet or editing their ships, cargo, or credits.
 - **Dynamic starter fleets & scrollable save picker:** when joining with your own fleet, pick from fresh starter fleet presets built from your installed ships, or scroll cleanly through all of your existing saves to import a fleet.

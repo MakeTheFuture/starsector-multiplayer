@@ -152,6 +152,7 @@ public final class NpcBattleController {
             if (m.getBool("on", false)) lockedByCommander.add(id);
             else lockedByCommander.remove(id);
         }
+        if (session.isLocalSpectator()) return;
 
         CampaignFleetAPI pf = sector.getPlayerFleet();
         LocationAPI here = pf == null ? null : pf.getContainingLocation();

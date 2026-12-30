@@ -79,6 +79,9 @@ public final class ContactsAndWorldManagersController {
     private boolean saving = false;
     private float pollTimer = 0f;
     private long seq = 0L;
+    private final Map<String, String> pendingCommDirResync = new LinkedHashMap<String, String>();
+    private final Map<String, Long> receivedCommDir = new LinkedHashMap<String, Long>();
+    private long receivedCommDirSeq = 0L;
     private final Map<String, String> lastCommDirSig = new LinkedHashMap<String, String>();
     private final Set<String> claimedBarEvents = new LinkedHashSet<String>();
     private final Map<String, String> claimedBarEventBy = new LinkedHashMap<String, String>();
@@ -86,6 +89,7 @@ public final class ContactsAndWorldManagersController {
     private final Map<String, String> lastBarOfferListSig = new LinkedHashMap<String, String>();
     private String lastContactsSig = "";
     private String lastCrisisSig = "";
+    private final Map<String, Float> lastPersonRel = new LinkedHashMap<String, Float>();
     private final Map<String, String> syncedWorldManagers = new LinkedHashMap<String, String>();
     private final List<EveryFrameScript> suppressedClientScripts = new ArrayList<EveryFrameScript>();
 
@@ -100,7 +104,32 @@ public final class ContactsAndWorldManagersController {
         saving = false;
     }
 
+    void queueCommDirResync(String marketId, String requester) {
+        synchronized (pendingCommDirResync) {
+            if (pendingCommDirResync.size() < 64 || pendingCommDirResync.containsKey(marketId)) {
+                pendingCommDirResync.put(marketId, requester);
+            }
+        }
+    }
+
+    long requestCommDirResync(String marketId) {
+        long before = commDirRevision(marketId);
+        MultiplayerSession session = MultiplayerSession.get();
+        session.sendTo(MultiplayerSession.HOST_PEER_ID,
+                ContactsAndWorldProtocol.buildCommDirResyncRequest(session.getLocalPeerId(), marketId));
+        return before;
+    }
+
+    long commDirRevision(String marketId) {
+        Long rev = receivedCommDir.get(marketId);
+        return rev == null ? 0L : rev.longValue();
+    }
+
     public void resetAll() {
+        receivedCommDir.clear();
+        synchronized (pendingCommDirResync) {
+            pendingCommDirResync.clear();
+        }
         restoreSuppressedScripts(Global.getSector());
         wasLinked = false;
         saving = false;
@@ -112,6 +141,7 @@ public final class ContactsAndWorldManagersController {
         lastBarOfferListSig.clear();
         lastContactsSig = "";
         lastCrisisSig = "";
+        lastPersonRel.clear();
         syncedWorldManagers.clear();
     }
 
@@ -120,6 +150,7 @@ public final class ContactsAndWorldManagersController {
         lastBarOfferListSig.clear();
         lastContactsSig = "";
         lastCrisisSig = "";
+        lastPersonRel.clear();
         syncedWorldManagers.clear();
         pollTimer = POLL_INTERVAL_S;
     }
@@ -159,7 +190,10 @@ public final class ContactsAndWorldManagersController {
         for (MultiplayerMessage msg : session.drainContactsWorldUpdates()) {
             if (msg == null || localId.equals(msg.get("origin", ""))) continue;
             if (ContactsAndWorldProtocol.COMM_DIR_SYNC.equals(msg.type)) {
-                applyCommDir(sector, msg.get("mid", ""), ContactsAndWorldProtocol.decodeCommDirMsg(msg));
+                String marketId = msg.get("mid", "");
+                if (applyCommDir(sector, marketId, ContactsAndWorldProtocol.decodeCommDirMsg(msg))) {
+                    receivedCommDir.put(marketId, Long.valueOf(++receivedCommDirSeq));
+                }
             } else if (ContactsAndWorldProtocol.BAR_EVENT_SYNC.equals(msg.type)) {
                 applyBarEvent(sector, msg.get("mid", ""), msg.get("eid", ""), msg.getBool("cl", false),
                         msg.get("by", ""), ContactsAndWorldProtocol.decodeBarActiveIds(msg));
@@ -169,7 +203,29 @@ public final class ContactsAndWorldManagersController {
             } else if (ContactsAndWorldProtocol.WORLD_MGR_SYNC.equals(msg.type)) {
                 applyWorldMgrEntry(sector, msg);
             } else if (ContactsAndWorldProtocol.CONTACT_SYNC.equals(msg.type)) {
-                applyContacts(sector, session, msg.get("byName", ""), ContactsAndWorldProtocol.decodeContactMsg(msg));
+                applyContacts(sector, session, msg.get("origin", ""), msg.get("byName", ""),
+                        ContactsAndWorldProtocol.decodeContactMsg(msg));
+            } else if (ContactsAndWorldProtocol.PERSON_REL_SYNC.equals(msg.type)) {
+                applyPersonRelSync(sector, session, msg);
+            }
+        }
+
+        if (session.isHostSide()) {
+            Map<String, String> requests;
+            synchronized (pendingCommDirResync) {
+                requests = new LinkedHashMap<String, String>(pendingCommDirResync);
+                pendingCommDirResync.clear();
+            }
+            for (Map.Entry<String, String> request : requests.entrySet()) {
+                try {
+                    EconomyAPI econ = sector.getEconomy();
+                    MarketAPI market = findCommDirMarket(sector, request.getKey());
+                    if (market == null || market.getCommDirectory() == null) continue;
+                    session.sendTo(request.getValue(), ContactsAndWorldProtocol.buildCommDirMsg(
+                            session.getLocalPeerId(), ++seq, market.getId(), captureCommDir(market)));
+                } catch (RuntimeException ex) {
+                    log.warn("Multiplayer: Comm Directory resync failed | market=" + request.getKey() + " | " + ex);
+                }
             }
         }
 
@@ -181,10 +237,15 @@ public final class ContactsAndWorldManagersController {
         if (pollTimer < POLL_INTERVAL_S) return;
         pollTimer = 0f;
 
+        if (!SessionAuthorityPolicy.canLocalPlayerMutateWorld(true, session.isLocalSpectator())) {
+            return;
+        }
+
         pollCommDirectories(sector, session, localId);
         pollContacts(sector, session, localId);
         pollBarEvents(sector, session, localId);
         if (session.isHostSide()) {
+            pollPersonReputations(sector, session, localId);
             pollColonyCrises(sector, session, localId);
             pollHostWorldManagers(sector, session, localId);
         }
@@ -205,13 +266,52 @@ public final class ContactsAndWorldManagersController {
                 ContactsAndWorldProtocol.COMM_DIR_SYNC, session.getLocalPeerId(), session.getWorldAuthorityPeerId());
     }
 
+    private static MarketAPI activeDialogMarket(SectorAPI sector) {
+        CampaignUIAPI ui = sector.getCampaignUI();
+        InteractionDialogAPI dialog = ui == null ? null : ui.getCurrentInteractionDialog();
+        SectorEntityToken target = dialog == null ? null : dialog.getInteractionTarget();
+        MarketAPI market = target == null ? null : target.getMarket();
+        return market != null && !market.isPlanetConditionMarketOnly() ? market : null;
+    }
+
+    /** Some stations, including Galatia Academy, have Comm Directories on markets outside the economy. */
+    static MarketAPI findCommDirMarket(SectorAPI sector, String marketId) {
+        if (sector == null || marketId == null || marketId.isEmpty()) return null;
+        EconomyAPI econ = sector.getEconomy();
+        MarketAPI market = econ == null ? null : econ.getMarket(marketId);
+        if (market != null) return market;
+        MarketAPI active = activeDialogMarket(sector);
+        if (active != null && marketId.equals(active.getId())) return active;
+        List<com.fs.starfarer.api.campaign.LocationAPI> locations = sector.getAllLocations();
+        if (locations != null) {
+            for (com.fs.starfarer.api.campaign.LocationAPI location : locations) {
+                if (location == null) continue;
+                for (SectorEntityToken entity : location.getAllEntities()) {
+                    if (entity == null || entity instanceof com.fs.starfarer.api.campaign.CampaignFleetAPI) continue;
+                    MarketAPI candidate = entity.getMarket();
+                    if (candidate != null && !candidate.isPlanetConditionMarketOnly()
+                            && marketId.equals(candidate.getId()) && candidate.getCommDirectory() != null) {
+                        return candidate;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+
     private void pollCommDirectories(SectorAPI sector, MultiplayerSession session, String localId) {
         if (!canSendCommDir(session)) return;
         try {
             EconomyAPI econ = sector.getEconomy();
             if (econ == null) return;
-            for (MarketAPI m : econ.getMarketsCopy()) {
-                if (m == null || m.isHidden() || m.getCommDirectory() == null) continue;
+            List<MarketAPI> markets = new ArrayList<MarketAPI>(econ.getMarketsCopy());
+            MarketAPI active = activeDialogMarket(sector);
+            boolean includeActive = active != null && active.getId() != null && !active.getId().isEmpty()
+                    && econ.getMarket(active.getId()) == null;
+            if (includeActive) markets.add(active);
+            for (MarketAPI m : markets) {
+                if (m == null || (m.isHidden() && !(includeActive && m == active)) || m.getCommDirectory() == null) continue;
                 List<CommPerson> list = captureCommDir(m);
                 String sig = signatureOf(list);
                 if (!sig.equals(lastCommDirSig.get(m.getId()))) {
@@ -264,10 +364,10 @@ public final class ContactsAndWorldManagersController {
         return out;
     }
 
-    private void applyCommDir(SectorAPI sector, String marketId, List<CommPerson> desired) {
-        if (sector == null || marketId == null || marketId.isEmpty() || sector.getEconomy() == null) return;
-        MarketAPI m = sector.getEconomy().getMarket(marketId);
-        if (m == null || m.getCommDirectory() == null) return;
+    private boolean applyCommDir(SectorAPI sector, String marketId, List<CommPerson> desired) {
+        if (sector == null || marketId == null || marketId.isEmpty() || sector.getEconomy() == null) return false;
+        MarketAPI m = findCommDirMarket(sector, marketId);
+        if (m == null || m.getCommDirectory() == null) return false;
         CommDirectoryAPI dir = m.getCommDirectory();
         try {
             Map<String, CommPerson> want = new LinkedHashMap<String, CommPerson>();
@@ -297,7 +397,9 @@ public final class ContactsAndWorldManagersController {
                 if (!cp.importance.isEmpty()) {
                     try { p.setImportance(PersonImportance.valueOf(cp.importance)); } catch (RuntimeException ignored) {}
                 }
-                if (p.getRelToPlayer() != null && Math.abs(p.getRelToPlayer().getRel() - cp.relToPlayer) >= 0.01f) {
+                if (cp.hasValidRel && ContactsAndWorldProtocol.isValidPersonRel(cp.relToPlayer)
+                        && p.getRelToPlayer() != null
+                        && Math.abs(p.getRelToPlayer().getRel() - cp.relToPlayer) >= 0.0005f) {
                     p.getRelToPlayer().setRel(cp.relToPlayer);
                 }
                 for (String t : ContactsAndWorldProtocol.decodeTags(cp.tags)) {
@@ -315,8 +417,10 @@ public final class ContactsAndWorldManagersController {
                 if (existing != null) existing.setHidden(cp.hidden);
             }
             lastCommDirSig.put(marketId, signatureOf(captureCommDir(m)));
+            return true;
         } catch (RuntimeException e) {
             log.warn("Multiplayer: error applying CommDirectory for " + marketId, e);
+            return false;
         }
     }
 
@@ -375,7 +479,123 @@ public final class ContactsAndWorldManagersController {
         return out;
     }
 
-    private void applyContacts(SectorAPI sector, MultiplayerSession session, String byName, List<ContactRecord> incoming) {
+    private void pollPersonReputations(SectorAPI sector, MultiplayerSession session, String localId) {
+        if (sector == null || session == null || !session.isHostSide()) return;
+        try {
+            Map<String, Float> current = collectAllPersonReputations(sector);
+            Map<String, Float> changed = new LinkedHashMap<String, Float>();
+            if (lastPersonRel.isEmpty()) {
+                changed.putAll(current);
+            } else {
+                for (Map.Entry<String, Float> e : current.entrySet()) {
+                    Float prev = lastPersonRel.get(e.getKey());
+                    if (prev == null || Math.abs(e.getValue().floatValue() - prev.floatValue()) >= 0.0005f) {
+                        changed.put(e.getKey(), e.getValue());
+                    }
+                }
+            }
+            lastPersonRel.clear();
+            lastPersonRel.putAll(current);
+            if (!changed.isEmpty()) {
+                session.send(ContactsAndWorldProtocol.buildPersonRelSyncMsg(localId, ++seq, changed));
+            }
+        } catch (RuntimeException e) {
+            log.warn("Multiplayer: error polling personal NPC reputations", e);
+        }
+    }
+
+    private static Map<String, Float> collectAllPersonReputations(SectorAPI sector) {
+        Map<String, Float> out = new LinkedHashMap<String, Float>();
+        if (sector == null) return out;
+        if (sector.getImportantPeople() != null && sector.getImportantPeople().getPeopleCopy() != null) {
+            for (com.fs.starfarer.api.characters.ImportantPeopleAPI.PersonDataAPI pd : sector.getImportantPeople().getPeopleCopy()) {
+                if (pd == null) continue;
+                recordPersonRel(out, pd.getPerson());
+            }
+        }
+        if (sector.getEconomy() != null && sector.getEconomy().getMarketsCopy() != null) {
+            for (MarketAPI m : sector.getEconomy().getMarketsCopy()) {
+                if (m == null || m.getCommDirectory() == null) continue;
+                for (CommDirectoryEntryAPI entry : m.getCommDirectory().getEntriesCopy()) {
+                    if (entry != null && entry.getEntryData() instanceof PersonAPI) {
+                        recordPersonRel(out, (PersonAPI) entry.getEntryData());
+                    }
+                }
+            }
+        }
+        if (sector.getIntelManager() != null) {
+            for (IntelInfoPlugin info : sector.getIntelManager().getIntel(ContactIntel.class)) {
+                if (info instanceof ContactIntel) {
+                    recordPersonRel(out, ((ContactIntel) info).getPerson());
+                }
+            }
+        }
+        return out;
+    }
+
+    private static void recordPersonRel(Map<String, Float> out, PersonAPI p) {
+        if (p == null || p.getId() == null || p.getId().trim().isEmpty() || p.getRelToPlayer() == null) return;
+        float rel = p.getRelToPlayer().getRel();
+        if (ContactsAndWorldProtocol.isValidPersonRel(rel)) {
+            out.put(p.getId().trim(), Float.valueOf(rel));
+        }
+    }
+
+    private void applyPersonRelSync(SectorAPI sector, MultiplayerSession session, MultiplayerMessage msg) {
+        if (sector == null || session == null || msg == null) return;
+        if (session.isHostSide()) {
+            log.warn("Multiplayer [SECURITY]: Host rejected incoming PERSON_REL_SYNC from peer " + msg.get("origin", ""));
+            return;
+        }
+        String origin = msg.get("origin", "");
+        if (!MultiplayerSession.HOST_PEER_ID.equals(origin)) {
+            log.warn("Multiplayer [SECURITY]: rejected PERSON_REL_SYNC from non-Host origin " + origin);
+            return;
+        }
+        Map<String, Float> incoming = ContactsAndWorldProtocol.decodePersonRelSyncMsg(msg);
+        if (incoming.isEmpty()) return;
+        for (Map.Entry<String, Float> e : incoming.entrySet()) {
+            String pid = e.getKey();
+            Float rel = e.getValue();
+            if (pid == null || pid.isEmpty() || rel == null || !ContactsAndWorldProtocol.isValidPersonRel(rel.floatValue())) {
+                continue;
+            }
+            PersonAPI local = findLocalPersonById(sector, pid);
+            if (local != null && local.getRelToPlayer() != null) {
+                local.getRelToPlayer().setRel(rel.floatValue());
+            }
+        }
+    }
+
+    private static PersonAPI findLocalPersonById(SectorAPI sector, String personId) {
+        if (sector == null || personId == null || personId.isEmpty()) return null;
+        if (sector.getImportantPeople() != null) {
+            PersonAPI p = sector.getImportantPeople().getPerson(personId);
+            if (p != null) return p;
+        }
+        if (sector.getEconomy() != null && sector.getEconomy().getMarketsCopy() != null) {
+            for (MarketAPI m : sector.getEconomy().getMarketsCopy()) {
+                if (m == null || m.getCommDirectory() == null) continue;
+                CommDirectoryEntryAPI entry = m.getCommDirectory().getEntryForPerson(personId);
+                if (entry != null && entry.getEntryData() instanceof PersonAPI) {
+                    return (PersonAPI) entry.getEntryData();
+                }
+            }
+        }
+        if (sector.getIntelManager() != null) {
+            for (IntelInfoPlugin info : sector.getIntelManager().getIntel(ContactIntel.class)) {
+                if (info instanceof ContactIntel) {
+                    PersonAPI p = ((ContactIntel) info).getPerson();
+                    if (p != null && personId.equals(p.getId())) return p;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void applyContacts(SectorAPI sector, MultiplayerSession session, String origin, String byName, List<ContactRecord> incoming) {
+        boolean allowRelMutation = session != null && !session.isHostSide()
+                && MultiplayerSession.HOST_PEER_ID.equals(origin);
         if (sector == null || incoming == null || sector.getIntelManager() == null) return;
         IntelManagerAPI im = sector.getIntelManager();
         EconomyAPI econ = sector.getEconomy();
@@ -409,7 +629,7 @@ public final class ContactsAndWorldManagersController {
                         p = Global.getFactory().createPerson();
                         p.setId(rec.personId);
                     }
-                    applyPersonMeta(p, rec);
+                    applyPersonMeta(p, rec, allowRelMutation);
                     if (market != null) {
                         ci = new ContactIntel(p, market);
                         ci.setState(targetState);
@@ -419,7 +639,7 @@ public final class ContactsAndWorldManagersController {
                     }
                 } else {
                     PersonAPI p = ci.getPerson();
-                    if (p != null) applyPersonMeta(p, rec);
+                    if (p != null) applyPersonMeta(p, rec, allowRelMutation);
                     ContactIntel.ContactState prevState = ci.getState();
                     if (prevState != targetState) {
                         ci.setState(targetState);
@@ -456,7 +676,7 @@ public final class ContactsAndWorldManagersController {
         return null;
     }
 
-    private static void applyPersonMeta(PersonAPI p, ContactRecord rec) {
+    private static void applyPersonMeta(PersonAPI p, ContactRecord rec, boolean allowRelMutation) {
         p.setName(new FullName(rec.firstName, rec.lastName, FullName.Gender.ANY));
         if (!rec.rankId.isEmpty()) p.setRankId(rec.rankId);
         if (!rec.postId.isEmpty()) p.setPostId(rec.postId);
@@ -465,7 +685,9 @@ public final class ContactsAndWorldManagersController {
         if (!rec.importance.isEmpty()) {
             try { p.setImportance(PersonImportance.valueOf(rec.importance)); } catch (RuntimeException ignored) {}
         }
-        if (p.getRelToPlayer() != null && Math.abs(p.getRelToPlayer().getRel() - rec.relToPlayer) >= 0.01f) {
+        if (allowRelMutation && rec.hasValidRel && ContactsAndWorldProtocol.isValidPersonRel(rec.relToPlayer)
+                && p.getRelToPlayer() != null
+                && Math.abs(p.getRelToPlayer().getRel() - rec.relToPlayer) >= 0.0005f) {
             p.getRelToPlayer().setRel(rec.relToPlayer);
         }
         for (String t : ContactsAndWorldProtocol.decodeTags(rec.tags)) {

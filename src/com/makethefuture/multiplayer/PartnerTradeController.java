@@ -176,6 +176,18 @@ public final class PartnerTradeController {
      */
     public synchronized boolean startOffer(Bundle give, FleetAccess fleet, Sender out, long now) {
         if (give == null) return false;
+        try {
+            MultiplayerSession sess = MultiplayerSession.get();
+            if (sess != null && sess.isLinked() && sess.isLocalSpectator()) {
+                lastResult = SessionAuthorityPolicy.spectatorReadOnlyNotice();
+                return false;
+            }
+        } catch (RuntimeException | LinkageError e) {
+            lastResult = "The trade could not start. Try again in a moment.";
+            org.apache.log4j.Logger.getLogger(PartnerTradeController.class).warn(
+                    "Multiplayer: trade offer blocked because player permissions could not be verified | error=" + e);
+            return false;
+        }
         if (phase == Phase.SET_ASIDE || phase == Phase.DELIVERED) return false;
         if (!fleet.has(give)) {
             lastResult = "You no longer have everything you wanted to offer.";

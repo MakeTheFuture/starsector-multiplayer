@@ -225,6 +225,78 @@ public final class MultiplayerConfig {
         }
     }
 
+    private static final long PENDING_GUEST_CHOICE_MS = 30L * 60L * 1000L;
+    private static String pendingGuestChoiceFile = null;
+
+    private static String guestChoiceFile() {
+        return "multiplayer_guest_start_" + MultiplayerHelperClient.activePort() + ".json";
+    }
+
+    /** Carries this window's explicit pre-join choice across loading the downloaded campaign. */
+    public static synchronized void persistGuestStartChoice() {
+        try {
+            MultiplayerConfig c = get();
+            JSONObject o = new JSONObject();
+            o.put("choice", c.guestStartChoice == null ? "" : c.guestStartChoice);
+            o.put("importSave", c.guestImportSave == null ? "" : c.guestImportSave);
+            o.put("riderShip", c.guestRiderShip == null ? "" : c.guestRiderShip);
+            o.put("starterPreset", c.guestStarterPreset == null ? "" : c.guestStarterPreset);
+            o.put("created", System.currentTimeMillis());
+            o.put("pending", true);
+            pendingGuestChoiceFile = guestChoiceFile();
+            Global.getSettings().writeTextFileToCommon(pendingGuestChoiceFile, o.toString());
+        } catch (Exception e) {
+            log.warn("Multiplayer: could not save pre-join fleet choice; keeping it in memory", e);
+        }
+    }
+
+    /** Restores a pending pre-join choice if the campaign load lost this window's in-memory choice. */
+    public static synchronized void restoreGuestStartChoice() {
+        MultiplayerConfig c = get();
+        if (pinnedGuestStartChoice != null) {
+            c.guestStartChoice = pinnedGuestStartChoice;
+            if (pinnedGuestImportSave != null) c.guestImportSave = pinnedGuestImportSave;
+            if (pinnedGuestRiderShip != null) c.guestRiderShip = pinnedGuestRiderShip;
+            if (pinnedGuestStarterPreset != null) c.guestStarterPreset = pinnedGuestStarterPreset;
+            return;
+        }
+        if (c.guestStartChoice != null && !c.guestStartChoice.trim().isEmpty()) return;
+        try {
+            String file = guestChoiceFile();
+            SettingsAPI s = Global.getSettings();
+            if (s == null || !s.fileExistsInCommon(file)) return;
+            JSONObject o = s.readJSONFromCommon(file, false);
+            if (o == null || !o.optBoolean("pending", false)) return;
+            long age = System.currentTimeMillis() - o.optLong("created", 0L);
+            if (age < 0L || age > PENDING_GUEST_CHOICE_MS) return;
+            String choice = o.optString("choice", "").trim();
+            if (choice.isEmpty()) return;
+            pinGuestStartChoice(choice, o.optString("importSave", ""),
+                    o.optString("riderShip", ""), o.optString("starterPreset", ""));
+            pendingGuestChoiceFile = file;
+            log.info("Multiplayer: restored pre-join fleet choice | choice=" + choice);
+        } catch (Exception e) {
+            log.warn("Multiplayer: could not restore pre-join fleet choice", e);
+        }
+    }
+
+    public static synchronized void consumeGuestStartChoice() {
+        try {
+            String file = pendingGuestChoiceFile != null ? pendingGuestChoiceFile : guestChoiceFile();
+            SettingsAPI s = Global.getSettings();
+            if (s != null && s.fileExistsInCommon(file)) {
+                JSONObject o = s.readJSONFromCommon(file, false);
+                if (o != null && o.optBoolean("pending", false)) {
+                    o.put("pending", false);
+                    s.writeTextFileToCommon(file, o.toString());
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Multiplayer: could not clear saved pre-join fleet choice", e);
+        }
+        pendingGuestChoiceFile = null;
+    }
+
     public static synchronized void pinWindowConnection(String role, String hostAddress, int port, String roomPassword) {
         windowPinned = true;
         pinnedRole = normalizeRole(role);
@@ -394,13 +466,20 @@ public final class MultiplayerConfig {
         // Retired game-rule keys in older settings files are ignored; those rules are always enabled.
         showStatusBanner = o.optBoolean("showStatusBanner", showStatusBanner);
         updatesPerSecond = o.optInt("updatesPerSecond", updatesPerSecond);
+        if (o.has("maxPlayers")) {
+            // Hosted game capacity (allowed 2..8, same clamp as pinMaxPlayers). A Host screen choice still wins in applyWindowPin.
+            maxPlayers = Math.max(2, Math.min(8, o.optInt("maxPlayers", maxPlayers)));
+        }
         JSONArray arr = o.optJSONArray("cosmeticMods");
         if (arr != null) {
-            cosmeticMods.clear();
-            for (int i = 0; i < arr.length(); i++) {
+            java.util.List<String> raw = new java.util.ArrayList<String>();
+            int lim = Math.min(arr.length(), com.makethefuture.multiplayer.net.MultiplayerProtocol.MAX_COSMETIC_MODS * 4);
+            for (int i = 0; i < lim; i++) {
                 String id = arr.optString(i, "").trim();
-                if (!id.isEmpty()) cosmeticMods.add(id);
+                if (!id.isEmpty()) raw.add(id);
             }
+            cosmeticMods.clear();
+            cosmeticMods.addAll(com.makethefuture.multiplayer.net.MultiplayerProtocol.normalizeCosmeticMods(raw));
         }
     }
 
