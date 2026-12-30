@@ -14,12 +14,15 @@ No port forwarding. No rented server. No save-file juggling. Start the Multiplay
 
 **Version 2.0.0** for Starsector **0.98.5a-RC10** · GNU AGPLv3 + Starsector Linking Exception · Full source bundled · Windows and Linux `x86_64`
 
+![The Multiplayer option on the Starsector main menu](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/07_main_menu_multiplayer.png)
+
 ## Find a crew
 
 Browse public games, join a friend's game with a room code, or connect directly on your local network. See each lobby's ping before you join, pick a fresh starter fleet tailored to your installed ships, scroll through your existing saves to import a fleet, ride aboard the Host's fleet as a co-pilot, or join in **Spectator Mode** to watch live. Up to 4 players by default, and the Host can raise that up to 8.
 
-![A read-only Spectator joins the Host's game and shows as Spectating in the Players panel.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/01_spectator_joined_watching.png)
-*A read-only Spectator joins the Host's game and shows as Spectating in the Players panel.*
+![Lobby Browser showing ping and a padlock for a password-protected game](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/08_lobby_browser_ping_padlocks.png)
+
+![Choosing Ride-Along, Own Fleet, or Spectator before joining](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/09_joiner_choose_role_before_joining.png)
 
 ## One Sector, shared
 
@@ -47,17 +50,13 @@ Hail a nearby teammate and open Starsector's own trade screen. Swap credits, fue
 - **Simulated PvP:** fight it out live, then get every ship, crew member and readiness point back afterwards. Bragging rights only.
 - **Several players** can fight in the same battle.
 
-![The Host fighting a Hegemony patrol in a live battle while a Spectator watches.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/02_host_coop_combat.png)
-*The Host fighting a Hegemony patrol in a live battle while a Spectator watches.*
-
-![The Spectator sees the Host's post-battle dialog as a read-only mirror, with the note that the Host's battle has ended.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/03_spectator_mirrored_post_battle_dialog.png)
-*The Spectator sees the Host's post-battle dialog as a read-only mirror, with the note that the Host's battle has ended.*
-
 ## Spectator Mode (early preview)
 
 Join a running game as a **read-only Spectator** from the Join screen. You watch the Host's campaign, conversations and battles live, without changing anyone's fleet, cargo, credits or missions. In battles you watch without a deployment dialog. The Host's conversations appear on your screen as read-only mirrors, so you can follow the crew's decisions as they happen. Spectators cannot trade, vote or steer, and the Host decides what happens.
 
 Spectator Mode is an early preview aimed at tournaments, streamers and co-op broadcasts. Larger competitive and broadcast spectator tools are planned for a later release.
+
+![Players panel showing the Host, a co-pilot in battle, a Spectator, and a teammate in their own fleet](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/05_players_panel_host_copilot_spectator_own_fleet.jpg)
 
 ## Modders: sync API
 
@@ -98,6 +97,10 @@ Join with **Ride in Host's Fleet** to fly as a co-pilot aboard the Host's fleet.
 | **Multiplayer** | Leaving the Host's fleet mid-session to fly solo | No | Mode switching happens on join or rejoin only: save before leaving, then rejoin as Own Fleet (Import) to fly on your own. |
 | **Multiplayer** | Rejoining a session | Yes | Rejoin directly into your previous ship, or pick a different mode on rejoin. |
 | **Multiplayer** | Host disconnect | Yes | If the Host drops, the game pauses once and your Player List shows "Host disconnected — reconnecting..." while it retries for 30 seconds. If the same Host session comes back in time, play resumes where it was. If not, or if the Host restarted or loaded a different save, you return cleanly to single-player, can keep playing or save, and any shared editing or trade locks are released. Another player taking over as Host is planned for a later release. |
+
+![The Host approves, assigns a ship to, or declines a player asking to ride along](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/06_host_rider_approval.png)
+
+![Mirrored post-battle dialog showing a crewmate voting on an option](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/10_mirrored_postbattle_dialog_vote.png)
 
 ## Time controls
 
@@ -208,7 +211,7 @@ You can run up to four independent copies of Starsector on the same computer to 
 - **PvP and riders:** PvP battles are blocked while any player is riding in the fleet ("PvP battles aren't supported while a player is riding in this fleet.").
 - **Leaving the Host's fleet to fly solo:** you can't switch modes in the middle of a session. Save before leaving, then rejoin and choose **Own Fleet** with **Import** to fly your own fleet.
 - **If the Host's connection drops:** riders see "Host disconnected — reconnecting..." in the Player List while the game retries for 30 seconds. If the same Host session returns in time, play continues where it was. Otherwise you return to single-player and can keep playing or save.
-- **Saves from 1.0:** campaign saves are normal Starsector saves. The Multiplayer data that 1.0 stored in saves is still read by 2.0, and ships that an older version shelved are returned to the Host's fleet when the save loads. Loading a 1.0 save in 2.0 has not been tested separately for this release, so keep a backup copy of important saves before upgrading.
+- **Saves from 1.0:** campaign saves are normal Starsector saves. The Multiplayer data that 1.0 stored in saves is still read by 2.0, and ships that an older version shelved are returned to the Host's fleet when the save loads. Loading a 1.0 save in 2.0 has not been tested separately for this release, so keep a backup copy of important saves before upgrading. We recommend hosts start a new game with each new version of Multiplayer. Older saves should still load, but back them up first.
 - **Player List Supplies colors:** the Supplies column shows days of supplies remaining — green above 60 days, yellow from 30 to 60, orange from 15 to 30, and red below 15.
 - Pause and speed-up in campaign and combat follow the rules in the **Time controls** table above.
 - Each player should finish the Galatia tutorial, or pick a skip-tutorial start, before meeting up.
