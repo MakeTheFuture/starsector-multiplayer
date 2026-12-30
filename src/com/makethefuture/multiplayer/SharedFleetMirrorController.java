@@ -456,23 +456,23 @@ public final class SharedFleetMirrorController {
                 if (!r.captainId.isEmpty() && !capturedOfficerIds.contains(r.captainId)) {
                     try {
                         PersonAPI cap = m.getCaptain();
-                        if (riderLocal && cap != null && (cap.isPlayer() || cap == player)
-                                && !isLocalRiderOfficerId(r.captainId)) {
-                            // The vanilla flagship getter masks the captain stored by the Host.
-                            Snapshot mirror;
-                            synchronized (SharedFleetMirrorController.get()) {
-                                mirror = SharedFleetMirrorController.get().riderMirror;
+                        boolean maskedFlagshipCaptain = riderLocal && cap != null
+                                && (cap.isPlayer() || cap == player)
+                                && !isLocalRiderOfficerId(r.captainId);
+                        boolean mirroredHumanCaptain = riderLocal && cap != null && !cap.isDefault()
+                                && isMirroredHumanOfficerId(r.captainId, true);
+                        if (maskedFlagshipCaptain || mirroredHumanCaptain) {
+                            // Mirrored non-local human captains ("@player" and other riders' officers) have
+                            // rankId/postId cleared and " (Player)" appended locally by labelMirroredHumanOfficer()
+                            // for display (and vanilla's flagship getter can mask the Host captain). Preserve the
+                            // authoritative Host OfficerRec from riderMirror so round-trip capture stays exact.
+                            OfficerRec known = findMirroredOfficer(r.captainId);
+                            if (known != null) {
+                                s.officers.add(known);
+                                capturedOfficerIds.add(r.captainId);
+                                continue;
                             }
-                            if (mirror != null) {
-                                for (OfficerRec known : mirror.officers) {
-                                    if (known != null && r.captainId.equals(known.id)) {
-                                        s.officers.add(known);
-                                        capturedOfficerIds.add(r.captainId);
-                                        break;
-                                    }
-                                }
-                            }
-                            continue;
+                            if (maskedFlagshipCaptain) continue;
                         }
                         if (cap != null && !cap.isDefault()) {
                             OfficerRec o = officerRec(cap);
@@ -613,6 +613,21 @@ public final class SharedFleetMirrorController {
         if (id == null || id.isEmpty() || !RiderProtocol.isRiderOfficerIdentity(id, null)) return false;
         String mine = localRiderOfficerId();
         return !mine.isEmpty() && id.equals(mine);
+    }
+
+    private static OfficerRec findMirroredOfficer(String officerId) {
+        if (officerId == null || officerId.isEmpty()) return null;
+        Snapshot mirror;
+        synchronized (SharedFleetMirrorController.get()) {
+            mirror = SharedFleetMirrorController.get().riderMirror;
+        }
+        if (mirror == null || mirror.officers == null) return null;
+        for (OfficerRec known : mirror.officers) {
+            if (known != null && officerId.equals(known.id)) {
+                return SharedFleetProtocol.copyOfficerRec(known);
+            }
+        }
+        return null;
     }
 
     private static boolean isMirroredHumanOfficerId(String id, boolean riderLocal) {
@@ -846,12 +861,12 @@ public final class SharedFleetMirrorController {
                                                    CampaignFleetAPI fleet, Snapshot edited, Snapshot baseline,
                                                    boolean isHostSide, String editingPeerId) {
         if (edited == null) return "";
-        String hostFlagId = "";
-        if (baseline != null && baseline.flagshipId != null && !baseline.flagshipId.isEmpty()) {
-            hostFlagId = baseline.flagshipId;
-        } else if (isHostSide && fleet != null && fleet.getFlagship() != null && fleet.getFlagship().getId() != null) {
-            hostFlagId = fleet.getFlagship().getId();
-        }
+        Snapshot mirrorSnap;
+        synchronized (this) { mirrorSnap = riderMirror; }
+        String fleetFlagId = (isHostSide && fleet != null && fleet.getFlagship() != null
+                && fleet.getFlagship().getId() != null) ? fleet.getFlagship().getId() : "";
+        String hostFlagId = SharedFleetProtocol.resolveHostFlagshipId(
+                isHostSide ? null : mirrorSnap, baseline, isHostSide, fleetFlagId);
         Set<String> activeRiders = collectActiveRiderShipIds(session, isHostSide);
         Map<String, String> riderShipToOfficer = new LinkedHashMap<String, String>();
         if (baseline != null && baseline.ships != null) {
@@ -2298,7 +2313,7 @@ public final class SharedFleetMirrorController {
         }
         String me = session.getMyPeerId();
         enforceRiderHumanShipGuardrails(sector, session, pf, edited, baseSnap, false, me);
-        String cleanNormBody = normalizedBody(edited);
+        String cleanNormBody = normalizedBody(capture(pf, 0L, true));
         boolean resourceDiff = baseSnap != null
                 && (Math.abs(edited.supplies - baseSnap.supplies) >= 0.5f
                 || Math.abs(edited.fuel - baseSnap.fuel) >= 0.5f
@@ -2309,7 +2324,6 @@ public final class SharedFleetMirrorController {
             // in one step; do not send a no-op push or re-trigger a sync fight loop.
             synchronized (this) {
                 lastLivePushedBody = cleanNormBody;
-                riderConcurrentBaseline = edited;
                 lastLivePushMs = now;
             }
             return;
@@ -2456,13 +2470,13 @@ public final class SharedFleetMirrorController {
                     resetRiderMarketBaseline(pf);
                     log.info("Multiplayer: rider live shared market opened | peer=" + me);
                 } else {
-                    Snapshot base = pf != null ? capture(pf, 0L, true) : riderMirror;
+                    Snapshot localBase = pf != null ? capture(pf, 0L, true) : riderMirror;
                     synchronized (this) {
                         localHoldsLock = true;
                         lockRequested = false;
                         deniedWhileOpen = false;
-                        riderConcurrentBaseline = base;
-                        lastLivePushedBody = normalizedBody(base);
+                        riderConcurrentBaseline = riderMirror != null ? riderMirror : localBase;
+                        lastLivePushedBody = normalizedBody(localBase);
                         lastLivePushMs = 0L;
                     }
                     riderSharedMarketView = false;
@@ -2490,31 +2504,39 @@ public final class SharedFleetMirrorController {
                 CampaignFleetAPI pf = sector.getPlayerFleet();
                 Snapshot edited = capture(pf, 0L, true);
                 Snapshot baseSnap;
+                String prevPushed;
                 long tok;
                 long bSeq;
                 long eSeq;
                 synchronized (this) {
                     baseSnap = riderConcurrentBaseline != null ? riderConcurrentBaseline : riderMirror;
+                    prevPushed = lastLivePushedBody;
                     tok = localLockToken;
                     bSeq = localLockBaseSeq;
                     eSeq = ++localEditSeq;
                 }
-                boolean changed = baseSnap == null || !normalizedBody(edited).equals(normalizedBody(baseSnap))
-                        || Math.abs(edited.supplies - baseSnap.supplies) >= 0.5f
+                String compareBody = !prevPushed.isEmpty() ? prevPushed : normalizedBody(baseSnap);
+                boolean resourceDiff = baseSnap != null
+                        && (Math.abs(edited.supplies - baseSnap.supplies) >= 0.5f
                         || Math.abs(edited.fuel - baseSnap.fuel) >= 0.5f
-                        || edited.crew != baseSnap.crew || edited.marines != baseSnap.marines;
+                        || edited.crew != baseSnap.crew || edited.marines != baseSnap.marines);
+                boolean changed = baseSnap == null || !normalizedBody(edited).equals(compareBody) || resourceDiff;
                 if (changed) {
                     enforceRiderHumanShipGuardrails(sector, session, pf, edited, baseSnap, false, me);
-                    MultiplayerMessage push = new MultiplayerMessage(SharedFleetProtocol.SHARED_FLEET_EDIT_PUSH)
-                            .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me)
-                            .put("live", false)
-                            .put("concurrent", true)
-                            .put("token", tok)
-                            .put("editSeq", eSeq)
-                            .put("baseSeq", bSeq)                            .put("snap", SharedFleetProtocol.encodeSnapshot(edited));
-                    if (baseSnap != null) push.put("baseSnap", SharedFleetProtocol.encodeSnapshot(baseSnap));
-                    session.send(push);
-                    SpaceEntitiesSyncController.get().pollContainersNow(sector, session);
+                    String postGuardBody = normalizedBody(capture(pf, 0L, true));
+                    if (baseSnap == null || !postGuardBody.equals(compareBody) || resourceDiff) {
+                        MultiplayerMessage push = new MultiplayerMessage(SharedFleetProtocol.SHARED_FLEET_EDIT_PUSH)
+                                .put("to", SharedFleetProtocol.HOST_PEER_ID).put("peer", me)
+                                .put("live", false)
+                                .put("concurrent", true)
+                                .put("token", tok)
+                                .put("editSeq", eSeq)
+                                .put("baseSeq", bSeq)
+                                .put("snap", SharedFleetProtocol.encodeSnapshot(edited));
+                        if (baseSnap != null) push.put("baseSnap", SharedFleetProtocol.encodeSnapshot(baseSnap));
+                        session.send(push);
+                        SpaceEntitiesSyncController.get().pollContainersNow(sector, session);
+                    }
                 }
                 synchronized (this) {
                     localHoldsLock = false;
@@ -2747,28 +2769,35 @@ public final class SharedFleetMirrorController {
                 boolean holds;
                 boolean tradeWants;
                 Snapshot prevBase;
+                String prevPushed;
                 synchronized (this) {
                     riderMirror = s;
                     hasPendingMarket = !pendingMarketTxIds.isEmpty() && System.currentTimeMillis() < pendingMarketTxUntilMs;
                     holds = localHoldsLock;
                     tradeWants = tradeLockWanted;
                     prevBase = riderConcurrentBaseline;
+                    prevPushed = lastLivePushedBody;
                 }
                 if (tradeWants || hasPendingMarket) return;
                 CampaignFleetAPI pf = sector.getPlayerFleet();
                 if (pf == null) return;
                 Snapshot toApply = s;
-                if (holds && managedTabOpen(sector) && !isRiderSharedMarket(sector)) {
+                boolean concurrentOpen = holds && managedTabOpen(sector) && !isRiderSharedMarket(sector);
+                if (concurrentOpen) {
                     Snapshot localNow = capture(pf, 0L, true);
-                    if (prevBase != null && !normalizedBody(localNow).equals(normalizedBody(prevBase))) {
+                    String compareBody = !prevPushed.isEmpty() ? prevPushed : normalizedBody(prevBase);
+                    if (prevBase != null && !normalizedBody(localNow).equals(compareBody)) {
                         toApply = SharedFleetProtocol.mergeConcurrentEdit(s, prevBase, localNow, false);
-                    }
-                    synchronized (this) {
-                        riderConcurrentBaseline = s;
-                        lastLivePushedBody = normalizedBody(toApply);
                     }
                 }
                 apply(pf, toApply, true);
+                if (concurrentOpen) {
+                    Snapshot postApply = capture(pf, 0L, true);
+                    synchronized (this) {
+                        riderConcurrentBaseline = s;
+                        lastLivePushedBody = normalizedBody(postApply);
+                    }
+                }
                 if (isRiderSharedMarket(sector)) {
                     resetRiderMarketBaseline(pf);
                 }
@@ -2787,7 +2816,9 @@ public final class SharedFleetMirrorController {
                     localLockToken = grantedToken;
                     localLockBaseSeq = grantedSeq;
                     localEditSeq = 0L;
-                    lastLivePushedBody = riderMirror == null ? "" : normalizedBody(riderMirror);
+                    CampaignFleetAPI grantPf = sector.getPlayerFleet();
+                    Snapshot grantBase = grantPf != null ? capture(grantPf, 0L, true) : riderMirror;
+                    lastLivePushedBody = grantBase == null ? "" : normalizedBody(grantBase);
                     lastLivePushMs = 0L;
                 }
                 // Remove anything created before this grant, then allow the new editor to eject cargo.

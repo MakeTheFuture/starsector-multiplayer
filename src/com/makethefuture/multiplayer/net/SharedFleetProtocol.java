@@ -381,6 +381,45 @@ public final class SharedFleetProtocol {
      *   they are making a valid ship switch to acceptedSwitchShipId).
      * Returns the list of shipIds whose human captain slot was restored.
      */
+    /**
+     * Pure: resolves the Host's authoritative flagship shipId for rider guardrail checks.
+     * On a Rider, a locally captured baseline has the Rider's own piloted ship as flagshipId
+     * (because apply() sets the Rider's assigned ship as the local flagship), so the Host's
+     * authoritative mirror snapshot or the ship commanded by "@player" must take precedence
+     * over baseline.flagshipId.
+     */
+    public static String resolveHostFlagshipId(Snapshot authoritativeMirror, Snapshot baseline,
+                                               boolean isHostSide, String fleetFlagshipId) {
+        if (!isHostSide) {
+            if (authoritativeMirror != null && authoritativeMirror.flagshipId != null
+                    && !authoritativeMirror.flagshipId.isEmpty()) {
+                return authoritativeMirror.flagshipId;
+            }
+            String fromMirror = findShipByCaptain(authoritativeMirror, "@player");
+            if (!fromMirror.isEmpty()) return fromMirror;
+            String fromBase = findShipByCaptain(baseline, "@player");
+            if (!fromBase.isEmpty()) return fromBase;
+            if (baseline != null && baseline.flagshipId != null && !baseline.flagshipId.isEmpty()) {
+                return baseline.flagshipId;
+            }
+            return "";
+        }
+        if (baseline != null && baseline.flagshipId != null && !baseline.flagshipId.isEmpty()) {
+            return baseline.flagshipId;
+        }
+        return fleetFlagshipId == null ? "" : fleetFlagshipId;
+    }
+
+    private static String findShipByCaptain(Snapshot snap, String captainId) {
+        if (snap == null || snap.ships == null || captainId == null || captainId.isEmpty()) return "";
+        for (ShipRec r : snap.ships) {
+            if (r != null && r.shipId != null && !r.shipId.isEmpty() && captainId.equals(r.captainId)) {
+                return r.shipId;
+            }
+        }
+        return "";
+    }
+
     public static List<String> protectHumanCaptains(Snapshot edited, Snapshot baseline, String hostFlagshipId,
                                                     java.util.Map<String, String> activeRiderShipToOfficerId,
                                                     String editingRiderOldShipId, String acceptedSwitchShipId) {
@@ -672,7 +711,7 @@ public final class SharedFleetProtocol {
                 && a.skills.equals(b.skills);
     }
 
-    private static OfficerRec copyOfficerRec(OfficerRec o) {
+    public static OfficerRec copyOfficerRec(OfficerRec o) {
         OfficerRec c = new OfficerRec();
         c.id = safeStr(o.id);
         c.first = safeStr(o.first);
