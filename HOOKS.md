@@ -79,8 +79,7 @@ star system or hyperspace area is its **region authority**. For how these pieces
 | `com.fs.starfarer.api.campaign.SectorEntityToken` / `PlanetAPI` / `JumpPointAPI` | `getOrbit()`, `getOrbitFocus()`, `getCircularOrbitAngle()`, `getCircularOrbitPeriod()`, `setCircularOrbitAngle(float)` | `OrbitAndClockSyncController` | Syncs planetary, jump-point, and orbital-station angles across occupied star systems. |
 | `com.fs.starfarer.api.campaign.OrbitAPI` | `updateLocation()` | `OrbitAndClockSyncController` | Immediately updates entity world coordinates after snapping a drifted orbital angle. |
 | `LocationAPI` | `getAllEntities(), getFleets(), getPlanets()` | `OrbitAndClockSyncController` | Dynamic orbit discovery: every orbiting entity in an occupied star system (planets, moons, jump points, orbital and derelict stations, relays, caches, debris, colony orbital station fleets, and modded orbital bodies) is found from that system's own entity and fleet lists instead of a fixed vanilla type list. Mobile fleets and player/partner stand-in fleets are skipped because fleet state syncs them. No full-sector scan; runs only on the ~1.5 s orbit sync cadence. |
-| `OrbitAPI` | `getFocus(), getOrbitalPeriod(), getCurrAngle(), setCurrAngle(float)` | `OrbitAndClockSyncController` | Keeps every discovered orbiting entity at the same orbital angle on every player's map (snap threshold 0.5 degrees). Entities without a resolvable orbit, or with a zero orbital period, are skipped. |
-| `MarketAPI` | `getStation(), market id` | `OrbitAndClockSyncController` | Colony orbital station fleets are keyed by their market id (market_station:<marketId>) because station fleet entity ids differ between games, so modded orbital stations such as Warion stations follow the same orbit on every client. |
+| `OrbitAPI` | `getCurrAngle(), setCurrAngle(float)` | `OrbitAndClockSyncController` | Keeps every discovered orbiting entity at the same orbital angle on every player's map (snap threshold 0.5 degrees). Entities without a resolvable orbit, or with a zero orbital period, are skipped. |
 
 ### Guest starting fleet and Ride in Host's Fleet
 
@@ -138,7 +137,6 @@ star system or hyperspace area is its **region authority**. For how these pieces
 | `LocationAPI` | `removeEntity(SectorEntityToken)` | `PartnerFleetController` | Removes the stand-in on disconnect, save or location change. |
 | `LocationAPI` | `getFleets()`, `getPlanets()` | `PartnerFleetController` | Finds an anchor and sweeps leftovers. |
 | `com.fs.starfarer.api.characters.AbilityPlugin` | `isOnCooldown()`, `setCooldownLeft(float)`, `activate()`, `deactivate()` | `PartnerFleetController` | Ensures mirrored campaign abilities fire reliably without stale cooldown rejection. |
-| `com.fs.starfarer.api.fleet.FleetMemberViewAPI` | `getContrailColor()`, `getEngineGlowSizeMult()`, `getEngineHeightMult()`, `getEngineWidthMult()`, `getContrailWidthMult()` | `PartnerFleetController` | Drives visible Sustained Burn, Emergency Burn, and Go Dark thruster plumes and contrails on remote partner fleets. |
 
 ### Partner map markers, map pings and distress beacons
 
@@ -212,14 +210,13 @@ star system or hyperspace area is its **region authority**. For how these pieces
 
 | Class | Method / signature | Used in | Why |
 |---|---|---|---|
-| `com.fs.starfarer.api.campaign.LocationAPI` / `HyperspaceTerrainPlugin` / `JumpPointAPI` | `getTerrainCopy()`, `getJumpPoints()`, `getTiles()`, `setTile(...)`, `getPlugin()` | `HyperspaceSyncController` | Synchronizes hyperspace slipstreams, hyperspace storms, and jump point locations/destinations. |
+| `com.fs.starfarer.api.campaign.LocationAPI` / `HyperspaceTerrainPlugin` / `JumpPointAPI` | `getTerrainCopy()`, `getJumpPoints()`, `getPlugin()` | `HyperspaceSyncController` | Synchronizes hyperspace slipstreams, hyperspace storms, and jump point locations/destinations. |
 
 ### Shared Radar
 
 | Class | Method / signature | Used in | Why |
 |---|---|---|---|
 | `com.fs.starfarer.api.campaign.SectorEntityToken` | `setDiscoverable(Boolean)`, `getVisibilityLevelToPlayerFleet()`, `getSensorStrengthMod()` | `SharedRadarController` | Mirrors teammate sensor strength, nearby contacts, and derelict/anomaly discoveries while Shared Radar is active. |
-| `SectorEntityToken` | `setForceSensorFaderBrightness(float), detected range` | `SharedRadarController` | Shared Radar hold: a contact starts being shared only when a teammate sees it better than the local player, and once shown it stays shown while any teammate still reports it. Without this hold, the local detected-range boost made the game report the contact as fully visible on the next tick, so shared contacts flickered off. |
 
 ## 3. Tactical Combat
 
@@ -237,12 +234,7 @@ star system or hyperspace area is its **region authority**. For how these pieces
 | `CombatEngineAPI` | `getCombatUI()` | `CombatLockdownPlugin` | Shows the combat message. |
 | `com.fs.starfarer.api.combat.CombatUIAPI` | `addMessage(int, Object...)` | `CombatLockdownPlugin` | Shows shared combat pause and speed-up notices. |
 | `com.fs.starfarer.api.combat.CombatEngineAPI` | `isUIShowingDialog()` | `LiveCombatPlugin` | Leaves a combat pause alone while a combat dialog is open (deployment and similar screens), so the dialog is not disturbed. |
-| `CombatEngineAPI` | `isPaused()`, `setPaused(boolean)` | `CombatLockdownPlugin` | Applies the shared battle pause in linked battles; otherwise controls local combat pauses while linked and `combatLockdown` is on. |
-| `CombatEngineAPI` | `getTimeMult()` | `CombatLockdownPlugin` | Combat speed control. The engine multiplies frame time by `getTimeMult().getModifiedValue()` and then by the `combatSpeedMult` setting (1 by default in the base game). There is no separate API to turn off the player's speed-up, so the mod counters whatever `getTimeMult()` reports. |
-| `com.fs.starfarer.api.combat.MutableStat` | `getModifiedValue()`, `modifyMult`, `unmodifyMult`, `getMultStatMod` | `CombatLockdownPlugin` | Applies 2x when every fighting participant agrees to speed up in co-op; otherwise holds combat speed at 1.0 under `multiplayer_speed_lock`. PvP speed-up is disabled. |
-| `CombatEngineAPI` | `getCombatUI()`; `CombatUIAPI.addMessage(int, Object...)` | `CombatLockdownPlugin` | Shows combat pause and speed-up notices. |
 | `CombatUIAPI` | `isShowingDeploymentDialog()` | `CombatLockdownPlugin` | Allows the initial deployment dialog; combat Space input is routed to the shared battle pause controls. |
-| `com.fs.starfarer.api.combat.CombatEngineAPI` | `combat every-frame `advance` | `CombatLockdownPlugin` | Campaign scripts pause during combat, so shared-world sync (markets, colonies, faction, space objects, contacts, missions) is advanced from the combat plugin as well. |
 
 ### Battles against shared NPC fleets
 
@@ -260,10 +252,10 @@ star system or hyperspace area is its **region authority**. For how these pieces
 | `com.fs.starfarer.api.combat.CombatEngineAPI` | `getShips`, `getFleetManager`, `isCombatOver`, `addPlugin`, `getPlayerShip` | `CombatLockdownPlugin`, `LiveCombatPlugin` | Runs live real-time ship state sync, mid-battle reinforcement deployment, and post-battle aftermath capture. |
 | `com.fs.starfarer.api.combat.ShipAPI` | `getLocation`, `getFacing`, `getVelocity`, `setFacing`, `setAngularVelocity`, `setHitpoints`, `getFluxTracker`, `getShield`, `useSystem`, `setShipAI`, `resetDefaultAI` | `LiveCombatPlugin` | Smoothly applies partner-controlled ship state without fighting local AI, and hands ships back to local AI on disconnect. |
 | `com.fs.starfarer.api.combat.CombatFleetManagerAPI` | `addToReserves`, `spawnFleetMember` | `MirrorShipSpawner` | Spawns partner ships and mid-battle reinforcements onto the battlefield. |
-| `com.fs.starfarer.api.combat.WeaponAPI` / `ShipAPI` / `CombatEngineAPI` | `setForceFireOneFrame(boolean)`, `giveCommand(ShipCommand, Object, int)`, `spawnExplosion(...)`, `applyDamage(...)` | `MirrorShipWeaponsSync`, `MirrorShipGameAdapter` | Mirrors weapon fire, engine flames, venting VFX, and ship destruction explosions in live tactical combat. |
+| `com.fs.starfarer.api.combat.WeaponAPI` / `ShipAPI` / `CombatEngineAPI` | `setForceFireOneFrame(boolean)`, `giveCommand(ShipCommand, Object, int)`, `applyDamage(...)` | `MirrorShipWeaponsSync`, `MirrorShipGameAdapter` | Mirrors weapon fire, engine flames, venting VFX, and ship destruction explosions in live tactical combat. |
 | `com.fs.starfarer.api.combat.CombatFleetManagerAPI` | `spawnFleetMember(FleetMemberAPI, Vector2f, float, float)` | `MirrorShipSpawner` | Spawns 3–8 player fleets in collision-free lateral formation lanes computed by `CombatProtocol.computeSpawnPosition`. |
 | `ShipAIPlugin` | `RemoteMirrorShipAI` stub | `LiveCombatPlugin` | Replaces `setShipAI(null)` on mirrored ships so Starsector never renders the disconnected red lightning bolt icon. |
-| `CustomPanelAPI` | `ModMismatchDialog`, `ConcedeButtonPlugin` | `ModMismatchDialog`, `LiveCombatPlugin` | Native scaled UI overlays for the alphabetical Host-vs-Client Mod List Mismatch window and the PvP Concede button, which attaches to the tactical map when it is open and to the combat screen otherwise. |
+| `CustomPanelAPI` | `ConcedeButtonPlugin` | `LiveCombatPlugin` | Native scaled UI overlays for the PvP Concede button, which attaches to the tactical map when it is open and to the combat screen otherwise. |
 | `com.fs.starfarer.api.combat.ShieldAPI` | `getFacing()`, `forceFacing(float)` | `LiveCombatPlugin` | Mirrors exact omni/directional shield facing angles on remote ships in real time. |
 | `com.fs.starfarer.api.combat.FluxTrackerAPI` | `isOverloaded()`, `beginOverloadWithTotalBaseDuration(float)`, `stopOverload()`, `stopVenting()` | `MirrorShipConditionSync` | Synchronizes overload and venting visual/gameplay states accurately on mirrored combat ships. |
 | `com.fs.starfarer.api.combat.ShipSystemAPI` | `deactivate()` | `MirrorShipConditionSync` | Cleanly deactivates toggleable ship systems on mirrored ships when turned off remotely. |
@@ -327,7 +319,7 @@ star system or hyperspace area is its **region authority**. For how these pieces
 | `ShipVariantAPI` | `setNumFluxVents(int)`, `setNumFluxCapacitors(int)`, `addMod(String)`, `addPermaMod(String, boolean)`, `getSMods()`, `getSModdedBuiltIns()` | `PlayerGoods` | Restores exact flux vents, flux capacitors, regular hull mods, S-mods, and D-mods on save-game fleet import and live trade/combat ship sync. |
 | `InteractionDialogAPI / VisualPanelAPI` | `showCore(CoreUITabId.CARGO, ...), showPersonInfo(PersonAPI, boolean)` | `NativeTradeSession` | The Trade screen's temporary market always uses the player faction (the header never shows "Neutral"), is fully surveyed and hidden, and the partner portrait is shown again after showCore builds the screen. The partner's side of the screen is labelled with the partner's name (for example "Rin's Trade Offer"). |
 | Vanilla trade screen com.fs.starfarer.campaign.ui.E (internal, public method only) | `getFlavorText() (returns a TextPanelAPI)` | `NativeTradeSession` | The Trade screen fills its own left panel with vanilla port flavor text from the TradePanelFlavorText rules when it lays itself out (after showCore, and again on tab switches or resizes). NativeTradeSession finds the screen by walking the current screen panel and reaches its public getFlavorText() through java.lang.invoke.MethodHandles (sandbox-safe, no obfuscated fields) to keep the partner portrait and live trade summary in that panel. If the panel cannot be found, nothing is changed. |
-| `TextPanelAPI` | `clear(), addSkillPanel(PersonAPI, boolean), addPara(String, Color)` | `NativeTradeSession` | Writes the live trade summary (both offers and confirmation state) into the Trade screen's left panel. |
+| `TextPanelAPI` | `clear(), addPara(String, Color)` | `NativeTradeSession` | Writes the live trade summary (both offers and confirmation state) into the Trade screen's left panel. |
 
 ## 5. UI, HUD, Chat & Following
 
@@ -347,7 +339,7 @@ star system or hyperspace area is its **region authority**. For how these pieces
 | `SettingsAPI` | `getScreenWidth()`, `getScreenHeight()` | `MultiplayerMenuUI`, `MultiplayerChatUI` | Centres the window and chat bar in UI units, so placement follows UI scaling. |
 | `com.fs.starfarer.api.ui.UIPanelAPI` | `addComponent`, `removeComponent`, `bringComponentToTop`, `getChildrenCopy2`, `clearChildren` | `MultiplayerMenuUI`, `MultiplayerChatUI` | Adds, removes and keeps on top; detects when the screen panel was replaced. |
 | `com.fs.starfarer.api.ui.CustomPanelAPI` | `createUIElement`, `addUIElement`, `getPosition()` | `MultiplayerMenuUI`, `MultiplayerChatUI` | Builds the contents and positions panels (`inBL`, `inTL`). |
-| `com.fs.starfarer.api.ui.TooltipMakerAPI` | `addSectionHeading`, `addPara`, `addButton`, `addCustom`, `setButtonFontDefault`, `getPrev()` | `MultiplayerMenuUI`, `MultiplayerChatUI` | Labels, buttons and embedded text fields. |
+| `com.fs.starfarer.api.ui.TooltipMakerAPI` | `addSectionHeading`, `addPara`, `addButton`, `addCustom` | `MultiplayerMenuUI`, `MultiplayerChatUI` | Labels, buttons and embedded text fields. |
 | `com.fs.starfarer.api.ui.ButtonAPI` | `setText`, `setShortcut` | `MultiplayerMenuUI` | Updates the Role button text; no keyboard shortcut on the menu button. |
 | `com.fs.starfarer.api.ui.TextFieldAPI` | `getText`, `setMaxChars`, `grabFocus`, `getPosition()` | `MultiplayerMenuUI`, `MultiplayerChatUI` | Reads typed values, limits length, focuses the chat field. |
 | `com.fs.starfarer.api.ui.LabelAPI` | `setText`, `setColor` | `MultiplayerHudPanel`, `MpUiPrimitives` | Updates player labels and colors in the Players panel and shared UI controls. |
