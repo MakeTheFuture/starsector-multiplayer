@@ -10,7 +10,7 @@
 
 ## 2. Optional Dependency Setup (`mod_info.json`)
 Avoid making Multiplayer a hard dependency unless your mod requires co-op:
-1. Check at runtime whether the Multiplayer mod is enabled via `Global.getSettings().getModManager().isModEnabled("makethefuture_multiplayer")`.
+1. Check at runtime whether the Multiplayer mod is enabled via `Global.getSettings().getModManager().isModEnabled("multiplayer")`.
 2. Isolate all imports of `com.makethefuture.multiplayer.api.MultiplayerSyncAPI` inside a dedicated adapter class that is only loaded when the Multiplayer mod is enabled.
 
 ## 3. API Versioning
@@ -65,7 +65,7 @@ public final class MyModMultiplayerAdapter {
     private static final int CHANNEL_VERSION = 1;
 
     public static void initOnGameLoad() {
-        if (!Global.getSettings().getModManager().isModEnabled("makethefuture_multiplayer")) return;
+        if (!Global.getSettings().getModManager().isModEnabled("multiplayer")) return;
         MultiplayerSyncAPI.setEnabled(true);
         MultiplayerSyncAPI.registerChannel(CHANNEL, CHANNEL_VERSION, 1024, msg -> {
             String text = new String(msg.getPayload(), StandardCharsets.UTF_8);
