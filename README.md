@@ -213,7 +213,7 @@ You can run up to four independent copies of Starsector on the same computer to 
 - Pause and speed-up in campaign and combat follow the rules in the **Time controls** table above.
 - Each player should finish the Galatia tutorial, or pick a skip-tutorial start, before meeting up.
 - Shared objects, stations and NPC fleets cover the star systems or hyperspace areas the players are currently in.
-- Battle experience, faction standing and post-battle debris fields are shared; cargo loot after a battle stays with the player who fought.
+- Battle experience, faction standing and post-battle debris fields are shared. When several separate fleets fight together in a co-op battle, the loot from the Host's battle is divided among them: commodities are shared evenly, and weapons, fighter wings and special items are dealt out in turn. Each fleet collects its share on its own loot screen. Riders share the Host's fleet and don't get a separate share. If only one fleet took part, its loot isn't divided.
 - **If the player hosting the room leaves**, other players' games pause and retry for 30 seconds. If the same Host session returns in time, play continues where it was. Otherwise they return to single-player and can keep playing or save. Hosting does not move to another player.
 
 <details>
