@@ -25,6 +25,16 @@
       "document": "ARCHITECTURE.md",
       "source_sha256": "9c4991cffaafdc9f41392ce9a735aef5e49c61106f61733d5173377de6125cf5",
       "png_sha256": "40e5906a5eb34ca5779cccd26745d6ba2840402ab79cdcc051f542bba6eab611"
+    },
+    "docs/diagrams/06_choose_how_to_play.png": {
+      "document": "README.md",
+      "source_sha256": "cd5e55c8d86431d7d14a5c65427cfab04282b490de042e40d456154c6bd10cff",
+      "png_sha256": "974751218c08995b2b20549b1b5656e000223771b48a79e0e8f49224e5eff75b"
+    },
+    "docs/diagrams/07_host_disconnect.png": {
+      "document": "README.md",
+      "source_sha256": "d59d21c4fddb8401cea2edcc6b6175c8803caccf0f7df757beebf2921c7c0fd0",
+      "png_sha256": "167a402954be3ee4eafa76eeec6543292c6b5e321416c4acc9e9dff5c53175ea"
     }
   }
 }

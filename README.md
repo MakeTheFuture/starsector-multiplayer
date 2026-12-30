@@ -26,6 +26,26 @@ No port forwarding. No rented server. No save-file juggling. Start the Multiplay
 
 ![Mirrored post-battle dialog showing a crewmate voting on an option](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/06_shared_postbattle_vote.png)
 
+## Choose how to play
+
+You can mix these ways of playing in the same game. Choose before you join; to switch between Ride-Along and your own fleet, save your game and rejoin.
+
+<!-- diagram: docs/diagrams/06_choose_how_to_play.png -->
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+flowchart TD
+    J["Join a friend's game"] --> Q{"How would you like to play?"}
+    Q --> O["Own Fleet"]
+    Q --> R["Ride-Along"]
+    Q --> S["Spectator Mode (early preview)"]
+    O --> O1["Explore in your own fleet<br/>start fresh, import a fleet<br/>or copy the Host's fleet"]
+    R --> R1["Ask the Host to let you aboard"]
+    R1 --> R2["Travel with the Host<br/>share their fleet and pilot a ship"]
+    R2 --> R3["Vote on conversations and<br/>Comm Directory contacts<br/>the Host makes the final choice"]
+    S --> S1["Watch the Host's campaign<br/>and battles live"]
+    S1 --> S2["Chat with the crew<br/>watch only, with no steering or voting"]
+```
+
 ## Find a crew
 
 Browse public games, join a friend's game with a room code, or connect directly on your local network. See each lobby's ping before you join, pick a fresh starter fleet tailored to your installed ships, scroll through your existing saves to import a fleet, ride aboard the Host's fleet as a co-pilot, or join in **Spectator Mode** to watch live. Up to 4 players by default, and the Host can raise that up to 8.
@@ -218,6 +238,19 @@ You can run up to four independent copies of Starsector on the same computer to 
 - Shared objects, stations and NPC fleets cover the star systems or hyperspace areas the players are currently in.
 - Battle experience, faction standing and post-battle debris fields are shared. When several separate fleets fight together in a co-op battle, the loot from the Host's battle is divided among them: commodities are shared evenly, and weapons, fighter wings and special items are dealt out in turn. Each fleet collects its share on its own loot screen. Riders share the Host's fleet and don't get a separate share. If only one fleet took part, its loot isn't divided.
 - **If the player hosting the room leaves**, other players' games pause and retry for 30 seconds. If the same Host session returns in time, play continues where it was. Otherwise they return to single-player and can keep playing or save. Hosting does not move to another player.
+
+### What happens if the Host disconnects
+
+<!-- diagram: docs/diagrams/07_host_disconnect.png -->
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+flowchart TD
+    A["Guests lose connection to the Host"] --> B["Game pauses on the campaign map<br/>and tries to reconnect for 30 seconds"]
+    B --> C{"Does the same Host session<br/>return in time?"}
+    C -->|Yes| D["Play continues where you left off"]
+    C -->|"No, or the Host started<br/>a different session"| E["Return to single-player"]
+    E --> F["Keep playing or save your game"]
+```
 
 <details>
 <summary>Technical Details & Architecture</summary>
