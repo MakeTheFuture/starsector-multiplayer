@@ -148,6 +148,8 @@ Download `Multiplayer-2.0.0-0.98.5a-RC10.zip` from the [Releases page](https://g
 
 Every game you host appears in the public Lobby Browser and also has a room code you can share with friends. To limit who can join, tick **Require a password** on the **Host Game** tab and enter a password. Password-protected games remain listed, and joining players must enter the correct password. If you try to join one without entering a password, the Join Game screen asks you to enter it before continuing. When you ask to ride in the Host's fleet, the joining screen tells you that it is waiting for the Host to approve; the save transfer progress bar appears once the Host approves and the transfer begins.
 
+New games can take up to a minute to appear in the Lobby Browser. If your friend's game isn't listed yet, wait a moment or join with their room code.
+
 Every game uses the same rules. Players can challenge each other to a duel, which starts only if the challenged player accepts. Co-op bounty and salvage credits are split among teammates, and planet surveys and charted star systems are shared with everyone. Under **More Game Settings** on the **Host Game** tab, the Host can change the maximum number of players and turn Shared Radar on or off.
 
 **Requirements:** Starsector 0.98.5a-RC10. No other mods are required. LunaLib is optional and only adds Multiplayer entries to its Mod Settings menu.
