@@ -24,6 +24,8 @@ No port forwarding. No rented server. No save-file juggling. Start the Multiplay
 
 ![Live crew roster: the Host with a co-pilot aboard, a Spectator, and a teammate fighting in their own fleet elsewhere.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/05_players_panel_host_copilot_spectator_own_fleet.jpg)
 
+![Fly together: see your crew in the Players panel and spot a teammate's fleet right on the campaign map.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/09_campaign_together.png)
+
 ![Mirrored post-battle dialog showing a crewmate voting on an option](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/06_shared_postbattle_vote.png)
 
 ![Trade face to face: swap credits, cargo, weapons and ships with a teammate, then confirm together.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/07_player_trade.png)
