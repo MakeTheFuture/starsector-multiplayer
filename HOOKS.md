@@ -1,10 +1,10 @@
 # Multiplayer: Starsector API Hooks
 
-Every Starsector mod API class and method that **Multiplayer 1.0.0** actually calls, grouped by subsystem.
+Every Starsector mod API class and method that **Multiplayer 2.0.0** actually calls, grouped by subsystem.
 Verified against the public API of **Starsector 0.98.5a-RC10** (`starfarer.api.jar`) by compiling with JDK 17 (`--release 17`).
 Use this list when porting to a future Starsector version: re-check each signature below.
 
-This document describes 1.0.0 throughout. Players are called **Host** and **Guest**; the player currently running a
+This document describes 2.0.0 throughout. Players are called **Host** and **Guest**; the player currently running a
 star system or hyperspace area is its **region authority**. For how these pieces fit together, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ---
@@ -47,13 +47,13 @@ star system or hyperspace area is its **region authority**. For how these pieces
 | `com.fs.starfarer.api.combat.ShipHullSpecAPI` | `getBaseHullId()` | `LocalFleetState` | Sends base hull ids, because refitted or auto-generated variants often have variant ids the partner's game does not have. |
 | `ShipHullSpecAPI` | `getHullId()` | `LocalFleetState` | Used when `getBaseHullId()` is empty. |
 | `com.fs.starfarer.api.campaign.LocationAPI` | `isHyperspace()`, `getId()` | `LocalFleetState`, `PartnerFleetController` | Location id; hyperspace is sent as `hyperspace`. |
-| `SectorAPI` | `getCampaignUI()` | `LocalFleetState`, `MultiplayerCampaignScript`, `MultiplayerModPlugin` | UI state and messages. |
+| `SectorAPI` | `getCampaignUI()` | `LocalFleetState`, `MultiplayerCampaignScript` | UI state and messages. |
 | `com.fs.starfarer.api.SettingsAPI` | `getCurrentState()` | `LocalFleetState`, `MultiplayerCampaignScript` | Returns `GameState.COMBAT` while a battle is on screen: status `In Combat`; also used so the "keep running" check never touches battles. |
 | `com.fs.starfarer.api.GameState` | `COMBAT` | `LocalFleetState` | Compared with `getCurrentState()`. |
 | `com.fs.starfarer.api.campaign.CampaignUIAPI` | `isShowingDialog()` | `LocalFleetState`, `MultiplayerCampaignScript` | Status `In Dialog`; also stops the "keep running" check while a dialog is open. |
 | `CampaignUIAPI` | `isShowingMenu()` | `LocalFleetState`, `MultiplayerCampaignScript` | Status `In Menu` (or `Refitting`); also stops the "keep running" check while a menu is open. |
 | `CampaignUIAPI` | `getCurrentCoreTab()` | `LocalFleetState` | `CoreUITabId.REFIT` means status `Refitting`. |
-| `CampaignUIAPI` | `addMessage(String)` / `addMessage(String, Color)` | `MultiplayerCampaignScript`, `MultiplayerModPlugin` | Connection, disconnection and Mod List Mismatch notices in the campaign message feed. |
+| `CampaignUIAPI` | `addMessage(String)` / `addMessage(String, Color)` | `MultiplayerCampaignScript` | Connection, disconnection and Mod List Mismatch notices in the campaign message feed. |
 | `CampaignUIAPI` | `getMessageDisplay()` | `MultiplayerCampaignScript` | Gets the on-screen message area for the status line. |
 | `com.fs.starfarer.api.campaign.MessageDisplayAPI` | `addMessage(String, Color)`, `removeMessage(String)` | `MultiplayerCampaignScript` | Shows and replaces the small "Multiplayer connection: ..." status line. |
 | `com.fs.starfarer.api.util.Misc` | `getTextColor()`, `getHighlightColor()`, `getPositiveHighlightColor()`, `getNegativeHighlightColor()` | `MultiplayerCampaignScript` | Standard message colours. |
@@ -63,13 +63,13 @@ star system or hyperspace area is its **region authority**. For how these pieces
 
 | Class | Method / signature | Used in | Why |
 |---|---|---|---|
-| `com.fs.starfarer.api.campaign.CampaignUIAPI` | `isShowingDialog()`, `getCurrentInteractionDialog()`, `getCurrentCoreTab()`, `isShowingMenu()` | `CampaignSpeedAndPauseController`, `LocalFleetState` | A player with a dialog, menu, or core tab open counts as busy and cannot agree to shared speed-up. |
+| `com.fs.starfarer.api.campaign.CampaignUIAPI` | `isShowingDialog()`, `getCurrentInteractionDialog()`, `getCurrentCoreTab()`, `isShowingMenu()` | `CampaignSpeedAndPauseController`, `LocalFleetState` | Runs the campaign at 2x and applies or lifts the shared pause when the fleet captains agree; riders and Spectators do not vote. |
 | `com.fs.starfarer.api.campaign.SectorAPI` | `setInFastAdvance(boolean)`, `isPaused()`, `setPaused(boolean)` | `CampaignSpeedAndPauseController` | Runs the campaign at 2x only while every player agrees, and applies or lifts the shared pause. |
 | `SectorAPI` | `setPaused(boolean)` | `MultiplayerCampaignScript` | While linked and `keepUnpausedWhileLinked` is on, lifts a campaign pause caused by this window losing focus. Never while a dialog or menu is open, or during a battle. |
 | `com.fs.starfarer.api.campaign.SectorAPI` | `isPaused()`, `setPaused(false)` | `MultiplayerCampaignScript.keepRunningIfWanted` | While linked and `keepUnpausedWhileLinked` is on, a campaign pause that is not a shared pause (`CampaignSpeedAndPauseController.isSharedPaused()`) is lifted on the next frame, including a pause from Space. Shared pauses agreed by all players are kept. |
 | `com.fs.starfarer.api.campaign.CampaignUIAPI` | `isShowingDialog()`, `isShowingMenu()` | `MultiplayerCampaignScript` | The pause is left alone while an interaction dialog or a menu / core UI screen (including the Escape menu) is open, so those screens still work normally. |
 | `com.fs.starfarer.api.SettingsAPI` | `getCurrentState() == GameState.COMBAT` | `MultiplayerCampaignScript` | Battles are left to the combat plugin. |
-| `com.fs.starfarer.api.campaign.SectorAPI` | `isInFastAdvance()`, `setInFastAdvance(boolean)` | `MultiplayerCampaignScript` | Reads and cancels campaign time speed-up while linked, unless every player has agreed to shared 2x. |
+| `com.fs.starfarer.api.campaign.SectorAPI` | `isInFastAdvance()`, `setInFastAdvance(boolean)` | `CampaignSpeedAndPauseController` | Reads campaign speed and applies shared 2x or returns to normal speed. |
 
 ### Campaign clock and orbit sync
 
@@ -87,7 +87,7 @@ star system or hyperspace area is its **region authority**. For how these pieces
 | Class | Method / signature | Used in | Why |
 |---|---|---|---|
 | `com.fs.starfarer.api.campaign.FleetDataAPI` / `FactoryAPI` | `getMembersListCopy()`, `addFleetMember(...)`, `removeFleetMember(...)`, `createFleetMember(FleetMemberType, String)` | `PlayerGoods`, `GuestFleetController`, `WorldStateSyncController`, `MarketStockSync` | Applies Guest starting fleet setup/persistence, partner ship trades, and shared market ship snapshots and colony storage ship changes. |
-| `com.fs.starfarer.api.campaign.FleetDataAPI` | `addFleetMember`, `removeFleetMember`, `getMembersListCopy()` | `RiderFleetController`, `RiderDisconnectDialogPlugin` | Manages single-ship rider membership inside the host's fleet, enforces ownership isolation at markets/refit, and handles host keep/remove on disconnect. |
+| `com.fs.starfarer.api.campaign.FleetDataAPI` | `addFleetMember`, `removeFleetMember`, `getMembersListCopy()` | `RiderFleetController`, `SharedFleetMirrorController` | Manages riders' ships and mirrors the shared Host fleet; handles keeping or removing a rider's ship when the rider disconnects. |
 | `Vanilla main-menu internals (public methods only)` | `title-screen save load entry points, reached through `java.lang.invoke.MethodHandles`` | `DirectSaveLoader` | Loads the Host's save received by the Multiplayer Helper straight from the main menu, without restarting Starsector. If direct loading is unavailable, the player can still use Continue or Load Game. |
 
 ## 2. Fleet & Entity Sync
@@ -152,7 +152,7 @@ star system or hyperspace area is its **region authority**. For how these pieces
 | `BaseIntelPlugin` | `isHidden()`, `shouldRemoveIntel()`, `endImmediately()` | `PartnerIntelPlugin` | Never hidden; removed once marked ended. |
 | `com.fs.starfarer.api.ui.SectorMapAPI` | `parameter of `getMapLocation` / `getIntelTags` | `PartnerIntelPlugin` | The map being drawn (system map or sector map). |
 | `com.fs.starfarer.api.ui.TooltipMakerAPI` | `addPara(String, float)` | `PartnerIntelPlugin` | Lines of the marker summary. |
-| `com.fs.starfarer.api.campaign.SectorAPI` | `getIntelManager()` | `PartnerFleetController`, `PartnerIntelPlugin`, `MultiplayerModPlugin` | Gets the intel manager. |
+| `com.fs.starfarer.api.campaign.SectorAPI` | `getIntelManager()` | `PartnerFleetController`, `PartnerIntelPlugin` | Gets the intel manager. |
 | `com.fs.starfarer.api.campaign.comm.IntelManagerAPI` | `addIntel(IntelInfoPlugin, boolean forceNoMessage)` | `PartnerFleetController` | Adds the single partner marker with no "new intel" message, while linked and `alwaysShowPartner` is on. |
 | `IntelManagerAPI` | `removeIntel(IntelInfoPlugin)` | `PartnerIntelPlugin` | Removes the marker when `alwaysShowPartner` is turned off, on disconnect, before saving, and when sweeping leftovers. |
 | `IntelManagerAPI` | `getIntel(Class)` | `PartnerIntelPlugin` | Finds every `PartnerIntelPlugin` (returns a `List`) for removal and the load-time sweep. |
@@ -230,18 +230,18 @@ star system or hyperspace area is its **region authority**. For how these pieces
 | `com.fs.starfarer.api.combat.BaseEveryFrameCombatPlugin` | `init(CombatEngineAPI)`, `advance(float, List<InputEventAPI>)` | `CombatLockdownPlugin` | Per-battle plugin. Campaign scripts do not run during combat, so this plugin also keeps the Multiplayer connection and fleet updates alive in battle. |
 | `data/scripts/plugins/MultiplayerCombatPlugin.java` | `extends `CombatLockdownPlugin` | mod data | Starsector automatically loads every `BaseEveryFrameCombatPlugin` in `data/scripts/plugins` at the start of each battle. |
 | `com.fs.starfarer.api.combat.CombatEngineAPI` | `isInCampaign()` | `CombatLockdownPlugin` | Only applies rules to campaign battles, not missions or simulations. |
-| `CombatEngineAPI` | `isPaused()`, `setPaused(boolean)` | `CombatLockdownPlugin` | Lifts a pause straight away while linked and lockdown is on. |
+| `CombatEngineAPI` | `isPaused()`, `setPaused(boolean)` | `CombatLockdownPlugin` | Applies the shared battle pause in linked battles; also lifts other combat pauses while linked and lockdown is on. |
 | `CombatEngineAPI` | `getTimeMult()` | `CombatLockdownPlugin` | Gets the combat speed multiplier. |
-| `com.fs.starfarer.api.combat.MutableStat` | `getModifiedValue()`, `modifyMult(String, float)`, `unmodifyMult(String)`, `getMultStatMod(String)` | `CombatLockdownPlugin` | Holds combat speed at 1.0: removes our correction, reads the speed, then applies a multiplier of `1 / speed` under the id `multiplayer_speed_lock`. |
+| `com.fs.starfarer.api.combat.MutableStat` | `getModifiedValue()`, `modifyMult(String, float)`, `unmodifyMult(String)`, `getMultStatMod(String)` | `CombatLockdownPlugin` | Applies 2x when every fighting participant agrees to speed up in co-op; otherwise holds combat speed at 1.0 under `multiplayer_speed_lock`. PvP speed-up is disabled. |
 | `CombatEngineAPI` | `isCombatOver()` | `CombatLockdownPlugin` | Stops enforcing once the battle is over. |
 | `CombatEngineAPI` | `getCombatUI()` | `CombatLockdownPlugin` | Shows the combat message. |
-| `com.fs.starfarer.api.combat.CombatUIAPI` | `addMessage(int, Object...)` | `CombatLockdownPlugin` | Tells the player once per battle that pausing and speed changes are off. |
-| `com.fs.starfarer.api.combat.CombatEngineAPI` | `isUIShowingDialog()` | `CombatLockdownPlugin` | Leaves a combat pause alone while a combat dialog is open (deployment and similar screens), so the dialog is not disturbed. |
-| `CombatEngineAPI` | `isPaused()`, `setPaused(boolean)` | `CombatLockdownPlugin` | Lifts a combat pause while linked and `combatLockdown` is on. |
+| `com.fs.starfarer.api.combat.CombatUIAPI` | `addMessage(int, Object...)` | `CombatLockdownPlugin` | Shows shared combat pause and speed-up notices. |
+| `com.fs.starfarer.api.combat.CombatEngineAPI` | `isUIShowingDialog()` | `LiveCombatPlugin` | Leaves a combat pause alone while a combat dialog is open (deployment and similar screens), so the dialog is not disturbed. |
+| `CombatEngineAPI` | `isPaused()`, `setPaused(boolean)` | `CombatLockdownPlugin` | Applies the shared battle pause in linked battles; otherwise controls local combat pauses while linked and `combatLockdown` is on. |
 | `CombatEngineAPI` | `getTimeMult()` | `CombatLockdownPlugin` | Combat speed control. The engine multiplies frame time by `getTimeMult().getModifiedValue()` and then by the `combatSpeedMult` setting (1 by default in the base game). There is no separate API to turn off the player's speed-up, so the mod counters whatever `getTimeMult()` reports. |
-| `com.fs.starfarer.api.combat.MutableStat` | `getModifiedValue()`, `modifyMult`, `unmodifyMult`, `getMultStatMod` | `CombatLockdownPlugin` | Holds combat speed at 1.0 (see above). |
-| `CombatEngineAPI` | `getCombatUI()`; `CombatUIAPI.addMessage(int, Object...)` | `CombatLockdownPlugin` | Shows the real-time combat notice once per battle. |
-| `CombatUIAPI` | `isShowingDeploymentDialog()` | `CombatLockdownPlugin` | Allows initial deployment dialog while blocking Spacebar and Escape combat pauses during multiplayer battles. |
+| `com.fs.starfarer.api.combat.MutableStat` | `getModifiedValue()`, `modifyMult`, `unmodifyMult`, `getMultStatMod` | `CombatLockdownPlugin` | Applies 2x when every fighting participant agrees to speed up in co-op; otherwise holds combat speed at 1.0 under `multiplayer_speed_lock`. PvP speed-up is disabled. |
+| `CombatEngineAPI` | `getCombatUI()`; `CombatUIAPI.addMessage(int, Object...)` | `CombatLockdownPlugin` | Shows combat pause and speed-up notices. |
+| `CombatUIAPI` | `isShowingDeploymentDialog()` | `CombatLockdownPlugin` | Allows the initial deployment dialog; combat Space input is routed to the shared battle pause controls. |
 | `com.fs.starfarer.api.combat.CombatEngineAPI` | `combat every-frame `advance` | `CombatLockdownPlugin` | Campaign scripts pause during combat, so shared-world sync (markets, colonies, faction, space objects, contacts, missions) is advanced from the combat plugin as well. |
 
 ### Battles against shared NPC fleets
@@ -259,14 +259,14 @@ star system or hyperspace area is its **region authority**. For how these pieces
 | `com.fs.starfarer.api.campaign.CampaignUIAPI` | `startBattle`, `clearLaidInCourse`, `getUltimateCourseTarget`, `getNextStepForCourse` | `LiveCombatGame`, `FollowPartnerController` | Launches matching live co-op/PvP battles and handles native cross-system Follow Partner autopilot with left-mouse micro-corrections. |
 | `com.fs.starfarer.api.combat.CombatEngineAPI` | `getShips`, `getFleetManager`, `isCombatOver`, `addPlugin`, `getPlayerShip` | `CombatLockdownPlugin`, `LiveCombatPlugin` | Runs live real-time ship state sync, mid-battle reinforcement deployment, and post-battle aftermath capture. |
 | `com.fs.starfarer.api.combat.ShipAPI` | `getLocation`, `getFacing`, `getVelocity`, `setFacing`, `setAngularVelocity`, `setHitpoints`, `getFluxTracker`, `getShield`, `useSystem`, `setShipAI`, `resetDefaultAI` | `LiveCombatPlugin` | Smoothly applies partner-controlled ship state without fighting local AI, and hands ships back to local AI on disconnect. |
-| `com.fs.starfarer.api.combat.CombatFleetManagerAPI` | `addToReserves`, `spawnFleetMember` | `LiveCombatPlugin` | Spawns partner ships and mid-battle reinforcements onto the battlefield. |
-| `com.fs.starfarer.api.combat.WeaponAPI` / `ShipAPI` / `CombatEngineAPI` | `setForceFireOneFrame(boolean)`, `giveCommand(ShipCommand, Object, int)`, `spawnExplosion(...)`, `applyDamage(...)` | `LiveCombatPlugin` | Mirrors weapon fire, engine flames, venting VFX, and ship destruction explosions in live tactical combat. |
-| `com.fs.starfarer.api.combat.CombatFleetManagerAPI` | `spawnFleetMember(FleetMemberAPI, Vector2f, float, float)` | `LiveCombatPlugin` | Spawns 3–8 player fleets in collision-free lateral formation lanes computed by `CombatProtocol.computeSpawnPosition`. |
+| `com.fs.starfarer.api.combat.CombatFleetManagerAPI` | `addToReserves`, `spawnFleetMember` | `MirrorShipSpawner` | Spawns partner ships and mid-battle reinforcements onto the battlefield. |
+| `com.fs.starfarer.api.combat.WeaponAPI` / `ShipAPI` / `CombatEngineAPI` | `setForceFireOneFrame(boolean)`, `giveCommand(ShipCommand, Object, int)`, `spawnExplosion(...)`, `applyDamage(...)` | `MirrorShipWeaponsSync`, `MirrorShipGameAdapter` | Mirrors weapon fire, engine flames, venting VFX, and ship destruction explosions in live tactical combat. |
+| `com.fs.starfarer.api.combat.CombatFleetManagerAPI` | `spawnFleetMember(FleetMemberAPI, Vector2f, float, float)` | `MirrorShipSpawner` | Spawns 3–8 player fleets in collision-free lateral formation lanes computed by `CombatProtocol.computeSpawnPosition`. |
 | `ShipAIPlugin` | `RemoteMirrorShipAI` stub | `LiveCombatPlugin` | Replaces `setShipAI(null)` on mirrored ships so Starsector never renders the disconnected red lightning bolt icon. |
 | `CustomPanelAPI` | `ModMismatchDialog`, `ConcedeButtonPlugin` | `ModMismatchDialog`, `LiveCombatPlugin` | Native scaled UI overlays for the alphabetical Host-vs-Client Mod List Mismatch window and the PvP Concede button, which attaches to the tactical map when it is open and to the combat screen otherwise. |
 | `com.fs.starfarer.api.combat.ShieldAPI` | `getFacing()`, `forceFacing(float)` | `LiveCombatPlugin` | Mirrors exact omni/directional shield facing angles on remote ships in real time. |
-| `com.fs.starfarer.api.combat.FluxTrackerAPI` | `isOverloaded()`, `beginOverloadWithTotalBaseDuration(float)`, `stopOverload()`, `stopVenting()` | `LiveCombatPlugin` | Synchronizes overload and venting visual/gameplay states accurately on mirrored combat ships. |
-| `com.fs.starfarer.api.combat.ShipSystemAPI` | `deactivate()` | `LiveCombatPlugin` | Cleanly deactivates toggleable ship systems on mirrored ships when turned off remotely. |
+| `com.fs.starfarer.api.combat.FluxTrackerAPI` | `isOverloaded()`, `beginOverloadWithTotalBaseDuration(float)`, `stopOverload()`, `stopVenting()` | `MirrorShipConditionSync` | Synchronizes overload and venting visual/gameplay states accurately on mirrored combat ships. |
+| `com.fs.starfarer.api.combat.ShipSystemAPI` | `deactivate()` | `MirrorShipConditionSync` | Cleanly deactivates toggleable ship systems on mirrored ships when turned off remotely. |
 | `com.fs.starfarer.api.combat.ShipAPI` | `setRetreating(boolean, boolean)`, `getWeaponGroupsCopy()` | `LiveCombatPlugin` | Mirrors ship retreat commands and active weapon-group firing cues on remote combat ships. |
 | `CombatFleetManagerAPI` | `setSuppressDeploymentMessages(boolean)` | `LiveCombatPlugin` | Prevents duplicate deployment message spam when spawning synchronized mirror ships. |
 | `ShipAPI` | `setControlsLocked(boolean)`, `setCurrentCR(float)`, `setCRAtDeployment(float)` | `MirrorShipSpawner`, `MirrorShipGameAdapter` | Ensures mirrored ships deploy combat-ready without triggering vanilla's mothballed/controls-locked overlay. |
@@ -291,8 +291,8 @@ star system or hyperspace area is its **region authority**. For how these pieces
 | `com.fs.starfarer.api.campaign.econ.EconomyAPI` | `addMarket(MarketAPI, boolean)`, `forceStockpileUpdate(MarketAPI)` | `WorldStateSyncController` | Registers newly founded colonies on peer clients and refreshes colony stockpiles after validated stock deltas. |
 | `com.fs.starfarer.api.campaign.econ.Industry` | `startUpgrading()`, `cancelUpgrade()`, `finishBuildingOrUpgrading()`, `setAICoreId`, `setSpecialItem`, `setImproved`, `setDisrupted` | `WorldStateSyncController` | Synchronizes industry construction, upgrades, cancellations, AI cores, SpecialItemData, Story Point improvements, and disruptions generically. |
 | `com.fs.starfarer.api.impl.campaign.intel.events.BaseEventIntel` | `getProgress()`, `setProgress(int)`, `getMaxProgress()`, `getLastActiveStage(boolean)` | `WorldStateSyncController` | Synchronizes active colony crisis progress generically across linked players. |
-| `com.fs.starfarer.api.campaign.listeners.ColonyInteractionListener` | `reportPlayerOpenedMarketAndCargoUpdated(MarketAPI)`, `reportPlayerMarketTransaction(PlayerMarketTransaction)`, `reportPlayerClosedMarket(MarketAPI)` | `MarketEconomySyncController`, `MarketStockSync` | Transient listener requesting Host market stock after the trade screen updates cargo, capturing player market buys/sells (`MKT_TX`), and sending immediate colony edits on market close (`MKT_COLONY`). |
-| `com.fs.starfarer.api.campaign.listeners.SubmarketUpdateListener` | `reportSubmarketCargoAndShipsUpdated(SubmarketAPI)` | `MarketEconomySyncController`, `MarketStockSync` | Called after vanilla updates each submarket for trade, fleet and refit screens. Guests restore the last Host snapshot and request current stock; the Host publishes changed stock. |
+| `com.fs.starfarer.api.campaign.listeners.ColonyInteractionListener` | `reportPlayerOpenedMarketAndCargoUpdated(MarketAPI)`, `reportPlayerMarketTransaction(PlayerMarketTransaction)`, `reportPlayerClosedMarket(MarketAPI)` | `MarketEconomySyncController`, `PlayerTradeSubmarketPlugin` | Transient listener requesting Host market stock after the trade screen updates cargo, capturing player market buys/sells (`MKT_TX`), and sending immediate colony edits on market close (`MKT_COLONY`). |
+| `com.fs.starfarer.api.campaign.listeners.SubmarketUpdateListener` | `reportSubmarketCargoAndShipsUpdated(SubmarketAPI)` | `MarketEconomySyncController` | Called after vanilla updates each submarket for trade, fleet and refit screens. Guests restore the last Host snapshot and request current stock; the Host publishes changed stock. |
 | `com.fs.starfarer.api.campaign.PlayerMarketTransaction` | `getMarket()`, `getSubmarket()`, `getBought()`, `getSold()`, `getShipsBought()`, `getShipsSold()` | `MarketEconomySyncController` | Extracts exact commodity, weapon, fighter wing, special item, and ship deltas from every shared-submarket transaction. |
 | `com.fs.starfarer.api.campaign.CargoStackAPI` | `getWeaponSpecIfWeapon()`, `getFighterWingSpecIfWing()`, `getSpecialDataIfSpecial()`, `getCommodityId()` | `MarketEconomySyncController` | Generically inspects bought/sold cargo stacks without hardcoding item IDs. |
 | `com.fs.starfarer.api.campaign.econ.MarketAPI` | `setPlanetConditionMarketOnly(boolean)`, `isInEconomy()`, `setFreePort(boolean)`, `setPlayerOwned(boolean)`, `setAdmin(PersonAPI)`, `getSurveyLevel()`, `setSurveyLevel(SurveyLevel)` | `MarketEconomySyncController`, `WorldProgressSyncController` | Syncs colony founding, decivilization, ownership, Free Port, governor, and monotonic planet survey upgrades. |
@@ -303,7 +303,7 @@ star system or hyperspace area is its **region authority**. For how these pieces
 | Vanilla market trade transfer handler com.fs.starfarer.campaign.ui.trade.F (internal, public methods only) | `getBought()`, `getSold()`, `getPickedUpStack()`, `transactionExists()`, `getOrigStackSource()`, `getManifestTwo()`, plus `getSubmarketTradedWith()` and `getManifestOne()` (also on `CargoTransferHandlerAPI`) | `VanillaScreenRefreshBridge.getStagedMarketTrade`, `MarketStockSync` | Reads, without changing it, the unconfirmed transaction on an open vanilla Market Trade screen: staged buys, staged sells, and an item held on the cursor. `getOrigStackSource()` compared with `getManifestOne()` / `getManifestTwo()` tells whether the cursor item came from the market. Market stock sync leaves these staged amounts out of synchronized stock, so they are not counted twice or lost before Confirm or Abort. The methods are reached through `java.lang.invoke.MethodHandles` (sandbox-safe, no obfuscated fields). If the trade screen or a method cannot be read, no staged adjustment is applied. |
 | `SubmarketAPI` / `SubmarketPlugin` / `BaseSubmarketPlugin` | `getMarket()`, `getCargoNullOk()`, `getCargo()`, `isFreeTransfer()`, `updateCargoPrePlayerInteraction()`, `getSinceLastCargoUpdate()`, `setSinceLastCargoUpdate()`, `getSinceSWUpdate()`, `setSinceSWUpdate()` | `MarketStockSync` | The Host runs vanilla restocking when a guest requests a market and sends complete stock snapshots. Guests copy the Host's restock timers. Storage and free-transfer submarkets are excluded. |
 | `com.fs.starfarer.api.campaign.comm.CommDirectoryAPI` | `directory entries` | `ContactsAndWorldManagersController`, `SharedMissionController` | Keeps station contacts and mission contacts aligned. |
-| `com.fs.starfarer.api.campaign.StarSystemAPI` | `setEnteredByPlayer(boolean)`, planet `MarketAPI.setSurveyLevel` | `WorldStateSyncController`, `MultiplayerLootSplitController` | Shares charted star systems, planet survey levels, and conserved co-op bounty/salvage credit splits. |
+| `com.fs.starfarer.api.campaign.StarSystemAPI` | `setEnteredByPlayer(boolean)`, planet `MarketAPI.setSurveyLevel` | `WorldStateSyncController` | Shares charted star systems, planet survey levels, and conserved co-op bounty/salvage credit splits. |
 
 ### Shared missions and bounties
 
@@ -343,21 +343,21 @@ star system or hyperspace area is its **region authority**. For how these pieces
 | `com.fs.starfarer.api.Global` | `getCurrentState()` | `MultiplayerMenuUI`, `MultiplayerChatUI` | Tells the title screen, campaign and combat apart. |
 | `com.fs.starfarer.api.SettingsAPI` | `getScreenPanel()` | `MultiplayerMenuUI`, `MultiplayerChatUI` | The screen's top-level panel, where the Multiplayer button, its window and the chat bar are added. |
 | `SettingsAPI` | `createCustom(float, float, CustomUIPanelPlugin)` | `MultiplayerMenuUI`, `MultiplayerChatUI` | Creates the button panel, the Multiplayer window and the chat bar. |
-| `SettingsAPI` | `createTextField(String, String)` | `MultiplayerMenuUI`, `MultiplayerChatUI` | Text fields for Host Address, Port, Room Password and chat. |
+| `SettingsAPI` | `createTextField(String, String)` | `MultiplayerMenuShared`, `MultiplayerChatUI` | Text fields for Host Address, Port, Room Password and chat. |
 | `SettingsAPI` | `getScreenWidth()`, `getScreenHeight()` | `MultiplayerMenuUI`, `MultiplayerChatUI` | Centres the window and chat bar in UI units, so placement follows UI scaling. |
 | `com.fs.starfarer.api.ui.UIPanelAPI` | `addComponent`, `removeComponent`, `bringComponentToTop`, `getChildrenCopy2`, `clearChildren` | `MultiplayerMenuUI`, `MultiplayerChatUI` | Adds, removes and keeps on top; detects when the screen panel was replaced. |
 | `com.fs.starfarer.api.ui.CustomPanelAPI` | `createUIElement`, `addUIElement`, `getPosition()` | `MultiplayerMenuUI`, `MultiplayerChatUI` | Builds the contents and positions panels (`inBL`, `inTL`). |
 | `com.fs.starfarer.api.ui.TooltipMakerAPI` | `addSectionHeading`, `addPara`, `addButton`, `addCustom`, `setButtonFontDefault`, `getPrev()` | `MultiplayerMenuUI`, `MultiplayerChatUI` | Labels, buttons and embedded text fields. |
 | `com.fs.starfarer.api.ui.ButtonAPI` | `setText`, `setShortcut` | `MultiplayerMenuUI` | Updates the Role button text; no keyboard shortcut on the menu button. |
 | `com.fs.starfarer.api.ui.TextFieldAPI` | `getText`, `setMaxChars`, `grabFocus`, `getPosition()` | `MultiplayerMenuUI`, `MultiplayerChatUI` | Reads typed values, limits length, focuses the chat field. |
-| `com.fs.starfarer.api.ui.LabelAPI` | `setText`, `setColor` | `MultiplayerMenuUI`, `MultiplayerChatUI` | Updates the Multiplayer Helper status text when the background check finishes. |
+| `com.fs.starfarer.api.ui.LabelAPI` | `setText`, `setColor` | `MultiplayerHudPanel`, `MpUiPrimitives` | Updates player labels and colors in the Players panel and shared UI controls. |
 | `com.fs.starfarer.api.campaign.BaseCustomUIPanelPlugin` | `buttonPressed(Object)`, `processInput(List)`, `advance(float)` | `MultiplayerMenuUI`, `MultiplayerChatUI` | Button clicks, Escape / Enter handling. |
 | `com.fs.starfarer.api.input.InputEventAPI` | `isKeyboardEvent`, `isKeyDownEvent`, `getEventValue`, `isCtrlDown`, `isShiftDown`, `isRepeat`, `isConsumed`, `consume` | `MultiplayerChatUI`, `MultiplayerMenuUI`, `CombatLockdownPlugin` | Plain Enter (in open campaign flight) opens chat; Escape and Enter in the windows. |
 | `com.fs.starfarer.api.campaign.listeners.CampaignInputListener` | `processCampaignInputPreCore` | `MultiplayerHotkeyListener` | Plain Enter on the campaign map. |
 | `BaseEveryFrameCombatPlugin` | `processInputPreCoreControls(float, List<InputEventAPI>)` | `CombatLockdownPlugin` | Forwards combat input to an already open chat bar (plain Enter does not open chat in combat). |
-| `com.fs.starfarer.api.campaign.CampaignUIAPI` | `addMessage(String, Color)` | `MultiplayerChatUI` | Shows chat lines in the campaign message area. |
-| `com.fs.starfarer.api.combat.CombatUIAPI` | `addMessage(int, Object...)` | `MultiplayerChatUI` | Shows chat lines in the battle messages. |
-| `com.fs.starfarer.api.combat.ViewportAPI` | `convertWorldXtoScreenX`, `convertWorldYtoScreenY` | `MultiplayerHudPanel` | Draws the subtle translucent light-gray dashed tether line in campaign flight without creating save-polluting entities. |
+| `com.fs.starfarer.api.campaign.CampaignUIAPI` | `addMessage(String, Color)` | `MultiplayerCampaignScript` | Shows chat lines in the campaign message area. |
+| `com.fs.starfarer.api.combat.CombatUIAPI` | `addMessage(int, Object...)` | `CombatLockdownPlugin` | Shows chat lines in the battle messages. |
+| `com.fs.starfarer.api.combat.ViewportAPI` | `convertWorldXtoScreenX`, `convertWorldYtoScreenY` | `FollowLinesRenderer` | Draws the subtle translucent light-gray dashed tether line in campaign flight without creating save-polluting entities. |
 | `lunalib.lunaSettings.LunaSettings` *(strictly optional)* | `getBoolean(String, String)` | `LunaSettingsBridge` (guarded by `isModEnabled("lunalib")`) | Optional LunaLib Mod Settings via `data/config/LunaSettings.csv`; never loaded on pure vanilla Starsector and not listed in `mod_info.json` dependencies. |
 | `org.lwjgl.input.Keyboard` | `key events` | `MultiplayerChatUI`, `MultiplayerHotkeyListener` | Rebindable chat hotkey and keyboard capture while chat is open. |
 | `CampaignInputListener / InputEventAPI` | `processCampaignInputPreCore(List<InputEventAPI>), isRMBDownEvent(), getX(), getY(), consume()` | `MultiplayerHotkeyListener` | Open-space right-click follow: in open campaign flight, a right-click over a partner stand-in fleet is consumed and starts the mod's own follow steering (no vanilla "Laying in an intercept course" message). Right-clicks anywhere else are left untouched, so vanilla right-click free-look keeps working. |
@@ -369,7 +369,7 @@ star system or hyperspace area is its **region authority**. For how these pieces
 |---|---|---|---|
 | `com.fs.starfarer.api.campaign.InteractionDialogPlugin` | `init`, `optionSelected`, `optionMousedOver`, `advance`, `backFromEngagement`, `getContext`, `getMemoryMap` | `NpcMirrorDialogPlugin` | Shows the short note and a single **Leave** option instead of a fleet encounter. |
 | `com.fs.starfarer.api.campaign.InteractionDialogAPI` | `getTextPanel()`, `getOptionPanel()`, `setOptionOnEscape`, `dismiss()` | `NpcMirrorDialogPlugin` | Text, the Leave option, Escape = Leave, closing. |
-| `com.fs.starfarer.api.campaign.SectorAPI` | `layInCourseFor`, `getViewport`, `getPlayerStats` | `FollowPartnerController`, `MultiplayerHudPanel`, `LiveCombatGame` | Routes cross-system Follow Partner, converts world coordinates to screen coordinates for the dashed tether line, and awards post-battle XP. |
+| `com.fs.starfarer.api.campaign.SectorAPI` | `layInCourseFor`, `getViewport`, `getPlayerStats` | `FollowPartnerController`, `MultiplayerHudPanel` | Routes cross-system Follow Partner, converts world coordinates to screen coordinates for the dashed tether line, and awards post-battle XP. |
 | `com.fs.starfarer.api.campaign.CampaignUIAPI` | `getCurrentCourseTarget()`, `getUltimateCourseTarget()`, `getCurrentInteractionDialog()` | `FollowPartnerController` | Detects a vanilla right-click Lay in Course on a partner fleet and notices the partner menu that vanilla opens on arrival. |
 | `com.fs.starfarer.api.campaign.SectorAPI` | `layInCourseFor(SectorEntityToken)` | `FollowPartnerController`, `PartnerInteractionDialogPlugin` | Lays in the standard vanilla course (gray dashed line) for cross-system follow, re-lays it after an arrival menu is closed, and routes toward a Real PvP target that is out of range. |
 | `com.fs.starfarer.api.campaign.InteractionDialogAPI` | `dismiss()`, `getPlugin()`, `getInteractionTarget()` | `FollowPartnerController` | Closes the partner menu vanilla opens when a course follower catches up, unless the player clicked it open. |
@@ -392,7 +392,7 @@ star system or hyperspace area is its **region authority**. For how these pieces
 | `SettingsAPI` | `writeTextFileToCommon(String, String)`, `readJSONFromCommon`, `fileExistsInCommon` | `MultiplayerConfig.saveMenuSettings` | Saves the Multiplayer window values to `multiplayer_config.json` (or the per-user file if it exists), keeping other saved settings. |
 
 
-Networking itself uses plain Java (`java.net.ServerSocket`, `java.net.Socket`, `java.io` streams, `java.util.concurrent` queues) on daemon background threads, plus the local connection to the Multiplayer Helper. Starsector's script sandbox (`ScriptClassLoader`) blocks `java.io.File`, `java.nio.file` and reflection, but not `java.net`. The build checks both the sources and the compiled bytecode for blocked references, and the bytecode check also rejects `java.io.ByteArrayOutputStream` (the outgoing buffer is built from a plain `byte[]` instead), `javax.script` and `java.util.prefs`. Ordinary Class parameters such as `Global.getLogger(Class)` and `removeTransientScriptsOfClass(Class)` appear in the bytecode as `Ljava/lang/Class;` and are allowed. Access to vanilla internals (the trade screen's left panel and direct save loading) goes only through public methods via `java.lang.invoke.MethodHandles`.
+Networking itself uses plain Java (`java.net.ServerSocket`, `java.net.Socket`, `java.io` streams, `java.util.concurrent` queues) on daemon background threads, plus the local connection to the Multiplayer Helper. Starsector's script sandbox (`ScriptClassLoader`) blocks `java.io.File`, `java.nio.file` and reflection, but not `java.net`. The build checks both the sources and the compiled bytecode for blocked references, and the bytecode check also rejects `java.io.ByteArrayOutputStream` (the outgoing buffer is built from a plain `byte[]` instead), `javax.script` and `java.util.prefs`. Ordinary Class parameters such as `Global.getLogger(Class)` and `removeTransientScriptsOfClass(Class)` appear in the bytecode as `Ljava/lang/Class;` and are allowed. Access to vanilla internals also covers native dialogs, the Ride-Along Comm Directory, shared screens, Spectator controls and shared battle endings; see Section 8.
 
 Config notes:
 - The common folder (`saves/common`) is shared by every copy of the game in the same install, so copies started by the same Windows user read the same `multiplayer_config.json`. Each window therefore keeps its own Host/Join choice in memory; the default role `auto` lets the first game host and later games join.
@@ -400,3 +400,53 @@ Config notes:
 - The mod ships `data/config/settings.json` with `"idleWhileWindowNotVisible": false`, so an unfocused window keeps running at full speed.
 
 Save hygiene summary: the campaign loop, hotkey listener, campaign plugin and sync listeners are transient; the session lives in a static object (never saved); partner stand-in fleets, NPC mirrors, hidden local NPCs, partner map markers, shared mission intel and temporary trade markets are removed or restored in `beforeGameSave()`, and leftovers are swept in `onGameLoad()`.
+
+## 7. Ride-Along, Spectators and 2.0 Battle Controls
+
+| Class | Method / signature | Used in | Why |
+|---|---|---|---|
+| `InteractionDialogAPI` | `showFleetMemberPickerDialog(...)`, `getTextPanel()`, `getOptionPanel()`, `dismiss()` | `RiderHostApprovalDialogPlugin` | Host approves a rider and assigns or accepts ships through the native fleet picker. |
+| `SectorAPI / CampaignFleetAPI / FleetDataAPI` | `getPlayerFleet()`, `getFleetData()`, `getCargo()`, `addFleetMember(...)`, `removeFleetMember(...)` | `SharedFleetMirrorController` | Mirrors the Host's shared fleet and cargo to riders and applies edits from the player holding the edit lock. |
+| `FactoryAPI / PersonAPI / FleetMemberAPI` | `createPerson()`, `setCaptain(...)`, `getCaptain()`, `setSkillLevel(...)` | `RiderOfficerController` | Creates and assigns rider captains and shares their combat skills. |
+| `CampaignInputListener / InputEventAPI` | `consume()` | `RiderInputGuards` | Consumes rider input for campaign actions reserved for the Host. |
+| `InteractionDialogAPI / ButtonAPI` | `getTextPanel()`, `getOptionPanel()`, `getOptionButtonMap()`, `setOptionText(...)` | `HostDialogMirrorBridge` | Reads the Host's native dialog and writes rider vote tags onto its options. |
+| `InteractionDialogAPI / TextPanelAPI / VisualPanelAPI` | `addPara(...)`, `setOptionText(...)`, `showPersonInfo(...)`, `showCore(...)` | `RiderMirroredDialogPlugin` | Displays the Host's dialogs to riders and Spectators and exposes native option choices for rider votes. |
+| `InteractionDialogAPI / CommDirectoryAPI` | `showCommDirectoryDialog(...)`, `getCommDirectory()`, `getEntriesCopy()` | `RiderNativeCommDirectory` | Opens the native Comm Directory for riders and reads the shared contact list. |
+| `SettingsAPI / UIPanelAPI` | `getScreenScaleMult()`, `addComponent(...)`, `removeComponent(...)` | `RiderNativeCommDirectory` | Scales mouse coordinates for contact-card hit testing and attaches or removes vote badges. |
+| `CustomUIPanelPlugin` | `CommDirectoryPortraitBadgePlugin` | `CommDirectoryPortraitBadgePlugin` | Renders vote badges on native Comm Directory contact cards. |
+| `ButtonAPI / UIComponentAPI` | `setEnabled(boolean)`, `getChildrenCopy2()`, `getText()` | `SpectatorReadOnlyGuard` | Walks native UI and disables controls that would let a Spectator change the game. |
+| `SectorAPI / CampaignUIAPI` | `isPaused()`, `setPaused(...)`, `cmdSaveAndExit(...)` | `RiderHostDisconnectController` | Pauses once when the Host disconnects and saves before returning to the main menu only if releasing the rider fleet fails. |
+| `ShipAPI / ArmorGridAPI` | `getArmorGrid()`, `setArmorValue(...)` | `MirrorShipConditionSync` | Synchronizes damage in individual armor cells. |
+| `WeaponAPI` | `getAmmo()`, `setAmmo(...)` | `MirrorShipWeaponsSync` | Synchronizes weapon ammunition on mirrored ships. |
+| `org.json.JSONObject` | `optJSONArray("cosmeticMods")` | `MultiplayerConfig` | Reads the Host's list of look-only mods that may differ between players. |
+| `ModManagerAPI` | `isModEnabled(String)` | `MultiplayerSyncAPI` | Checks that a modder sync channel's namespace belongs to an enabled mod. |
+
+## 8. Vanilla Internal Access
+
+These components reach vanilla internals beyond the public mod API. Re-check them whenever the Starsector version changes.
+
+| Class | Method / signature | Used in | Why |
+|---|---|---|---|
+| Vanilla internals | `playerFPHullDamageToEnemies` | `BattleContributionHelper` | Restore teammate fleets' contribution to vanilla battle loot. |
+| Vanilla internals | `advance` | `CampaignSpeedAndPauseController` | Coordinate campaign speed-up and shared pause. |
+| Vanilla internals | `setShowDeploymentDialog` | `ClaimVictorySync` | End a synchronized co-op battle when the battle authority claims victory, and suppress/dismiss the vanilla fleet deployment dialog for read-only Spectators. |
+| Vanilla internals | `getScript`, `getCommandClass`, `getCommandParams` | `DialogueRuleDiscovery` | Discover and adapt the live vanilla dialogue rule engine. |
+| Vanilla internals | `goToState` | `DirectSaveLoader` | Load saves and locate native main-menu actions using sandbox-safe MethodHandles. |
+| Vanilla internals | `updateAllButtonStatus` | `FleetScreenButtonGuard` | Disable Mothball and Scuttle on rider Fleet-screen rows for human-piloted ships. |
+| Vanilla internals | `getCampaignHelp` | `FleetWarningPopupController` | Track native fleet warning and accident popups for Ride-Along pause votes. |
+| Vanilla internals | `MethodHandles` | `GameClassMetadata` | Read game class metadata and bind sandbox-safe accessors for other hooks. |
+| Vanilla internals | `isCommDirectory` | `GameDiscovery` | Discover game classes and members whose names differ between Windows and Linux. |
+| Vanilla internals | `getSavedOptions`, `getSavedOptionList`, `getOptionButtonMap` | `HostDialogMirrorBridge` | Mirror Host dialogue text and options, including confirmation and story-point option data. |
+| Vanilla internals | `setWidth` | `HumanPortraitBadgeController` | Register runtime portrait textures to display human captain badges in native screens. |
+| Vanilla internals | `getFlavorText` | `NativeTradeSession` | Synchronize two-way player trading inside native Cargo and Market screens. |
+| Vanilla internals | `pingType` | `RiderFleetController` | Read native campaign ping data while synchronizing Ride-Along fleets. |
+| Vanilla internals | `getSaveDirName` | `RollingExitBackupController` | Write and restore rolling local backup saves when a guest session ends. |
+| Vanilla internals | `getChildrenCopy` | `SpectatorReadOnlyGuard` | Walk native UI trees and disable mutating controls for spectators. |
+| Vanilla internals | `getButtonPanel` | `VanillaScreenRefreshBridge` | Refresh and inspect native screens, dialogue options, and Comm Directory popups. |
+| Vanilla internals | `isInFullRetreat` | `LiveCombatPlugin` | Synchronize the native full-retreat state during live combat. |
+| Vanilla internals | `dismiss(int)` | `RiderNativeCommDirectory` | Close the Rider's native Comm Directory when the Host closes its popup. |
+| Vanilla internals | `GameDiscovery.isCommDirectory`, `GameDiscovery.isCommGrid` via `VanillaScreenRefreshBridge` | `RiderNativeCommDirectory` | Discover the Rider's native Comm Directory and contact cards through GameDiscovery.isCommDirectory and isCommGrid. |
+| Vanilla internals | `VanillaScreenRefreshBridge.getButtonPanel` | `RiderNativeCommDirectory` | Attach existing vote badge overlays to the Rider's native contact cards. |
+| Vanilla internals | `getPosition()`, `getScreenScaleMult()`, `Mouse.isButtonDown(...)` | `RiderNativeCommDirectory` | Observe Rider contact clicks by hit-testing native cards and send DIALOG_SUGGEST. |
+| Vanilla internals | Dialogue rules discovered by `DialogueRuleDiscovery` | `StoryMissionCommands` | Install checks into the vanilla dialogue rule engine, which has no public API for listing rules. |
+| Vanilla internals | `getChildrenCopy2` | `MultiplayerMenuUI` | Walk the native main-menu component tree to attach the Multiplayer button and menu. |
