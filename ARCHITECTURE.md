@@ -537,143 +537,163 @@ debug bundles. Runtime logs, save backups, debug bundles and saved Guest fleets 
 
 ## Diagrams
 
+All diagrams below are Mermaid flowcharts that read from top to bottom.
+
 ### 1. System & Sandbox Boundary
 
+<!-- diagram: docs/diagrams/01_system_overview.png -->
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 flowchart TD
-    subgraph PA["Player A computer"]
+    LA["start-helper-and-game launcher<br/>starts Host helper and Starsector"]
+    subgraph PA["Host computer"]
         subgraph SA["Starsector mod sandbox"]
-            MA["Multiplayer Java mod"]
+            AM["Other mods<br/>opt-in MultiplayerSyncAPI"] <--> MA["Multiplayer Java mod<br/>Host relays the shared session"]
         end
-        HA["Multiplayer Helper (Rust)"]
+        HA["Multiplayer Helper Rust<br/>outside the mod sandbox"]
         FA["saves/ folder"]
-        MA <-->|"local TCP 127.0.0.1"| HA
+        MA <-->|"local TCP"| HA
         HA <-->|"read / write saves"| FA
-        MA <-.->|"Direct LAN by address (no helper needed)"| LANB
     end
-    subgraph PB["Player B computer"]
-        subgraph SB["Starsector mod sandbox"]
-            MB["Multiplayer Java mod"]
-        end
-        HB["Multiplayer Helper (Rust)"]
-        FB["saves/ folder"]
-        MB <-->|"local TCP 127.0.0.1"| HB
-        HB <-->|"write received save"| FB
-        LANB["Direct LAN listener"]
-        MB --- LANB
-    end
-    HA <-->|"iroh QUIC P2P (hole punching, relay fallback)"| HB
-    DHT[("Public lobbies: Mainline DHT + iroh gossip")]
+    LA --> MA
+    LA --> HA
+    DHT[("Public lobbies<br/>Mainline DHT and iroh gossip")]
     HA <--> DHT
+    subgraph PB["Guest computer: Own Fleet, Ride-Along or Spectator"]
+        HB["Multiplayer Helper Rust<br/>outside the mod sandbox"]
+        FB["saves/ folder"]
+        subgraph SB["Starsector mod sandbox"]
+            MB["Multiplayer Java mod"] <--> BM["Other mods<br/>opt-in MultiplayerSyncAPI"]
+        end
+        HB <-->|"read / write saves"| FB
+        HB <-->|"local TCP"| MB
+    end
+    HA <-->|"iroh QUIC P2P<br/>hole punching or relay"| HB
     HB <--> DHT
+    MA <-.->|"Direct LAN by address<br/>no helper needed"| MB
 ```
 
 ### 2. Join, Mod-Parity & Save Transfer
 
+<!-- diagram: docs/diagrams/02_join_save_transfer.png -->
 ```mermaid
-sequenceDiagram
-    participant H as Host game
-    participant HH as Host helper
-    participant JH as Joiner helper
-    participant J as Joiner game
-    H->>HH: Host Game (publish lobby)
-    J->>JH: Join (lobby, room code or LAN address)
-    JH->>HH: Connect (iroh P2P or Direct LAN)
-    HH->>HH: Zip host save
-    HH->>JH: Transfer save zip
-    JH->>JH: Mod-list, game and Multiplayer mod version parity check
-    alt Mods, game version or Multiplayer version differ
-        JH-->>J: mod_mismatch (both mod lists)
-        J->>J: Show mod mismatch dialog, stop join
-    else Match
-        JH->>J: Save placed in saves/
-        J->>J: Load shared sector from host save
-        J->>J: Fleet choice: Fresh / Import / Clone / Ride in Host's Fleet
-        J->>H: HELLO (mod list and Multiplayer version checked again by Host)
-        H-->>J: Welcome, roster, world snapshot
-    end
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+flowchart TD
+    START["Host starts Host Game<br/>helper publishes lobby with Ping and password status"] --> CHOOSE["Guest chooses how to play and joins<br/>Lobby Browser, room code or Direct LAN"]
+    CHOOSE --> PARITY{"Password, if required, is correct?<br/>Game, Multiplayer and mods match?"}
+    PARITY -->|"mismatch or refused"| MISMATCH["Show the problem, including Compare Mods<br/>join stops"]
+    PARITY -->|"match, including cosmetic mods<br/>allowed by the Host"| PRE{"Ride-Along joining online?"}
+    PRE -->|"Yes"| APPROVE{"Host approves the rider,<br/>or approved them earlier?"}
+    APPROVE -->|No| STOP["Join stops"]
+    APPROVE -->|Yes| SAVE["Guest receives and loads the Host save<br/>DirectSaveLoader opens the shared sector"]
+    PRE -->|"No"| SAVE
+    SAVE --> HELLO["Guest sends HELLO<br/>Host checks versions and mods again"]
+    HELLO --> WELCOME["Host sends welcome, roster<br/>and world snapshot"]
+    WELCOME --> MODE{"Guest role"}
+    MODE --> OWN["Own Fleet<br/>Fresh, Import or Clone"]
+    MODE --> RIDE["Ride-Along<br/>pilot a ship in the Host's fleet<br/>returning riders can rejoin their ship"]
+    MODE --> SPEC["Spectator Mode (early preview)<br/>read-only"]
+    OWN --> MODS["Optional mod sync after authentication"]
+    RIDE --> MODS
+    SPEC --> MODS
+    MODS --> CHANNEL["MOD_SYNC_HELLO negotiates channels<br/>matching name and version share MOD_SYNC"]
 ```
 
 ### 3. Live Combat Sync & Ownership
 
+<!-- diagram: docs/diagrams/03_live_combat_sync.png -->
 ```mermaid
-sequenceDiagram
-    participant A as Player A
-    participant B as Player B (or other players)
-    A->>B: Co-op join request or PvP challenge
-    B-->>A: Accept
-    A->>B: Combat roster (ships, fits, CR, officers, weapon groups)
-    B->>B: MirrorShipSpawner + MirrorShipGameAdapter build mirrored ships (CR, officers, weapon groups)
-    A->>A: Deployment picker shows only own fleet and DP (mirrored allies cost 0 DP)
-    B->>B: Deployment picker shows only own fleet and DP (mirrored allies cost 0 DP)
-    loop During battle
-        A->>B: Ship states (position, hull, armor, flux, shields, phase cloak, fighters, missiles)
-        B->>B: MirrorShipFactory + ConditionSync/WeaponsSync apply each ship state
-        B->>A: Locally owned ship inputs / states
-        A-->>B: Terminal state (destroyed / disabled / retreated) for a ship that left the battlefield
-        B->>B: Apply terminal state, ignore stale packets for destroyed ships
-        A->>A: CombatLockdownPlugin advances session + shared-world sync (markets, colonies, space entities, missions)
-        B->>B: CombatLockdownPlugin advances session + shared-world sync
-    end
-    A->>B: Battle end / concede / PvP result
-    A->>A: Back to campaign, results applied
-    B->>B: Back to campaign, results applied
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+flowchart TD
+    START["Accepted co-op request or PvP challenge"] --> ROSTER["Share combat roster<br/>ships, fits, CR, officers, weapon groups"]
+    ROSTER --> BUILD["MirrorShipSpawner and MirrorShipGameAdapter<br/>build mirrored ships"]
+    BUILD --> DEPLOY["Fighting players deploy their own ships<br/>mirrored allies cost 0 DP"]
+    BUILD --> RIDE["Ride-Along players enter the Host's battle<br/>and pilot their assigned ships"]
+    BUILD --> SPEC["Spectator watches the Host's co-op battle<br/>no deployed ships and no deployment points"]
+    DEPLOY --> LOOP["During battle: each owner sends ship states<br/>position, hull, directional armor, flux,<br/>shields, weapons, fighters and missiles"]
+    RIDE --> LOOP
+    LOOP --> APPLY["MirrorShipFactory, MirrorShipConditionSync<br/>and MirrorShipWeaponsSync apply states"]
+    APPLY --> SPECWATCH["Spectators receive battle updates<br/>and never pause, speed up or claim victory"]
+    APPLY --> TERM["Destroyed, disabled or retreated ships<br/>ignore stale packets"]
+    APPLY --> TIME["CB_TIME: shared pause and 2x speed<br/>co-op: any fighter pauses, all hold Shift for 2x<br/>PvP: both must agree to pause or resume"]
+    APPLY --> CAMP["CombatLockdownPlugin also advances<br/>session and shared-world sync"]
+    TERM --> END["Battle ends: victory, shared Claim Victory<br/>in co-op, or PvP result or concede"]
+    TIME --> END
+    END --> BACK["Return to campaign<br/>riders and Spectators leave the battle with it"]
 ```
 
 ### 4. N-Player Campaign Authority & Sync Topology
 
+<!-- diagram: docs/diagrams/04_campaign_authority.png -->
 ```mermaid
-flowchart TB
-    H["Host: world authority + message relay"]
-    P2["Guest"]
-    P3["Guest"]
-    PN["Guest (up to 7 Guests)"]
-    P2 <-->|"fleet, market, colony, space-entity, mission updates"| H
-    P3 <-->|"relayed through Host"| H
-    PN <-->|"relayed through Host"| H
-    H -->|"host in combat or dialog (debounced)"| D["Temporary world authority: first peer not in combat"]
-    D -->|"host free again for 600 ms (UNBLOCK_DEBOUNCE_MS)"| H
-    subgraph R["Each receiving game"]
-        CA["CampaignStateApplier: every FLEET_STATE field + hull roster"]
-        SE["SpaceEntitiesSyncController unified applier: containers, megastructures, wormhole endpoints A and B"]
-        MK["Market / colony / player faction sync"]
-        SM["Shared missions (shows who accepted or updated)"]
-        PF["PartnerFleetRegistry: one stand-in fleet per player"]
-        OR["OrbitAndClockSyncController: dynamic orbit discovery (market_station:, entity:, orbit: keys)"]
-        CA --> PF
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+flowchart TD
+    H["Host: session relay, campaign clock<br/>and world authority"]
+
+    subgraph CAMPAIGN["Campaign synchronization"]
+        OWN["Own Fleet Guests exchange fleet,<br/>colony, space-entity and mission updates"]
+        MARKET["Shared markets<br/>Host applies MKT_TX trades<br/>and sends authoritative MKT_STOCK"]
+        RECEIVE["Receiving games apply fleets, space objects,<br/>colonies, missions and orbits"]
+        OWN --> RECEIVE
+        MARKET --> RECEIVE
     end
-    H --> CA
-    H --> SE
-    H --> MK
-    H --> SM
-    H --> OR
+
+    subgraph TEAM["Ride-Along and Spectators"]
+        RIDE["Ride-Along: shared Host fleet<br/>SHARED_FLEET_SYNC<br/>edits only from the lock holder"]
+        DIALOG["Host shares dialogs and Comm Directory<br/>DIALOG_MIRROR_STATE / COMM_DIR_SYNC"]
+        VOTE["Riders vote with DIALOG_SUGGEST<br/>Host decides and shares votes<br/>with DIALOG_SUGGEST_SYNC"]
+        SPEC["Spectators: read-only campaign and dialogs<br/>Host rejects game-changing messages"]
+        RIDE --> DIALOG --> VOTE
+    end
+
+    MODS["Optional mod sync through the Host<br/>MultiplayerSyncAPI / MOD_SYNC<br/>Host checks sender, channel, limits and authority"]
+
+    subgraph CONTROL["Authority and Host disconnects"]
+        AUTH["Busy region authority can hand over<br/>to an unblocked Own Fleet player<br/>never riders or Spectators"]
+        BACK["After 600 ms unblocked, authority can return<br/>REGION_TABLE announces each change"]
+        AUTH --> BACK
+    end
+
+    subgraph DROP["Host disconnect recovery"]
+        LOST["Guest loses the Host<br/>campaign pauses and Guest retries for 30 seconds"]
+        RESUME["Play continues"]
+        SINGLE["Return to single-player<br/>keep playing or save"]
+        LOST -->|"same Host session returns"| RESUME
+        LOST -->|"timeout or different session"| SINGLE
+    end
+
+    H --> OWN
+    H -->|"MKT_STOCK"| MARKET
+    H --> RIDE
+    H --> SPEC
+    H <--> MODS
+    CAMPAIGN ~~~ TEAM
+    TEAM ~~~ MODS
+    MODS ~~~ CONTROL
+    CONTROL ~~~ DROP
 ```
 
 ### 5. Live Co-op / PvP Combat & Region Authority Handoff
 
+<!-- diagram: docs/diagrams/05_live_combat_authority.png -->
 ```mermaid
-sequenceDiagram
-    participant F as Fighting player (battle authority)
-    participant R as Region authority for the star system
-    participant J as Joining / late player
-    participant O as Other players in the system
-    F->>F: Enters live combat with an NPC fleet or colony station
-    F->>J: CB_INVITE (live, enemy, station market id), re-sent every 4 s while the battle lasts
-    F->>O: Partner stand-in anchored beside enemy, native skirmish BattleAPI (autoresolver disabled)
-    R->>R: Busy/blocked state debounced (300 ms UI, 1400 ms transient pause)
-    R-->>O: Region authority moves to an unblocked peer if needed
-    J->>F: Click partner fleet, enemy fleet or contested station: Join Battle
-    F-->>J: CB_MAP (map size, objectives) + enemy roster
-    J->>J: SyncedBattleCreationPlugin builds the same map, own deployment picker, own DP only
-    loop During battle
-        F->>J: Ship states, reinforcements
-        J->>F: Own ship states
-        F->>J: Terminal destroyed / disabled / retreated states
-    end
-    F->>J: Battle end and aftermath (shared XP, standing, debris)
-    F->>O: Skirmish visual cleared
-    R->>R: Fighter unblocked continuously for 600 ms (UNBLOCK_DEBOUNCE_MS)
-    R-->>O: Region authority returns, NPC mirrors kept until first new snapshot
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+flowchart TD
+    F["Fighting player enters live combat<br/>with an NPC fleet or colony station"] --> INVITE["CB_INVITE every 4 seconds while the battle lasts<br/>live flag, enemy and station market id"]
+    F --> VIS["Other players see a native skirmish visual<br/>autoresolver disabled"]
+    F --> REGION["Fighter becomes blocked<br/>300 ms UI or 1400 ms transient-pause debounce"]
+    REGION --> HANDOFF["REGION_TABLE moves region authority<br/>to an eligible unblocked player if available"]
+    INVITE --> JOIN["Other players click partner fleet, enemy fleet<br/>or contested station to join the battle"]
+    INVITE --> RIDER["Ride-Along players automatically join<br/>the Host's battle"]
+    INVITE --> SPEC["Spectators watch the Host's co-op battle<br/>without deploying ships"]
+    JOIN --> MAP["CB_MAP and enemy roster<br/>SyncedBattleCreationPlugin builds the same map"]
+    MAP --> LIVE["Live battle: ship states, reinforcements<br/>and terminal states"]
+    RIDER --> LIVE
+    LIVE --> SPEC
+    LIVE --> END["Battle ends and aftermath is shared<br/>XP, faction standing and debris"]
+    END --> LOOT["Co-op loot shared between separate fleets<br/>riders share the Host's fleet"]
+    END --> CLEAR["Skirmish visual cleared"]
+    CLEAR --> RETURN["After 600 ms continuously unblocked,<br/>region authority returns<br/>NPC mirrors remain until a new snapshot"]
 ```
 
 ## Version History

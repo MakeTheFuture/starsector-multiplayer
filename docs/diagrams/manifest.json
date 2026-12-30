@@ -1,0 +1,30 @@
+{
+  "version": "2.0.0",
+  "diagrams": {
+    "docs/diagrams/01_system_overview.png": {
+      "document": "ARCHITECTURE.md",
+      "source_sha256": "382bccb23ed19627242a8b34d39ba8e3a47f1642818500faa954779532fc5ae5",
+      "png_sha256": "ddddbcc756f3bb0f3a058d81506d4b8300f4ab8d24115cd0095947aea3f21776"
+    },
+    "docs/diagrams/02_join_save_transfer.png": {
+      "document": "ARCHITECTURE.md",
+      "source_sha256": "684a7d749b8e635900590e1994e733e2cf8978236001f1bd7c844798343f6af3",
+      "png_sha256": "7fab0c5525a0e68a472c815f9645aa120a6836ba5e060ba87514fd8b4fd4d708"
+    },
+    "docs/diagrams/03_live_combat_sync.png": {
+      "document": "ARCHITECTURE.md",
+      "source_sha256": "47e482555a77092e2690970943dc849ae296a65d0a023a8a0805aae558792e87",
+      "png_sha256": "9505526a9747e8fd343763c8927fb0812cbab1248d00b3a14ef396efd58829de"
+    },
+    "docs/diagrams/04_campaign_authority.png": {
+      "document": "ARCHITECTURE.md",
+      "source_sha256": "79e5d3cb7977ba6c75b10bdb78c96acfe1e53b96e002397a8505ed3eb5149193",
+      "png_sha256": "dbece6af5b662ea0697d208a8630920076eade01ffb29ef41c8aaa65b7f652af"
+    },
+    "docs/diagrams/05_live_combat_authority.png": {
+      "document": "ARCHITECTURE.md",
+      "source_sha256": "9c4991cffaafdc9f41392ce9a735aef5e49c61106f61733d5173377de6125cf5",
+      "png_sha256": "40e5906a5eb34ca5779cccd26745d6ba2840402ab79cdcc051f542bba6eab611"
+    }
+  }
+}

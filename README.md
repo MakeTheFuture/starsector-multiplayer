@@ -226,31 +226,31 @@ For the curious: here is how Multiplayer fits together behind the scenes. Full d
 
 **1. System & Sandbox Boundary**
 
-The Java mod runs inside Starsector and talks to the local Multiplayer Helper, which handles save files and online connections through iroh peer-to-peer links and public lobby discovery over the Mainline DHT.
+The Java mod runs inside Starsector and talks to the local Multiplayer Helper, which handles save files and online connections through iroh peer-to-peer links and public lobby discovery over the Mainline DHT. Other mods can opt in to share their own state through the Java mod.
 
 ![System and sandbox boundary](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/diagrams/01_system_overview.png)
 
 **2. Join, Mod-Parity & Save Transfer**
 
-How a player joins: the Host's save is packed and sent, the mod list and versions are checked, and the joining player loads the shared sector and picks a starting fleet.
+How a player joins: the mods and versions are checked, Ride-Along players wait for the Host's approval, and the joining player receives and loads the shared sector before playing with their own fleet, riding along, or watching.
 
 ![Join, mod parity and save transfer](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/diagrams/02_join_save_transfer.png)
 
 **3. Live Combat Sync & Ownership**
 
-How live co-op and PvP battles start, how each player deploys only their own ships, and how ship states and destroyed ships are shared during the fight.
+How live co-op and PvP battles start, how each player deploys only their own ships, and how riders and Spectators see the fight. Ship states, battle time controls and battle endings are shared during the fight.
 
 ![Live combat sync and ownership](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/diagrams/03_live_combat_sync.png)
 
 **4. N-Player Campaign Authority & Sync Topology**
 
-How the Host relays updates between players, how world authority moves temporarily when the Host is busy, and how each game applies fleet, space object, market, mission and orbit updates.
+How the Host relays updates between players, including Ride-Along voting, read-only Spectators and optional mod sharing. It also shows what happens when the Host is busy or disconnects.
 
 ![N-player campaign authority and sync topology](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/diagrams/04_campaign_authority.png)
 
 **5. Live Co-op / PvP Combat & Region Authority Handoff**
 
-How co-op battles are announced and joined late, and how region authority moves away from and back to a fighting player.
+How co-op battles are announced and joined late by other players, riders and Spectators, and how region authority moves away from and back to a fighting player.
 
 ![Live combat and region authority handoff](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/diagrams/05_live_combat_authority.png)
 
