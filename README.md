@@ -26,6 +26,8 @@ No port forwarding. No rented server. No save-file juggling. Start the Multiplay
 
 ![Mirrored post-battle dialog showing a crewmate voting on an option](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/06_shared_postbattle_vote.png)
 
+![Trade face to face: swap credits, cargo, weapons and ships with a teammate, then confirm together.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/07_player_trade.png)
+
 ## Choose how to play
 
 You can mix these ways of playing in the same game. Choose before you join; to switch between Ride-Along and your own fleet, save your game and rejoin.
