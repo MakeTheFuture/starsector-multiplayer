@@ -700,15 +700,5 @@ flowchart TD
 
 | Version | Main architectural steps |
 |---|---|
-| 0.1.x | Two-player link over Direct LAN, partner stand-in fleet and map marker, shared clock rules, combat lockdown, first NPC fleet mirroring, main menu Multiplayer window, chat. |
-| 0.2.x | Multiplayer Helper (Rust, iroh) with Lobby Browser, room codes and save transfer. |
-| 0.3.0 - 0.4.1 | Shared campaign objects and debris, mirrored fleet abilities, Guest battles against shared NPC fleets, full star system station sync. Renamed from Co-op Fleets to Multiplayer in 0.4.0. |
-| 0.5.0 | Partner menu and trading, Guest starting fleet setup, hyperspace sync, shared faction reputation, markets, colonies, surveys and missions. |
-| 0.6.0 | Live co-op and PvP battles, top-right Player List HUD, cross-system follow, optional LunaLib. |
-| 0.7.0 - 0.7.6 | Up to 4 players (configurable to 8), unified N-player peer maps, authority handoff while the Host is in combat, per-region authority, shared missions, deep colony sync, 3+ player battles, native trade screen, strict mod parity. |
-| 0.8.0 | Generic market economy, world progress and combat state sync without hardcoded vanilla ids. |
-| 0.9.0 | Direct save loading, live two-way player trading, Shared Radar, map pings and distress beacons, Ride in Host's Fleet, lobby ping, full shared world. |
-| 0.10.0 | Rebuilt live combat deployment and Battle Objectives, native campaign skirmish visual, colony-backed station protection, host migration. |
-| 0.10.1 | Fair deployment points, destruction replication, co-op rejoin, shuttle pod protection, dynamic orbit discovery, authority release debounce, NPC mirror preservation, Shared Radar hold, custom same-location follow, trade screen portrait and summary, Multiplayer version parity, native non-colony Player Trade with native Confirm/Abort, peer-id targeted trade and PvP, 1v1 PvP lifecycle and combat interpolation, Real PvP crew losses, relay handoff that keeps live entities, campaign interpolation and clock sync, universal follow lines and loop-safe follow chains with convoy burn, Supplies column, chat filter tabs and player colours, helper `windows/` and `linux/` subfolders, structured `starsector.log` diagnostics. |
 | 1.0.0 | First public release. Vanilla explosions and hull-fragment breakup for destroyed ships in co-op battles, PvP R-targeting and AI combat restored, [Host] badge pinned to the room host with a wider Player Name column, Current transaction, Abort and Confirm (G) on the Trade Fleet (F) tab. |
 | 2.0.0 | Read-only Spectator Mode preview, opt-in modder sync API, Host-approved Ride-Along with shared fleet editing, native dialog voting and Comm Directory, Host disconnect recovery, Host-controlled cosmetic mod exemptions, shared battle time controls and Claim Victory, directional armor sync and Host-authoritative market stock. |

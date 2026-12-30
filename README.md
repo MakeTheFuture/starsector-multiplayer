@@ -334,16 +334,6 @@ See [CHANGELOG.md](CHANGELOG.md) for the full version history.
 - **Clear Host badge:** the [Host] badge in the Player List always marks the player hosting the room, and the wider Player Name column fits names without cutting them off.
 - **Trade on every tab:** the Fleet (F) tab of a player trade shows the Current transaction summary with the Abort and Confirm (G) buttons, just like the Cargo tab.
 
-### 0.10.1
-
-- **Player trade overhaul:** trade uses Starsector's own transfer screen, with its native Confirm and Abort buttons, and trades are matched to the right player every time.
-- **Real and Simulated PvP:** 1v1 PvP battles run and sync reliably. Real PvP keeps ship losses and applies your own crew losses; Simulated PvP gives everything back afterwards. Concede ends a PvP battle.
-- **Smoother campaign:** other players' fleets and orbits move more smoothly, and the shared world stays steady when responsibility for a star system passes to another player.
-- **Follow chains:** follow lines show who follows whom for every player, and a whole chain of following fleets turns Sustained Burn on or off together with the leader.
-- **Supplies column:** the Player List shows each player's supplies and days left, coloured green, yellow, orange or red.
-- **Chat:** compact All / Chat / Activity tabs, optional player colours, and messages containing `%` display correctly.
-- **Bug reports:** `starsector.log` records short, structured Multiplayer entries that make problems easier to diagnose afterwards.
-
 ## Building from source
 
 - **Java mod (`jars/Multiplayer.jar`):** compile `src/` with JDK 17 against Starsector's `starfarer.api.jar`, `starfarer_obf.jar`, `lwjgl.jar`, `lwjgl_util.jar`, `log4j-1.2.9.jar`, `xstream-1.4.10.jar`, `json.jar`, and `janino.jar`, then package the compiled classes into `jars/Multiplayer.jar`.
