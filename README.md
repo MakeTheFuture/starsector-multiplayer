@@ -14,15 +14,21 @@ No port forwarding. No rented server. No save-file juggling. Start the Multiplay
 
 **Version 2.0.0** for Starsector **0.98.5a-RC10** · GNU AGPLv3 + Starsector Linking Exception · Full source bundled · Windows and Linux `x86_64`
 
-![The Multiplayer option on the Starsector main menu](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/07_main_menu_multiplayer.png)
+![The Multiplayer option on the Starsector main menu](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/01_main_menu_multiplayer.png)
+
+![Lobby Browser showing ping and a padlock for a password-protected game](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/02_lobby_browser_ping_padlocks.png)
+
+![Choosing Ride-Along, Own Fleet, or Spectator before joining](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/03_joiner_choose_role_before_joining.png)
+
+![The Host approves, assigns a ship to, or declines a player asking to ride along](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/04_host_rider_approval.png)
+
+![Players panel showing the Host, a co-pilot in battle, a Spectator, and a teammate in their own fleet](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/05_players_panel_host_copilot_spectator_own_fleet.jpg)
+
+![Mirrored post-battle dialog showing a crewmate voting on an option](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/06_shared_postbattle_vote.png)
 
 ## Find a crew
 
 Browse public games, join a friend's game with a room code, or connect directly on your local network. See each lobby's ping before you join, pick a fresh starter fleet tailored to your installed ships, scroll through your existing saves to import a fleet, ride aboard the Host's fleet as a co-pilot, or join in **Spectator Mode** to watch live. Up to 4 players by default, and the Host can raise that up to 8.
-
-![Lobby Browser showing ping and a padlock for a password-protected game](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/08_lobby_browser_ping_padlocks.png)
-
-![Choosing Ride-Along, Own Fleet, or Spectator before joining](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/09_joiner_choose_role_before_joining.png)
 
 ## One Sector, shared
 
@@ -55,8 +61,6 @@ Hail a nearby teammate and open Starsector's own trade screen. Swap credits, fue
 Join a running game as a **read-only Spectator** from the Join screen. You watch the Host's campaign, conversations and battles live, without changing anyone's fleet, cargo, credits or missions. In battles you watch without a deployment dialog. The Host's conversations appear on your screen as read-only mirrors, so you can follow the crew's decisions as they happen. Spectators cannot trade, vote or steer, and the Host decides what happens.
 
 Spectator Mode is an early preview aimed at tournaments, streamers and co-op broadcasts. Larger competitive and broadcast spectator tools are planned for a later release.
-
-![Players panel showing the Host, a co-pilot in battle, a Spectator, and a teammate in their own fleet](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/05_players_panel_host_copilot_spectator_own_fleet.jpg)
 
 ## Modders: sync API
 
@@ -97,10 +101,6 @@ Join with **Ride in Host's Fleet** to fly as a co-pilot aboard the Host's fleet.
 | **Multiplayer** | Leaving the Host's fleet mid-session to fly solo | No | Mode switching happens on join or rejoin only: save before leaving, then rejoin as Own Fleet (Import) to fly on your own. |
 | **Multiplayer** | Rejoining a session | Yes | Rejoin directly into your previous ship, or pick a different mode on rejoin. |
 | **Multiplayer** | Host disconnect | Yes | If the Host drops, the game pauses once and your Player List shows "Host disconnected — reconnecting..." while it retries for 30 seconds. If the same Host session comes back in time, play resumes where it was. If not, or if the Host restarted or loaded a different save, you return cleanly to single-player, can keep playing or save, and any shared editing or trade locks are released. Another player taking over as Host is planned for a later release. |
-
-![The Host approves, assigns a ship to, or declines a player asking to ride along](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/06_host_rider_approval.png)
-
-![Mirrored post-battle dialog showing a crewmate voting on an option](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/10_mirrored_postbattle_dialog_vote.png)
 
 ## Time controls
 
