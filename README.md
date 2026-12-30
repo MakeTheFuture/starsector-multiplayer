@@ -22,7 +22,7 @@ No port forwarding. No rented server. No save-file juggling. Start the Multiplay
 
 ![The Host approves, assigns a ship to, or declines a player asking to ride along](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/04_host_rider_approval.png)
 
-![Players panel showing the Host, a co-pilot in battle, a Spectator, and a teammate in their own fleet](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/05_players_panel_host_copilot_spectator_own_fleet.jpg)
+![Live crew roster: the Host with a co-pilot aboard, a Spectator, and a teammate fighting in their own fleet elsewhere.](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/05_players_panel_host_copilot_spectator_own_fleet.jpg)
 
 ![Mirrored post-battle dialog showing a crewmate voting on an option](https://raw.githubusercontent.com/MakeTheFuture/starsector-multiplayer/main/docs/screenshots/06_shared_postbattle_vote.png)
 
